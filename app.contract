@@ -422,7 +422,7 @@ component App
           column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
             for e in t.stack key=e.id
               if e.name == "boards"
-                column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                column navigationKey=`${e.id}` navigationSplit="split" navigationSplitRestore="none" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text "ZephBBS" role="heading" aria-level=1 flex=1
@@ -794,7 +794,7 @@ component App
                     if gameDetail.active
                       button press=resignCurrentGame(e.params.kind, e.params.id) destructive=true testId="game-resign"
                         text "Resign"
-                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0
                     if pending(gameDetail) or pending(moveSent) or pending(gameResigned)
                       section
                         BusyBanner(label=(pending(moveSent) ? "Sending move over LoRa..." : "Syncing match state..."))
@@ -806,27 +806,28 @@ component App
                         text `${gameDetail.statusLabel} · Turn ${gameDetail.turnLabel} · Last ${gameDetail.lastMove}` testId="game-meta"
                     section
                       header
-                        text "Board (tap origin then destination)"
+                        text "Tablero: elegí la casilla de origen y luego el destino"
                       row padding-top=8 padding-bottom=8
-                        scroll overflow-x="auto" width="100%"
-                          column gap=1 testId="board-grid"
+                        scroll overflow-x="scroll" width="100%" min-width=0
+                          column flex-shrink=0 gap=1 testId="board-grid"
                             for r in gameDetail.rows key=r.rankLabel
                               row gap=1
                                 for c in r.cells key=c.coord
                                   button appearance="none" press=tapBoardSquare(e.params.kind, e.params.id, c.coord)
                                     aria-label=c.ariaLabel testId=`sq-${c.coord}`
-                                    width="2.25rem" height="2.25rem" display="flex" align-items="center" justify-content="center"
+                                    min-width="44px" min-height="44px" flex-shrink=0
+                                    display="flex" align-items="center" justify-content="center"
                                     background-color=(selectedSquare == c.coord ? "-exact-system-yellow" : c.dark ? "-exact-fill" : "-exact-tertiary-grouped-background")
                                     border-radius=4
-                                    text c.glyph font-size="1.25rem" color="-exact-label"
+                                    text c.glyph font-size="min(-exact-title3, 29px)" color="-exact-label" aria-hidden=true
                     section
                       header
-                        text "Manual Move"
-                      row gap=8 align-items="center"
-                        input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "e.g. e2e4" : "e.g. a3-b4") aria-label="Move Notation"
-                          testId="move-input" flex=1 min-width=0
+                        text "Movimiento manual"
+                      row gap=8 align-items="center" flex-wrap="wrap"
+                        input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "Ej.: e2e4" : "Ej.: a3-b4") aria-label="Notación del movimiento"
+                          testId="move-input" flex="1 1 9rem" min-width=0
                         button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="bordered-prominent" disabled=(not gameDetail.active or pending(moveSent)) testId="move-send"
-                          text "Move"
+                          text "Mover"
                       if gameError != ""
                         row
                           text gameError font="-exact-footnote" color="-exact-system-red" testId="game-error"
