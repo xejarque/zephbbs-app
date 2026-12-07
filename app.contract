@@ -966,26 +966,26 @@ component App
         button role="tab" aria-controls="panel-boards" aria-selected=(nav.tab == "boards") press=pickTab("boards")
           testId="tab-boards" flex=1
           image "symbol:messages"
-          text "Boards"
+          text "Tablones"
         button role="tab" aria-controls="panel-mail" aria-selected=(nav.tab == "mail") press=pickTab("mail")
           testId="tab-mail" flex=1
           image "symbol:mail"
-          text "Mail"
+          text "Correo"
           if status.unreadMail > 0
             row background-color="-exact-system-red" border-radius=12
               text `${status.unreadMail}` font-variant-numeric="tabular-nums"
         button role="tab" aria-controls="panel-games" aria-selected=(nav.tab == "games") press=pickTab("games")
           testId="tab-games" flex=1
           image "symbol:sparkles"
-          text "Games"
+          text "Juegos"
         button role="tab" aria-controls="panel-feeds" aria-selected=(nav.tab == "feeds") press=pickTab("feeds")
           testId="tab-feeds" flex=1
           image "symbol:feeds"
-          text "Feeds"
+          text "Actualidad"
         button role="tab" aria-controls="panel-media" aria-selected=(nav.tab == "media") press=pickTab("media")
           testId="tab-media" flex=1
           image "symbol:photo"
-          text "Media"
+          text "Archivos"
 
 component BusyBanner
   props
