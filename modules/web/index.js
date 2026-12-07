@@ -200,6 +200,16 @@ function deliverLine(rawText) {
   }
 }
 
+// Trace only recognized reply metadata for an outstanding request.
+function traceReceived(event, byteLength, text) {
+  const idx = text.indexOf('@B1:');
+  const reply = idx < 0 ? null : /^@B1:(OK|ERR):(0|[1-9][0-9]{0,15}):/.exec(text.slice(idx));
+  const metadata = reply && Number.isSafeInteger(Number(reply[2])) && bleState.pendingSeq.has(reply[2])
+    ? ` B1 ${reply[1]} seq=${reply[2]}`
+    : '';
+  pushTrace(`RX ${event}${metadata} (${byteLength}B)`);
+}
+
 function handleModemPacket(u8) {
   if (!u8 || u8.length === 0) return;
   const op = u8[0];
@@ -224,8 +234,9 @@ function handleModemPacket(u8) {
     if (done) finishContactSync();
   } else if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
     const tlen = u8[12];
-    const text = decoder.decode(u8.subarray(13, Math.min(u8.length, 13 + tlen)));
-    pushTrace(`RX DM "${text.slice(0, 28)}"`);
+    const bytes = u8.subarray(13, Math.min(u8.length, 13 + tlen));
+    const text = decoder.decode(bytes);
+    traceReceived('DM', bytes.length, text);
     deliverLine(text);
   } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
     pushTrace(`RX ACK st=${u8[1]}`);
@@ -308,14 +319,16 @@ function handleNusPacket(u8) {
       void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
     }
   } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
-    const text = decoder.decode(u8.subarray(16));
-    pushTrace(`RX V3 "${text.slice(0, 28)}"`);
+    const bytes = u8.subarray(16);
+    const text = decoder.decode(bytes);
+    traceReceived('V3', bytes.length, text);
     deliverLine(text);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
-    const text = decoder.decode(u8.subarray(13));
-    pushTrace(`RX V2 "${text.slice(0, 28)}"`);
+    const bytes = u8.subarray(13);
+    const text = decoder.decode(bytes);
+    traceReceived('V2', bytes.length, text);
     deliverLine(text);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
@@ -502,10 +515,10 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
   try {
     const pk = hexToBytes(bleState.selectedContactPk);
     const txtBytes = encoder.encode(line);
-    pushTrace(`TX ${line.slice(0, 20)}->${bleState.selectedContactPk.slice(0, 6)}`);
+    const tlen = bleState.mode === 'ble-modem' ? Math.min(255, txtBytes.length) : txtBytes.length;
+    pushTrace(`TX B1 (${tlen}B)`);
 
     if (bleState.mode === 'ble-modem') {
-      const tlen = Math.min(255, txtBytes.length);
       const frame = new Uint8Array(8 + tlen);
       frame[0] = MODEM_CMD_SEND_DM;
       frame.set(pk.subarray(0, 6), 1);

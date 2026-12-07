@@ -1,0 +1,102 @@
+import { expect, test } from 'bun:test';
+import { later } from './modules/web/index.js';
+
+const encoder = new TextEncoder();
+const encode = (text: string) => encoder.encode(text);
+const fakeKey = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc];
+const fakeKeyHex = '123456789abc';
+
+for (const { event, opcode, header, status, noise } of [
+  { event: 'DM', opcode: 0x83, header: 13, status: 'OK', noise: ['@B1:ESTADO_FICTICIO:8:mensaje'] },
+  { event: 'V2', opcode: 0x07, header: 13, status: 'ERR', noise: ['@B1:OK:SECUENCIA_FICTICIA:mensaje'] },
+  { event: 'V3', opcode: 0x10, header: 16, status: 'OK', noise: ['Mensaje ficticio ñ', '@B1:OK:987654:mensaje'] },
+]) {
+  test(`la traza BLE oculta los contenidos de ${event} sin alterar el envío ni la respuesta`, async () => {
+    const modem = event === 'DM';
+    const writes: Uint8Array[] = [];
+    let listener: (event: { target: { value: DataView } }) => void = () => {
+      throw new Error('Falta el suscriptor BLE simulado');
+    };
+    const emit = (packet: Uint8Array) =>
+      listener({ target: { value: new DataView(packet.buffer, packet.byteOffset, packet.byteLength) } });
+    const emitText = (text: string) => {
+      const bytes = encode(text);
+      const packet = new Uint8Array(header + bytes.length);
+      packet[0] = opcode;
+      if (modem) packet[12] = bytes.length;
+      packet.set(bytes, header);
+      emit(packet);
+    };
+    const response = `@B1:${status}:7:1/1:respuesta ficticia ñ:fin`;
+    const prefix = modem ? '' : 'Remitente ficticio: ';
+    const rx = {
+      async writeValue(packet: Uint8Array) {
+        writes.push(packet.slice());
+        if (packet[0] !== 0x02) return;
+        if (modem) emit(Uint8Array.of(0x82, 0));
+        for (const text of noise) emitText(text);
+        emitText(prefix + response);
+      },
+    };
+    const tx = {
+      async startNotifications() {},
+      addEventListener(_name: string, callback: typeof listener) { listener = callback; },
+    };
+    const server = {
+      async getPrimaryService(uuid: string) {
+        if (!modem && uuid.startsWith('7a657068')) throw new Error('Solo NUS simulado');
+        return {
+          async getCharacteristic(uuid: string) {
+            return /^(7a657068-6262-5301|6e400002)/.test(uuid) ? rx : tx;
+          },
+        };
+      },
+    };
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        bluetooth: {
+          async requestDevice() {
+            return { name: 'Dispositivo ficticio', gatt: { async connect() { return server; } } };
+          },
+        },
+      },
+    });
+
+    try {
+      await later({ op: 'ble_connect' });
+      const safe = ['CONNECT'];
+      if (modem) {
+        emit(Uint8Array.of(0x81, 1, 0));
+      } else {
+        emit(Uint8Array.of(0x05));
+        emit(Uint8Array.of(0x04));
+        emit(Uint8Array.of(0x83));
+        safe.push('RX SELF (1B)', 'RX CONTACTS_END (0)', 'RX 0x83 MSG_WAIT', 'TX SYNC_NEXT');
+      }
+      const selected = await later({ op: 'ble_select_contact', pkHex: fakeKeyHex });
+      expect(selected.bleTrace).toBe(safe.join(' | '));
+
+      // Entirely synthetic wire input; this test does not implement PASS.
+      const line = '@B1:PASS:7:CLAVE_FICTICIA_ñ' + (modem ? 'x'.repeat(250) : '');
+      const wire = encode(line).subarray(0, modem ? 255 : undefined);
+      expect(await later({ op: 'ble_send_and_wait', line, seq: 7, timeoutMs: 2000 }))
+        .toEqual({ ok: true, line: response });
+      const sent = writes.find((packet) => packet[0] === 0x02)!;
+      expect([...sent.subarray(modem ? 1 : 7, modem ? 7 : 13)]).toEqual(fakeKey);
+      expect([...sent.subarray(modem ? 8 : 13)]).toEqual([...wire]);
+      if (modem) expect(sent[7]).toBe(wire.length);
+
+      const expected = [...safe, `TX B1 (${wire.length}B)`];
+      if (modem) expected.push('RX ACK st=0');
+      expected.push(...noise.map((text) => `RX ${event} (${encode(text).length}B)`));
+      expected.push(`RX ${event} B1 ${status} seq=7 (${encode(prefix + response).length}B)`);
+      expect((await later({ op: 'ble_status' })).bleTrace).toBe(expected.slice(-6).join(' | '));
+    } finally {
+      await later({ op: 'ble_disconnect' });
+      if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+    }
+  });
+}
