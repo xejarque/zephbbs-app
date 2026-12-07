@@ -26,6 +26,7 @@ interface NativeBleSnapshot {
   mode?: string;
   deviceName?: string;
   selectedContactPk?: string;
+  syncingContacts?: boolean;
   contacts?: { pkHex: string; name: string }[];
 }
 
@@ -92,6 +93,7 @@ const sources: Sources = {
 
     const bleSupported = Boolean(bleSnap.supported);
     const bleConnected = Boolean(bleSnap.connected);
+    const syncingContacts = Boolean(bleSnap.syncingContacts);
     nativeBleTransport.setConnected(bleConnected);
     if (!bleConnected && client.transport === nativeBleTransport) {
       client.setTransport(mockTransport);
@@ -105,46 +107,74 @@ const sources: Sources = {
       : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater-BBS (Demo)' }];
     const bleLabel = `BLE (${bleSnap.mode || 'modem'})`;
 
-    if (isBle && !hasBleTarget) {
+    if (isBle && (syncingContacts || !hasBleTarget)) {
       return {
         nodeName: bleSnap.deviceName || 'BLE Companion',
-        motd: 'Connected via BLE. Select a Repeater contact to sync BBS.',
+        motd: syncingContacts
+          ? 'Syncing contact table from Companion...'
+          : 'Connected via BLE. Select a BBS contact to sync.',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
         transportLabel: bleLabel,
         isBle: true,
         bleSupported,
-        selectedContactPk: '',
+        syncingContacts,
+        totalContactsCount: contacts.length,
+        selectedContactPk,
         contacts,
-        telemetryLine: 'Waiting for Repeater contact selection',
+        telemetryLine: syncingContacts
+          ? `Received ${contacts.length} contacts so far...`
+          : 'Waiting for Repeater BBS contact selection',
         linkError: lastLinkError,
       };
     }
 
-    const info = await client.hello();
-    let telemetryLine = 'Offline demo simulator';
     try {
-      const node = await client.nodeInfo();
-      telemetryLine = `${node.batteryMv} mV · SNR ${node.snrDb} dB · RSSI ${node.rssiDbm} dBm · ${node.neighbors} nbrs`;
-    } catch {
-      // Keep default telemetry string if NODE isn't supported yet
-    }
+      const info = await client.hello();
+      let telemetryLine = 'Offline demo simulator';
+      try {
+        const node = await client.nodeInfo();
+        telemetryLine = `${node.batteryMv} mV · SNR ${node.snrDb} dB · RSSI ${node.rssiDbm} dBm · ${node.neighbors} nbrs`;
+      } catch {
+        // Keep default telemetry string if NODE isn't supported yet
+      }
 
-    return {
-      nodeName: info.nodeName,
-      motd: info.motd,
-      unreadMail: info.unreadMail,
-      pendingTurns: info.pendingTurns,
-      boardsCount: info.boardsCount,
-      transportLabel: isBle ? bleLabel : 'Demo Offline',
-      isBle,
-      bleSupported,
-      selectedContactPk,
-      contacts,
-      telemetryLine,
-      linkError: lastLinkError,
-    };
+      return {
+        nodeName: info.nodeName,
+        motd: info.motd,
+        unreadMail: info.unreadMail,
+        pendingTurns: info.pendingTurns,
+        boardsCount: info.boardsCount,
+        transportLabel: isBle ? bleLabel : 'Demo Offline',
+        isBle,
+        bleSupported,
+        syncingContacts: false,
+        totalContactsCount: contacts.length,
+        selectedContactPk,
+        contacts,
+        telemetryLine,
+        linkError: lastLinkError,
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'HELLO failed';
+      return {
+        nodeName: bleSnap.deviceName || 'BLE Companion',
+        motd: 'Target contact did not answer @B1:HELLO.',
+        unreadMail: 0,
+        pendingTurns: 0,
+        boardsCount: 0,
+        transportLabel: isBle ? bleLabel : 'Demo Offline',
+        isBle,
+        bleSupported,
+        syncingContacts: false,
+        totalContactsCount: contacts.length,
+        selectedContactPk,
+        contacts,
+        telemetryLine: 'No @B1: reply from selected contact',
+        linkError: lastLinkError || errMsg,
+      };
+    }
   },
 
   connectBleLink: async (_args, _store, _storage, native): Promise<Result<'connectBleLink'>> => {
@@ -184,8 +214,17 @@ const sources: Sources = {
   },
 
   selectBleContact: async ([pkHex], _store, _storage, native): Promise<Result<'selectBleContact'>> => {
+    lastLinkError = '';
     if (native?.available) {
       await native.later({ op: 'ble_select_contact', pkHex });
+    }
+    return { ok: true, error: '' };
+  },
+
+  refreshBleContacts: async (_args, _store, _storage, native): Promise<Result<'refreshBleContacts'>> => {
+    lastLinkError = '';
+    if (native?.available) {
+      await native.later({ op: 'ble_refresh_contacts' });
     }
     return { ok: true, error: '' };
   },

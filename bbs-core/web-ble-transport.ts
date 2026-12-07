@@ -247,8 +247,8 @@ export class WebBleTransport implements BbsTransport {
       // Contacts synced
     } else if (code === PUSH_MSG_WAITING) {
       void this.rxChar?.writeValue(new Uint8Array([CMD_SYNC_NEXT_MSG]));
-    } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 16) {
-      const text = utf8Decode(u8.subarray(15));
+    } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
+      const text = utf8Decode(u8.subarray(16));
       this.emitLine(text);
       void this.rxChar?.writeValue(new Uint8Array([CMD_SYNC_NEXT_MSG]));
     }

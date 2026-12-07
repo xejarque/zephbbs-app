@@ -26,6 +26,7 @@ const CMD_SYNC_NEXT_MSG = 0x0a;
 const PACKET_CONTACT = 0x03;
 const PACKET_CONTACT_END = 0x04;
 const PACKET_SELF_INFO = 0x05;
+const PACKET_CONTACT_MSG_V2 = 0x07;
 const PACKET_CONTACT_MSG_V3 = 0x10;
 const PUSH_MSG_WAITING = 0x83;
 
@@ -34,6 +35,7 @@ const decoder = new TextDecoder();
 
 let notifyChanged = () => {};
 let isAgent = false;
+let gattWriteChain = Promise.resolve();
 
 const bleState = {
   connected: false,
@@ -43,8 +45,18 @@ const bleState = {
   rxChar: null,
   contacts: [], // { pkHex, type, name }[]
   selectedContactPk: '',
-  pendingSeq: new Map(), // seqStr -> { resolve, timer }
+  syncingContacts: false,
+  msgWaitingPending: false,
+  pendingSeq: new Map(), // seqStr -> { resolve, reject, timer }
 };
+
+function writeGatt(bytes) {
+  const char = bleState.rxChar;
+  if (!char) return Promise.reject(new Error('BLE characteristic unavailable.'));
+  const next = gattWriteChain.then(() => char.writeValue(bytes));
+  gattWriteChain = next.catch(() => {});
+  return next;
+}
 
 function bytesToHex(u8) {
   let out = '';
@@ -67,13 +79,28 @@ function upsertContact(contact) {
   const idx = bleState.contacts.findIndex((c) => c.pkHex === contact.pkHex);
   if (idx >= 0) bleState.contacts[idx] = contact;
   else bleState.contacts.push(contact);
-  if (!bleState.selectedContactPk && /\bBBS\b/i.test(contact.name || '')) {
-    bleState.selectedContactPk = contact.pkHex;
+}
+
+function finishContactSync() {
+  bleState.syncingContacts = false;
+  if (!bleState.selectedContactPk) {
+    const bbs = bleState.contacts.find((c) => /\bBBS\b/i.test(c.name || ''));
+    if (bbs) bleState.selectedContactPk = bbs.pkHex;
+  }
+  notifyChanged('ble');
+  if (bleState.msgWaitingPending) {
+    bleState.msgWaitingPending = false;
+    if (bleState.mode === 'ble-nus') {
+      void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    }
   }
 }
 
-function deliverLine(text) {
-  if (!text || !text.startsWith('@B1:')) return;
+function deliverLine(rawText) {
+  if (!rawText) return;
+  const idx = rawText.indexOf('@B1:');
+  if (idx < 0) return;
+  const text = idx === 0 ? rawText : rawText.slice(idx);
   const parts = text.split(':');
   const seqKey = String(parts[2] ?? '');
   const waiter = bleState.pendingSeq.get(seqKey);
@@ -105,13 +132,13 @@ function handleModemPacket(u8) {
       off += 8 + nlen;
       upsertContact({ pkHex, type, name });
     }
-    if (done || cnt > 0) notifyChanged('ble');
+    if (done) finishContactSync();
   } else if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
     const tlen = u8[12];
     const text = decoder.decode(u8.subarray(13, Math.min(u8.length, 13 + tlen)));
     deliverLine(text);
   } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
-    // Non-zero TX failure surfaced via command timeout if no reply arrives
+    // Non-zero TX status surfaces via reply timeout if nothing arrives
   }
 }
 
@@ -119,7 +146,10 @@ function handleNusPacket(u8) {
   if (!u8 || u8.length === 0) return;
   const code = u8[0];
   if (code === PACKET_SELF_INFO) {
-    bleState.rxChar?.writeValue(new Uint8Array([CMD_GET_CONTACTS])).catch(() => {});
+    bleState.syncingContacts = true;
+    bleState.msgWaitingPending = false;
+    void writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
+    notifyChanged('ble');
   } else if (code === PACKET_CONTACT && u8.length >= 132) {
     const pkHex = bytesToHex(u8.subarray(1, 7));
     const type = u8[33];
@@ -127,15 +157,24 @@ function handleNusPacket(u8) {
     while (end < 132 && u8[end] !== 0) end++;
     const name = decoder.decode(u8.subarray(100, end)) || pkHex;
     upsertContact({ pkHex, type, name });
-    notifyChanged('ble');
   } else if (code === PACKET_CONTACT_END) {
-    notifyChanged('ble');
+    finishContactSync();
   } else if (code === PUSH_MSG_WAITING) {
-    bleState.rxChar?.writeValue(new Uint8Array([CMD_SYNC_NEXT_MSG])).catch(() => {});
-  } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 16) {
-    const text = decoder.decode(u8.subarray(15));
+    if (bleState.syncingContacts) {
+      bleState.msgWaitingPending = true;
+    } else {
+      void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    }
+  } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
+    const text = decoder.decode(u8.subarray(16));
     deliverLine(text);
-    bleState.rxChar?.writeValue(new Uint8Array([CMD_SYNC_NEXT_MSG])).catch(() => {});
+    if (bleState.syncingContacts) bleState.msgWaitingPending = true;
+    else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+  } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
+    const text = decoder.decode(u8.subarray(13));
+    deliverLine(text);
+    if (bleState.syncingContacts) bleState.msgWaitingPending = true;
+    else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   }
 }
 
@@ -154,6 +193,7 @@ function snapshotStatus() {
     mode: bleState.mode,
     deviceName: bleState.deviceName,
     selectedContactPk: bleState.selectedContactPk,
+    syncingContacts: bleState.syncingContacts,
     contacts: sorted.map((c) => ({ pkHex: c.pkHex, name: c.name })),
   };
 }
@@ -170,6 +210,8 @@ function cleanupDisconnect() {
   bleState.deviceName = '';
   bleState.contacts = [];
   bleState.selectedContactPk = '';
+  bleState.syncingContacts = false;
+  bleState.msgWaitingPending = false;
   notifyChanged('ble');
 }
 
@@ -198,6 +240,8 @@ async function connectBle() {
   bleState.deviceName = dev.name || 'Companion';
   bleState.contacts = [];
   bleState.selectedContactPk = '';
+  bleState.syncingContacts = true;
+  bleState.msgWaitingPending = false;
 
   dev.addEventListener?.('gattserverdisconnected', () => {
     if (bleState.device === dev) cleanupDisconnect();
@@ -216,8 +260,8 @@ async function connectBle() {
     bleState.rxChar = rx;
     bleState.mode = 'ble-modem';
     bleState.connected = true;
-    await rx.writeValue(new Uint8Array([MODEM_CMD_SELF_INFO]));
-    await rx.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+    await writeGatt(new Uint8Array([MODEM_CMD_SELF_INFO]));
+    await writeGatt(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
   } catch {
     const svc = await server.getPrimaryService(NUS_SVC_UUID);
     const rx = await svc.getCharacteristic(NUS_RX_UUID);
@@ -231,7 +275,7 @@ async function connectBle() {
     bleState.rxChar = rx;
     bleState.mode = 'ble-nus';
     bleState.connected = true;
-    await rx.writeValue(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
+    await writeGatt(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
   }
 
   notifyChanged('ble');
@@ -241,6 +285,9 @@ async function connectBle() {
 async function sendAndWait(line, seq, timeoutMs = 12000) {
   if (!bleState.connected || !bleState.rxChar) {
     throw new Error('BLE Companion is not connected.');
+  }
+  if (bleState.syncingContacts) {
+    throw new Error('Contact sync in progress; retry in a moment.');
   }
   if (!bleState.selectedContactPk) {
     throw new Error('Select a target Repeater BBS contact first.');
@@ -266,7 +313,7 @@ async function sendAndWait(line, seq, timeoutMs = 12000) {
       frame.set(pk.subarray(0, 6), 1);
       frame[7] = tlen;
       frame.set(txtBytes.subarray(0, tlen), 8);
-      await bleState.rxChar.writeValue(frame);
+      await writeGatt(frame);
     } else {
       const frame = new Uint8Array(13 + txtBytes.length);
       const ts = Math.floor(Date.now() / 1000);
@@ -279,7 +326,7 @@ async function sendAndWait(line, seq, timeoutMs = 12000) {
       frame[6] = (ts >> 24) & 0xff;
       frame.set(pk.subarray(0, 6), 7);
       frame.set(txtBytes, 13);
-      await bleState.rxChar.writeValue(frame);
+      await writeGatt(frame);
     }
   } catch (err) {
     const pending = bleState.pendingSeq.get(seqKey);
@@ -322,10 +369,14 @@ export async function later(request) {
 
     case 'ble_refresh_contacts':
       if (bleState.connected && bleState.rxChar) {
+        bleState.contacts = [];
+        bleState.syncingContacts = true;
+        bleState.msgWaitingPending = false;
+        notifyChanged('ble');
         if (bleState.mode === 'ble-modem') {
-          await bleState.rxChar.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+          await writeGatt(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
         } else {
-          await bleState.rxChar.writeValue(new Uint8Array([CMD_GET_CONTACTS]));
+          await writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
         }
       }
       return snapshotStatus();

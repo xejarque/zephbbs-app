@@ -29,6 +29,8 @@ shape BbsStatus
   transportLabel: string
   isBle: bool
   bleSupported: bool
+  syncingContacts: bool
+  totalContactsCount: number
   selectedContactPk: string
   contacts: BleContact[]
   telemetryLine: string
@@ -232,6 +234,9 @@ component App
 
   action pickBleContact(pkHex: string)
     send linkChanged = selectBleContact(pkHex)
+
+  action resyncContacts
+    send linkChanged = refreshBleContacts()
 
   action toggleOnlyBbs(on: bool)
     onlyBbsContacts = on
@@ -455,7 +460,14 @@ component App
                         text "Use Offline Demo Simulator"
                     section
                       header
-                        text "Target Repeater Contacts"
+                        text `Target Repeater Contacts (${filteredContacts.length} shown / ${status.totalContactsCount} total)`
+                      if status.syncingContacts
+                        row
+                          text "Syncing contacts from Companion..." color="-exact-secondary-label" testId="syncing-contacts"
+                      if status.isBle and not status.syncingContacts
+                        button press=resyncContacts disabled=pending(linkChanged) testId="btn-resync-contacts"
+                          image "symbol:refresh" aria-hidden=true
+                          text "Refresh Contacts from Companion"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Only BBS contacts"
                         input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Only BBS contacts" testId="filter-bbs-only"
