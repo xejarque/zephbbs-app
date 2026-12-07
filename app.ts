@@ -19,6 +19,7 @@ const client = new BbsClient(mockTransport);
 
 let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
 let lastLinkError = '';
+let lastLinkInfo = '';
 
 interface NativeBleSnapshot {
   supported?: boolean;
@@ -127,6 +128,7 @@ const sources: Sources = {
           ? `Received ${contacts.length} contacts so far...`
           : 'Waiting for Repeater BBS contact selection',
         linkError: lastLinkError,
+        linkInfo: lastLinkInfo,
       };
     }
 
@@ -155,6 +157,7 @@ const sources: Sources = {
         contacts,
         telemetryLine,
         linkError: lastLinkError,
+        linkInfo: lastLinkInfo,
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'HELLO failed';
@@ -173,12 +176,14 @@ const sources: Sources = {
         contacts,
         telemetryLine: 'No @B1: reply from selected contact',
         linkError: lastLinkError || errMsg,
+        linkInfo: lastLinkInfo,
       };
     }
   },
 
   connectBleLink: async (_args, _store, _storage, native): Promise<Result<'connectBleLink'>> => {
     lastLinkError = '';
+    lastLinkInfo = '';
     if (!native?.available) {
       lastLinkError = 'Native BLE bridge is unavailable.';
       return { ok: false, error: lastLinkError };
@@ -200,6 +205,7 @@ const sources: Sources = {
 
   useDemoLink: async (_args, _store, _storage, native): Promise<Result<'useDemoLink'>> => {
     lastLinkError = '';
+    lastLinkInfo = '';
     if (native?.available) {
       try {
         await native.later({ op: 'ble_disconnect' });
@@ -215,6 +221,7 @@ const sources: Sources = {
 
   selectBleContact: async ([pkHex], _store, _storage, native): Promise<Result<'selectBleContact'>> => {
     lastLinkError = '';
+    lastLinkInfo = '';
     if (native?.available) {
       await native.later({ op: 'ble_select_contact', pkHex });
     }
@@ -223,10 +230,29 @@ const sources: Sources = {
 
   refreshBleContacts: async (_args, _store, _storage, native): Promise<Result<'refreshBleContacts'>> => {
     lastLinkError = '';
+    lastLinkInfo = '';
     if (native?.available) {
       await native.later({ op: 'ble_refresh_contacts' });
     }
     return { ok: true, error: '' };
+  },
+
+  sendCompanionAdvert: async (_args, _store, _storage, native): Promise<Result<'sendCompanionAdvert'>> => {
+    lastLinkError = '';
+    lastLinkInfo = '';
+    if (!native?.available) {
+      lastLinkError = 'Native BLE bridge is unavailable.';
+      return { ok: false, error: lastLinkError };
+    }
+    try {
+      await native.later({ op: 'ble_send_advert', flood: false });
+      lastLinkInfo = 'Zero-hop advert sent! Wait 2s then tap Refresh or re-select BBS.';
+      return { ok: true, error: '' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send Companion advert.';
+      lastLinkError = msg;
+      return { ok: false, error: msg };
+    }
   },
 
   loadBoards: async (): Promise<Result<'loadBoards'>> => {

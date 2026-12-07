@@ -22,6 +22,7 @@ const MODEM_EVT_SELF_INFO = 0x84;
 const CMD_APP_START = 0x01;
 const CMD_SEND_TXT_MSG = 0x02;
 const CMD_GET_CONTACTS = 0x04;
+const CMD_SEND_SELF_ADVERT = 0x07;
 const CMD_SYNC_NEXT_MSG = 0x0a;
 const PACKET_CONTACT = 0x03;
 const PACKET_CONTACT_END = 0x04;
@@ -380,6 +381,16 @@ export async function later(request) {
         }
       }
       return snapshotStatus();
+
+    case 'ble_send_advert':
+      if (!bleState.connected || !bleState.rxChar) {
+        throw new Error('BLE Companion is not connected.');
+      }
+      if (bleState.mode !== 'ble-nus') {
+        return { ok: true, message: 'Dual-BLE modem mode does not need NUS advert.' };
+      }
+      await writeGatt(new Uint8Array([CMD_SEND_SELF_ADVERT, request?.flood ? 1 : 0]));
+      return { ok: true, message: 'Zero-hop advert sent from Companion.' };
 
     case 'ble_send_and_wait':
       return await sendAndWait(

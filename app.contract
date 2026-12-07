@@ -35,6 +35,7 @@ shape BbsStatus
   contacts: BleContact[]
   telemetryLine: string
   linkError: string
+  linkInfo: string
 
 shape OpReply
   ok: bool
@@ -180,6 +181,7 @@ component App
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
 
   mutation linkChanged as shape OpReply refreshes status, boards, bulletins, mailList, gamesList, doorsPanel, feedsData, mediaItems
+  mutation advertSent as shape OpReply refreshes status
   mutation sentPost as shape OpReply refreshes posts, boards then afterPost
   mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
   mutation deletedMail as shape OpReply refreshes mailList, status then afterMailDelete
@@ -237,6 +239,9 @@ component App
 
   action resyncContacts
     send linkChanged = refreshBleContacts()
+
+  action triggerCompanionAdvert
+    send advertSent = sendCompanionAdvert()
 
   action toggleOnlyBbs(on: bool)
     onlyBbsContacts = on
@@ -397,6 +402,9 @@ component App
                     button press=refreshAll aria-label="Refresh BBS" testId="refresh-bbs"
                       image "symbol:refresh"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged)
+                      section
+                        BusyBanner(label="Contacting BBS over LoRa...")
                     section
                       header
                         text "Node Status"
@@ -437,6 +445,9 @@ component App
                       image "symbol:close"
                     text "BBS Link" role="heading"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if status.syncingContacts or pending(linkChanged) or pending(status) or pending(advertSent)
+                      section
+                        BusyBanner(label=(status.syncingContacts ? "Syncing contacts from Companion..." : pending(advertSent) ? "Sending zero-hop advert from Companion..." : "Connecting / talking to BBS over LoRa..."))
                     section
                       header
                         text "Transport"
@@ -446,6 +457,9 @@ component App
                       row
                         text "Telemetry"
                         text status.telemetryLine font="-exact-footnote" color="-exact-secondary-label" testId="link-telemetry"
+                      if status.linkInfo != ""
+                        row
+                          text status.linkInfo font="-exact-footnote" color="-exact-system-green" testId="link-info"
                       if status.linkError != ""
                         row
                           text status.linkError font="-exact-footnote" color="-exact-system-red" testId="link-error"
@@ -455,6 +469,10 @@ component App
                       button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
                         image "symbol:radio" aria-hidden=true
                         text (status.bleSupported ? "Connect Companion via Web Bluetooth" : "Web Bluetooth Unavailable")
+                      if status.isBle
+                        button press=triggerCompanionAdvert disabled=(pending(advertSent) or status.syncingContacts) testId="btn-send-advert"
+                          image "symbol:radio" aria-hidden=true
+                          text "Send Companion Advert (Zero-Hop)"
                       button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
                         image "symbol:refresh" aria-hidden=true
                         text "Use Offline Demo Simulator"
@@ -498,6 +516,9 @@ component App
                         text "Write Post"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      if pending(posts)
+                        section
+                          BusyBanner(label="Loading posts from BBS over LoRa...")
                       section
                         for p in posts key=p.id
                           row padding-top=8 padding-bottom=8 testId=`post-${p.id}`
@@ -519,6 +540,9 @@ component App
                       disabled=(draftMessage.trim() == "" or pending(sentPost))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(sentPost)
+                      section
+                        BusyBanner(label="Sending post over LoRa...")
                     section
                       header
                         text "Message (LoRa short frame)"
@@ -537,6 +561,9 @@ component App
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text bulletinDetail.title role="heading" aria-level=2 flex=1 testId="bulletin-detail-title"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(bulletinDetail)
+                      section
+                        BusyBanner(label="Loading bulletin over LoRa...")
                     section
                       header
                         text "SysOp Bulletin"
@@ -556,6 +583,9 @@ component App
                         text "Send Mail"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      if pending(mailList)
+                        section
+                          BusyBanner(label="Syncing private mail over LoRa...")
                       section
                         for m in mailList key=m.id
                           link href=path("mailItem", m.id) testId=`mail-${m.id}`
@@ -575,6 +605,9 @@ component App
                     button press=removeMail(e.params.id) destructive=true aria-label="Delete Mail" testId="mail-delete"
                       image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(mailDetail) or pending(deletedMail)
+                      section
+                        BusyBanner(label=(pending(deletedMail) ? "Deleting mail on BBS..." : "Reading mail over LoRa..."))
                     section
                       header
                         text "Private Message"
@@ -592,6 +625,9 @@ component App
                       disabled=(mailTo.trim() == "" or mailBody.trim() == "" or pending(sentMail))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(sentMail)
+                      section
+                        BusyBanner(label="Sending private mail over LoRa...")
                     section
                       header
                         text "Recipient"
@@ -614,6 +650,9 @@ component App
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text "Games & Doors" role="heading" aria-level=1 flex=1
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
+                      section
+                        BusyBanner(label=(pending(gameCreated) ? "Creating match on BBS..." : pending(doorPlayed) ? "Sending Door move over LoRa..." : "Loading games from BBS..."))
                     section
                       header
                         text "Start Board Match"
@@ -674,6 +713,9 @@ component App
                       button press=resignCurrentGame(e.params.kind, e.params.id) destructive=true testId="game-resign"
                         text "Resign"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(gameDetail) or pending(moveSent) or pending(gameResigned)
+                      section
+                        BusyBanner(label=(pending(moveSent) ? "Sending move over LoRa..." : "Syncing match state..."))
                     section
                       header
                         text "Match State"
@@ -715,6 +757,9 @@ component App
                     button press=refreshAll aria-label="Refresh Feeds" testId="refresh-feeds"
                       image "symbol:refresh"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(feedsData)
+                      section
+                        BusyBanner(label="Fetching WiFi feeds from Repeater BBS...")
                     section
                       header
                         text "Weather"
@@ -752,6 +797,9 @@ component App
                         text "Upload ANSI"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      if pending(mediaItems)
+                        section
+                          BusyBanner(label="Listing /bbs/media over LoRa...")
                       section
                         for m in mediaItems key=m.id
                           link href=path("mediaItem", m.id) testId=`media-${m.id}`
@@ -768,6 +816,9 @@ component App
                     button press=removeMedia(e.params.id) destructive=true aria-label="Delete Media" testId="media-delete"
                       image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(mediaDetail) or pending(deletedMedia)
+                      section
+                        BusyBanner(label=(pending(deletedMedia) ? "Deleting media..." : "Downloading media chunks & checking CRC-16..."))
                     section
                       header
                         text "Transfer Verification"
@@ -800,6 +851,9 @@ component App
                       disabled=(mediaTitle.trim() == "" or mediaBody.trim() == "" or pending(uploadedMedia))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(uploadedMedia)
+                      section
+                        BusyBanner(label="Uploading chunked media (64 B + CRC-16)...")
                     section
                       header
                         text "Title"
@@ -840,3 +894,11 @@ component App
           testId="tab-media" flex=1
           image "symbol:photo"
           text "Media"
+
+component BusyBanner
+  props
+    label: string
+  view
+    row flex-wrap="wrap" align-items="center" gap=10 padding-top=8 padding-bottom=8
+      progress aria-label=label
+      text label font="-exact-subheadline" color="-exact-secondary-label" flex=1 min-width=0
