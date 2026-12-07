@@ -150,7 +150,7 @@ export class BbsClient {
     public transport: BbsTransport,
     options: { timeoutMs?: number } = {},
   ) {
-    this.timeoutMs = options.timeoutMs ?? 12000;
+    this.timeoutMs = options.timeoutMs ?? 45000;
   }
 
   setTransport(next: BbsTransport): void {

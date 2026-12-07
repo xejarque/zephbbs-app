@@ -36,6 +36,7 @@ shape BbsStatus
   telemetryLine: string
   linkError: string
   linkInfo: string
+  bleTrace: string
 
 shape OpReply
   ok: bool
@@ -180,7 +181,7 @@ component App
   resource mediaItems = loadMediaList() as shape MediaItem[] else empty()
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
 
-  mutation linkChanged as shape OpReply refreshes status, boards, bulletins, mailList, gamesList, doorsPanel, feedsData, mediaItems
+  mutation linkChanged as shape OpReply refreshes status, boards, bulletins
   mutation advertSent as shape OpReply refreshes status
   mutation sentPost as shape OpReply refreshes posts, boards then afterPost
   mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
@@ -460,6 +461,10 @@ component App
                       if status.linkInfo != ""
                         row
                           text status.linkInfo font="-exact-footnote" color="-exact-system-green" testId="link-info"
+                      if status.bleTrace != ""
+                        row flex-wrap="wrap" gap=6
+                          text "BLE Trace" font="-exact-footnote"
+                          text status.bleTrace font="-exact-footnote" color="-exact-secondary-label" flex=1 min-width=0 testId="link-trace"
                       if status.linkError != ""
                         row
                           text status.linkError font="-exact-footnote" color="-exact-system-red" testId="link-error"

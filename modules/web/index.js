@@ -52,8 +52,16 @@ const bleState = {
   selectedContactPk: '',
   syncingContacts: false,
   msgWaitingPending: false,
+  trace: [], // last 6 non-contact TX/RX events
   pendingSeq: new Map(), // seqStr -> { resolve, reject, timer }
 };
+
+function pushTrace(entry) {
+  bleState.trace.push(entry);
+  if (bleState.trace.length > 6) {
+    bleState.trace.shift();
+  }
+}
 
 function writeGatt(bytes) {
   const char = bleState.rxChar;
@@ -139,9 +147,10 @@ function handleModemPacket(u8) {
   } else if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
     const tlen = u8[12];
     const text = decoder.decode(u8.subarray(13, Math.min(u8.length, 13 + tlen)));
+    pushTrace(`RX DM "${text.slice(0, 28)}"`);
     deliverLine(text);
   } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
-    // Non-zero TX status surfaces via reply timeout if nothing arrives
+    pushTrace(`RX ACK st=${u8[1]}`);
   }
 }
 
@@ -149,6 +158,7 @@ function handleNusPacket(u8) {
   if (!u8 || u8.length === 0) return;
   const code = u8[0];
   if (code === PACKET_SELF_INFO) {
+    pushTrace(`RX SELF (${u8.length}B)`);
     bleState.syncingContacts = true;
     bleState.msgWaitingPending = false;
     void writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
@@ -161,28 +171,36 @@ function handleNusPacket(u8) {
     const name = decoder.decode(u8.subarray(100, end)) || pkHex;
     upsertContact({ pkHex, type, name });
   } else if (code === PACKET_CONTACT_END) {
+    pushTrace(`RX CONTACTS_END (${bleState.contacts.length})`);
     finishContactSync();
   } else if (code === PUSH_MSG_WAITING) {
+    pushTrace('RX 0x83 MSG_WAIT');
     if (bleState.syncingContacts) {
       bleState.msgWaitingPending = true;
     } else {
+      pushTrace('TX SYNC_NEXT');
       void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
     }
   } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
     const text = decoder.decode(u8.subarray(16));
+    pushTrace(`RX V3 "${text.slice(0, 28)}"`);
     deliverLine(text);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
     const text = decoder.decode(u8.subarray(13));
+    pushTrace(`RX V2 "${text.slice(0, 28)}"`);
     deliverLine(text);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
+    pushTrace(`RX CH 0x${code.toString(16)}`);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_NO_MORE_MSGS) {
-    // Offline queue drained cleanly
+    pushTrace('RX NO_MORE');
+  } else {
+    pushTrace(`RX 0x${code.toString(16).padStart(2, '0')} (${u8.length}B)`);
   }
 }
 
@@ -202,6 +220,7 @@ function snapshotStatus() {
     deviceName: bleState.deviceName,
     selectedContactPk: bleState.selectedContactPk,
     syncingContacts: bleState.syncingContacts,
+    bleTrace: bleState.trace.join(' | '),
     contacts: sorted.map((c) => ({ pkHex: c.pkHex, name: c.name })),
   };
 }
@@ -220,6 +239,7 @@ function cleanupDisconnect() {
   bleState.selectedContactPk = '';
   bleState.syncingContacts = false;
   bleState.msgWaitingPending = false;
+  bleState.trace = [];
   notifyChanged('ble');
 }
 
@@ -250,6 +270,7 @@ async function connectBle() {
   bleState.selectedContactPk = '';
   bleState.syncingContacts = true;
   bleState.msgWaitingPending = false;
+  bleState.trace = ['CONNECT'];
 
   dev.addEventListener?.('gattserverdisconnected', () => {
     if (bleState.device === dev) cleanupDisconnect();
@@ -313,6 +334,7 @@ async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
   try {
     const pk = hexToBytes(bleState.selectedContactPk);
     const txtBytes = encoder.encode(line);
+    pushTrace(`TX ${line.slice(0, 20)}->${bleState.selectedContactPk.slice(0, 6)}`);
 
     if (bleState.mode === 'ble-modem') {
       const tlen = Math.min(255, txtBytes.length);

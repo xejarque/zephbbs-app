@@ -14,8 +14,8 @@ import {
 export const grants = 'device.bluetooth purpose.bluetooth';
 
 const mockTransport = new MockTransport({ latencyMs: 0 });
-const nativeBleTransport = new NativeBleTransport();
-const client = new BbsClient(mockTransport);
+const nativeBleTransport = new NativeBleTransport({ timeoutMs: 15000 });
+const client = new BbsClient(mockTransport, { timeoutMs: 45000 });
 
 let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
 let lastLinkError = '';
@@ -28,6 +28,7 @@ interface NativeBleSnapshot {
   deviceName?: string;
   selectedContactPk?: string;
   syncingContacts?: boolean;
+  bleTrace?: string;
   contacts?: { pkHex: string; name: string }[];
 }
 
@@ -129,6 +130,7 @@ const sources: Sources = {
           : 'Waiting for Repeater BBS contact selection',
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
+        bleTrace: String(bleSnap.bleTrace ?? ''),
       };
     }
 
@@ -158,6 +160,7 @@ const sources: Sources = {
         telemetryLine,
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
+        bleTrace: String(bleSnap.bleTrace ?? ''),
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'HELLO failed';
@@ -177,6 +180,7 @@ const sources: Sources = {
         telemetryLine: 'No @B1: reply from selected contact',
         linkError: lastLinkError || errMsg,
         linkInfo: lastLinkInfo,
+        bleTrace: String(bleSnap.bleTrace ?? ''),
       };
     }
   },
