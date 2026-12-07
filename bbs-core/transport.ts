@@ -332,7 +332,13 @@ export class MockTransport implements BbsTransport {
           );
           this.emitReply(true, seq, '1/1', items.join('|'));
         } else if (what === 'hof') {
-          this.emitReply(true, seq, '1/1', `DemoUser:${this.doorsScore}|SysOp:120|EA3ZEP:85`);
+          const kind = parts[3];
+          const payload = kind === 'chess'
+            ? `SysOp:1360|EA3ZEP:1240|${this.profile.nick}:1200`
+            : kind === 'ck' || kind === 'checkers'
+              ? `EA3ZEP:1310|SysOp:1230|${this.profile.nick}:1200`
+              : `DemoUser:${this.doorsScore}|SysOp:120|EA3ZEP:85`;
+          this.emitReply(true, seq, '1/1', payload);
         } else if (what === 'users') {
           this.emitReply(true, seq, '1/1', 'SysOp:s|EA3ZEP:-');
         } else if (what === 'wall') {
