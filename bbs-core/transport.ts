@@ -199,6 +199,22 @@ export class MockTransport implements BbsTransport {
     { id: 2, unread: false, from: 'EA3ZEP', text: 'Probando enlace directo en 868 MHz desde el repetidor.' },
   ];
 
+  private wall = [
+    { id: 3, author: 'EA3ZEP', text: 'Buena señal desde el collado.' },
+    { id: 2, author: 'EA5RCA', text: '¿Probamos la antena el sábado?' },
+    { id: 1, author: 'SysOp', text: '¡Bienvenidos al muro! 73.' },
+  ];
+  private poll = {
+    id: 1,
+    question: '¿Cuándo hacemos la prueba de radio?',
+    options: [
+      { label: 'Sábado por la tarde', votes: 3 },
+      { label: 'Domingo por la mañana', votes: 2 },
+    ],
+    voted: false,
+  };
+  private profile = { nick: 'DemoUser', bio: '', lang: 'es', notify: 'off' };
+
   private games = new Map<string, MockGame>();
   private nextGameId = 1;
   private doorsScore = 45;
@@ -319,6 +335,23 @@ export class MockTransport implements BbsTransport {
           this.emitReply(true, seq, '1/1', `DemoUser:${this.doorsScore}|SysOp:120|EA3ZEP:85`);
         } else if (what === 'users') {
           this.emitReply(true, seq, '1/1', 'SysOp:s|EA3ZEP:-');
+        } else if (what === 'wall') {
+          const page = Number(parts[3] ?? 1);
+          if (!Number.isInteger(page) || page < 1) {
+            this.emitReply(false, seq, '0/0', 'BAD_ARG');
+            break;
+          }
+          const pageSize = 2;
+          const totalPages = Math.ceil(this.wall.length / pageSize);
+          // Firmware clamps the slice but echoes the requested page in the reply.
+          const start = (Math.min(page, totalPages) - 1) * pageSize;
+          const payload = this.wall.slice(start, start + pageSize)
+            .map(({ id, author, text }) => `${id}@${author}:${text}`).join('|');
+          this.emitReply(true, seq, `${page}/${totalPages}`, payload);
+        } else if (what === 'polls') {
+          const { id, question, options } = this.poll;
+          const results = options.map(({ label, votes }, i) => `${i + 1}=${label}(${votes})`).join(',');
+          this.emitReply(true, seq, '1/1', `${id}:${question}:${results}`);
         } else {
           this.emitReply(false, seq, '0/0', 'BAD_LIST');
         }
@@ -367,6 +400,57 @@ export class MockTransport implements BbsTransport {
           const pseq = this.nextPostSeq++;
           b.posts.push({ seq: pseq, pinned: false, author: 'DemoUser', text: msg });
           this.emitReply(true, seq, '1/1', `seq=${pseq}`);
+        }
+        break;
+      }
+
+      case 'WALL_POST': {
+        const text = parts.slice(2).join(':').trim().replace(/[|\r\n]/g, ' ');
+        if (!text.trim()) {
+          this.emitReply(false, seq, '0/0', 'BAD_ARG');
+        } else {
+          const id = this.wall[0]!.id + 1;
+          this.wall.unshift({ id, author: this.profile.nick, text });
+          this.emitReply(true, seq, '1/1', `id=${id}`);
+        }
+        break;
+      }
+
+      case 'POLL_VOTE': {
+        const option = this.poll.options[Number(parts[3]) - 1];
+        if (Number(parts[2]) !== this.poll.id || !option) {
+          this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+        } else if (this.poll.voted) {
+          this.emitReply(false, seq, '0/0', 'DUP_OR_CLOSED');
+        } else {
+          option.votes++;
+          this.poll.voted = true;
+          this.emitReply(true, seq, '1/1', 'voted');
+        }
+        break;
+      }
+
+      case 'PROFILE': {
+        const field = parts[2];
+        const value = parts.slice(3).join(':');
+        if (field === 'nick' && /^@?[A-Za-z0-9_.-]{1,16}$/.test(value)) {
+          this.profile.nick = value.replace(/^@/, '');
+          this.emitReply(true, seq, '1/1', this.profile.nick);
+        } else if (field === 'bio') {
+          this.profile.bio = value;
+          this.emitReply(true, seq, '1/1', 'bio');
+        } else if (field === 'lang') {
+          if (/^(es|ES|en|EN)$/.test(value)) {
+            this.profile.lang = value.toLowerCase();
+            this.emitReply(true, seq, '1/1', this.profile.lang);
+          } else {
+            this.emitReply(false, seq, '0/0', 'BAD_LANG');
+          }
+        } else if (field === 'notify' && /^(on|off|1|0)$/.test(value)) {
+          this.profile.notify = value === 'on' || value === '1' ? 'on' : 'off';
+          this.emitReply(true, seq, '1/1', this.profile.notify);
+        } else {
+          this.emitReply(false, seq, '0/0', 'BAD_ARG');
         }
         break;
       }
