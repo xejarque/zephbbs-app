@@ -31,6 +31,7 @@ shape BbsStatus
   pendingTurns: number
   boardsCount: number
   transportLabel: string
+  transportKey: string
   isBle: bool
   bleSupported: bool
   syncingContacts: bool
@@ -185,7 +186,15 @@ shape MediaDownloaded
   preview: string
   previewLines: PreviewLine[]
 
-fn boardTitle(boards: Board[], id: string): string = match first(boards.filter(b => b.id == id)) { case some(b) => `#${b.name}`, case none => `Board #${id}` }
+fn boardTitle(boards: Board[], id: string): string = match first(boards.filter(b => b.id == id)) { case some(b) => `#${b.name}`, case none => `Tablero n.º ${id}` }
+
+// Display copy for the link status. The state's `transportKey` decides; contracts
+// never compare a translated label.
+fn linkStatusText(key: string, label: string): string = match key {
+  case "bleDisconnected" => "BLE desconectado",
+  case "demoOffline" => "Demo sin conexión",
+  else => label,
+}
 
 component App
   state wallPage = 1
@@ -564,43 +573,43 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text "ZephBBS" role="heading" aria-level=1 flex=1
-                    button press=openLinkSheet aria-label="Connection Link" testId="open-link"
-                      Badge(label=status.transportLabel, tint=(status.isBle ? some("-exact-system-green") : none))
-                    button press=refreshAll aria-label="Refresh BBS" testId="refresh-bbs"
+                    button press=openLinkSheet aria-label="Enlace con la BBS" testId="open-link"
+                      Badge(label=linkStatusText(status.transportKey, status.transportLabel), tint=(status.isBle ? some("-exact-system-green") : none))
+                    button press=refreshAll aria-label="Actualizar la BBS" testId="refresh-bbs"
                       image "symbol:refresh"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if status.isBle and status.syncingContacts
                       section
-                        BusyBanner(label=(status.syncProgressText != "" ? status.syncProgressText : "Syncing contacts from Companion..."))
+                        BusyBanner(label=(status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…"))
                     else if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged) or pending(contactPicked)
                       section
-                        BusyBanner(label="Contacting BBS over LoRa...")
+                        BusyBanner(label="Contactando la BBS por LoRa…")
                     if not status.isBle
                       section
                         header
-                          text "Radio Link"
+                          text "Enlace de radio" testId="radio-heading"
                         button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="home-connect-ble"
                           image "symbol:radio" aria-hidden=true
                           column flex=1 min-width=0 gap=2
-                            text (status.bleSupported ? "Connect Companion" : "Web Bluetooth Unavailable")
-                            text "Pair MeshCore radio via Web Bluetooth" font="-exact-footnote" color="-exact-secondary-label"
+                            text (status.bleSupported ? "Conectar el Companion" : "Web Bluetooth no disponible")
+                            text "Emparejá la radio MeshCore por Web Bluetooth" font="-exact-footnote" color="-exact-secondary-label"
                           if status.bleSupported
                             Badge(label="BLE", tint=some("-exact-system-blue"))
                         footer
-                          text (status.transportLabel == "BLE Disconnected" ? "Reconnect to resume the live BBS." : "Connect via Web Bluetooth, or explore the Offline Demo below.")
+                          text (status.transportKey == "bleDisconnected" ? "Volvé a conectar para seguir con la BBS en vivo." : "Conectá por Web Bluetooth o explorá la demostración sin conexión.")
                     else if not status.syncingContacts and status.selectedContactPk == ""
                       section
                         header
-                          text "Repeater BBS Required"
+                          text "Hace falta un repetidor BBS"
                         button press=openLinkSheet testId="home-pick-bbs"
                           image "symbol:radio" aria-hidden=true
                           column flex=1 min-width=0 gap=2
-                            text "Select Repeater BBS"
-                            text "Pick a BBS repeater from your synced contacts" font="-exact-footnote" color="-exact-secondary-label"
+                            text "Elegir el repetidor BBS"
+                            text "Elegí un repetidor BBS de tus contactos sincronizados" font="-exact-footnote" color="-exact-secondary-label"
                           image "symbol:forward-chevron"
                     section
                       header
-                        text "Node Status"
+                        text "Estado del nodo"
                       link href="/link" testId="node-link"
                         image "symbol:radio" aria-hidden=true
                         column flex=1 min-width=0 gap=2
@@ -616,19 +625,19 @@ component App
                         image "symbol:forward-chevron" aria-hidden=true
                     section
                       header
-                        text "Boards"
+                        text "Tablones" testId="boards-heading"
                       if boards.length == 0 and not pending(boards)
                         row
-                          text "No boards loaded." color="-exact-secondary-label"
+                          text "No hay tablones cargados." color="-exact-secondary-label"
                       for b in boards key=b.id
                         link href=path("board", b.id) testId=`board-${b.id}`
                           column flex=1 min-width=0 gap=2
                             text `#${b.name}`
-                            text `${b.postCount} ${b.postCount == 1 ? "post" : "posts"}` font="-exact-footnote" color="-exact-secondary-label"
+                            text `${b.postCount} ${b.postCount == 1 ? "mensaje" : "mensajes"}` font="-exact-footnote" color="-exact-secondary-label" testId=`board-count-${b.id}`
                           image "symbol:forward-chevron"
                     section
                       header
-                        text "Bulletins"
+                        text "Boletines" testId="bulletins-heading"
                       for bul in bulletins key=bul.id
                         link href=path("bulletin", bul.id) testId=`bulletin-${bul.id}`
                           image "symbol:document" aria-hidden=true
@@ -777,88 +786,88 @@ component App
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
-                    button id="back" press=goBack aria-label="Close Link" testId="link-close"
+                    button id="back" press=goBack aria-label="Cerrar el enlace" testId="link-close"
                       image "symbol:close"
-                    text "BBS Link" role="heading"
+                    text "Enlace con la BBS" role="heading"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if status.syncingContacts or pending(linkChanged) or pending(contactPicked) or pending(status) or pending(advertSent)
                       section
-                        BusyBanner(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Syncing contacts from Companion...") : pending(advertSent) ? "Sending zero-hop advert from Companion..." : "Connecting / talking to BBS over LoRa..."))
+                        BusyBanner(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") : pending(advertSent) ? "Enviando un aviso de un salto desde el Companion…" : "Conectando y hablando con la BBS por LoRa…"))
                     section
                       header
-                        text "Transport"
+                        text "Transporte" testId="link-transport-heading"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Mode"
-                        text status.transportLabel testId="link-mode"
+                        text "Modo"
+                        text linkStatusText(status.transportKey, status.transportLabel) testId="link-mode"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Telemetry"
+                        text "Telemetría"
                         text status.telemetryLine font="-exact-footnote" color="-exact-secondary-label" testId="link-telemetry"
                       if status.linkInfo != ""
                         row
                           text status.linkInfo font="-exact-footnote" color="-exact-system-green" testId="link-info"
                       if status.bleTrace != ""
                         row flex-wrap="wrap" gap=6
-                          text "BLE Trace" font="-exact-footnote"
+                          text "Traza BLE" font="-exact-footnote"
                           text status.bleTrace font="-exact-footnote" color="-exact-secondary-label" flex=1 min-width=0 testId="link-trace"
                       if status.linkError != ""
                         row
                           text status.linkError font="-exact-footnote" color="-exact-system-red" testId="link-error"
                     section
                       header
-                        text "Switch Link"
+                        text "Cambiar el enlace" testId="link-switch-heading"
                       if status.isBle
                         button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
                           image "symbol:radio" aria-hidden=true
-                          text "Switch / Reconnect Companion"
+                          text "Cambiar o reconectar el Companion"
                         button press=triggerCompanionAdvert disabled=(pending(advertSent) or status.syncingContacts) testId="btn-send-advert"
                           image "symbol:radio" aria-hidden=true
-                          text "Send Companion Advert (Zero-Hop)"
+                          text "Enviar un aviso del Companion (un salto)"
                         button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
                           image "symbol:refresh" aria-hidden=true
-                          text "Disconnect (Use Offline Demo)"
+                          text "Desconectar (usar la demostración sin conexión)"
                       else
                         button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
                           image "symbol:radio" aria-hidden=true
-                          text (status.bleSupported ? "Connect Companion via Web Bluetooth" : "Web Bluetooth Unavailable")
+                          text (status.bleSupported ? "Conectar el Companion por Web Bluetooth" : "Web Bluetooth no disponible")
                           if status.bleSupported
                             Badge(label="BLE", tint=some("-exact-system-blue"))
-                        if status.transportLabel == "BLE Disconnected"
+                        if status.transportKey == "bleDisconnected"
                           button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
                             image "symbol:refresh" aria-hidden=true
-                            text "Use Offline Demo"
+                            text "Usar la demostración sin conexión"
                     section
                       header
-                        text `Target Repeater Contacts (${filteredContacts.length} shown / ${status.totalContactsCount} total)`
+                        text `Contactos del repetidor BBS (${filteredContacts.length} de ${status.totalContactsCount})` testId="link-contacts-heading"
                       if status.syncingContacts
                         row
-                          text (status.syncProgressText != "" ? status.syncProgressText : "Syncing contacts from Companion...") color="-exact-secondary-label" testId="syncing-contacts"
+                          text (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") color="-exact-secondary-label" testId="syncing-contacts"
                       if status.isBle and not status.syncingContacts
                         button press=resyncContacts disabled=pending(linkChanged) testId="btn-resync-contacts"
                           image "symbol:refresh" aria-hidden=true
-                          text "Full Resync Contacts (Clear Cache)"
+                          text "Resincronizar todos los contactos (borrar la caché)"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Only BBS contacts"
-                        input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Only BBS contacts" testId="filter-bbs-only"
+                        text "Solo contactos BBS" testId="link-filter-label"
+                        input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Solo contactos BBS" testId="filter-bbs-only"
                       row
-                        input type="search" value=contactQuery input=editContactQuery placeholder="Filter contacts..." aria-label="Filter contacts"
+                        input type="search" value=contactQuery input=editContactQuery placeholder="Filtrar contactos…" aria-label="Filtrar contactos"
                           testId="contact-search" flex=1 min-width=0
                       if filteredContacts.length == 0
                         row
-                          text "No BBS contacts found. Turn off 'Only BBS contacts' or wait for a BBS advert." color="-exact-secondary-label"
+                          text "No hay contactos BBS. Desactivá «Solo contactos BBS» o esperá un aviso de la BBS." color="-exact-secondary-label"
                       for c in filteredContacts key=c.pkHex
                         button press=pickBleContact(c.pkHex) testId=`contact-${c.pkHex}`
                           column flex=1 min-width=0 gap=2
                             text c.name
                             text c.pkHex font="-exact-footnote" color="-exact-secondary-label"
                           if c.pkHex == status.selectedContactPk
-                            image "symbol:checkmark" aria-label="Selected"
+                            image "symbol:checkmark" aria-label="Elegido"
 
               if e.name == "board"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text boardTitle(boards, e.params.id) role="heading" aria-level=2 flex=1 testId="board-title"
-                    button press=openCompose(e.params.id) aria-label="New Post" testId="open-compose"
+                    button press=openCompose(e.params.id) aria-label="Mensaje nuevo" testId="open-compose"
                       image "symbol:compose"
                   if e.params.id == posts.boardId and not pending(posts) and posts.page >= 1 and posts.page <= posts.totalPages and posts.totalPages > 1
                     row flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
@@ -870,14 +879,14 @@ component App
                         button press=pageBoardPosts(e.params.id, posts.page + 1) aria-label="Página siguiente" min-width=44 min-height=44 disabled=pending(sentPost) testId="board-post-next"
                           text "Siguiente"
                   if not pending(posts) and (e.params.id != posts.boardId or posts.entries.length == 0)
-                    EmptyState(symbol="symbol:messages", title="Empty Board", message="Be the first to post on LoRa.")
+                    EmptyState(symbol="symbol:messages", title="Tablón vacío", message="Sé la primera persona en publicar por LoRa.")
                       button press=openCompose(e.params.id) testId="empty-compose"
-                        text "Write Post"
+                        text "Escribir el mensaje"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if pending(posts)
                         section
-                          BusyBanner(label="Loading posts from BBS over LoRa...")
+                          BusyBanner(label="Cargando los mensajes del tablón por LoRa…")
                       else if e.params.id == posts.boardId
                         section
                           for p in posts.entries key=p.id
@@ -886,34 +895,34 @@ component App
                                 row align-items="center" gap=6
                                   text p.author font="-exact-subheadline" color="-exact-secondary-label"
                                   if p.pinned
-                                    Badge(label="Pinned", tint=none)
+                                    Badge(label="Fijado", tint=none)
                                 text p.text testId=`post-text-${p.id}`
 
               if e.name == "compose"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
-                    button id="back" press=goBack aria-label="Cancel" testId="compose-cancel"
+                    button id="back" press=goBack aria-label="Cancelar" testId="compose-cancel"
                       image "symbol:close"
-                    text `Post to ${boardTitle(boards, e.params.id)}` role="heading"
-                    button press=submitPost(e.params.id) buttonStyle="bordered-prominent" aria-label="Send Post" testId="compose-send"
+                    text `Publicar en ${boardTitle(boards, e.params.id)}` role="heading" testId="compose-title"
+                    button press=submitPost(e.params.id) buttonStyle="bordered-prominent" aria-label="Enviar mensaje" testId="compose-send"
                       disabled=(draftMessage.trim() == "" or pending(sentPost))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(sentPost)
                       section
-                        BusyBanner(label="Sending post over LoRa...")
+                        BusyBanner(label="Enviando el mensaje por LoRa…")
                     section
                       header
-                        text "Message (LoRa short frame)"
+                        text "Mensaje (trama corta LoRa)" testId="compose-message-heading"
                       row padding-top=8 padding-bottom=8
                         column flex=1 min-width=0 gap=6
-                          textarea value=draftMessage input=editMessage placeholder="Write message for repeater board..." aria-label="Message"
+                          textarea value=draftMessage input=editMessage placeholder="Escribí el mensaje para el tablón del repetidor…" aria-label="Mensaje"
                             rows=4 autofocus=true testId="compose-input" flex=1 min-width=0
                           if postError != ""
                             text postError font="-exact-footnote" color="-exact-system-red" testId="compose-error"
                       footer
-                        text "Sent over @B1:POST to the selected Repeater BBS board."
+                        text "Se envía con @B1:POST al tablón del repetidor BBS elegido."
 
               if e.name == "bulletin"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -923,10 +932,10 @@ component App
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(bulletinDetail)
                       section
-                        BusyBanner(label="Loading bulletin over LoRa...")
+                        BusyBanner(label="Cargando el boletín por LoRa…")
                     section
                       header
-                        text "SysOp Bulletin"
+                        text "Boletín del SysOp" testId="bulletin-heading"
                       row padding-top=10 padding-bottom=10
                         text bulletinDetail.body flex=1 min-width=0 testId="bulletin-detail-body"
 

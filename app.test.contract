@@ -6,6 +6,7 @@ test "boards, bulletins, link sheet, and posting work"
   clock settle
   clock data
   expect text "bulletin-detail-title" == "BBS Rules"
+  expect text "bulletin-heading" == "Boletín del SysOp"
   back
   clock settle
   tap "board-1"
@@ -24,9 +25,52 @@ test "boards, bulletins, link sheet, and posting work"
   tap "open-link"
   clock settle
   clock data
-  expect text "link-mode" == "Demo Offline"
+  expect text "link-mode" == "Demo sin conexión"
   tap "link-close"
   clock settle
+
+test "los tablones y el panel de enlace están en español"
+  clock data
+  expect name "open-link" == "Enlace con la BBS"
+  expect name "refresh-bbs" == "Actualizar la BBS"
+  expect text "radio-heading" == "Enlace de radio"
+  expect text "boards-heading" == "Tablones"
+  expect text "bulletins-heading" == "Boletines"
+  expect text "board-count-2" == "1 mensaje"
+  tap "open-link"
+  clock settle
+  clock data
+  expect text "link-mode" == "Demo sin conexión"
+  expect state status.transportKey == "demoOffline"
+  expect text "link-transport-heading" == "Transporte"
+  expect text "link-switch-heading" == "Cambiar el enlace"
+  expect text "link-contacts-heading" == "Contactos del repetidor BBS (1 de 1)"
+  expect name "link-close" == "Cerrar el enlace"
+  expect name "filter-bbs-only" == "Solo contactos BBS"
+  expect text "link-filter-label" == "Solo contactos BBS"
+  tap "link-close"
+  clock settle
+  expect text "boards-heading" == "Tablones"
+  expect text "bulletins-heading" == "Boletines"
+  expect text "board-count-2" == "1 mensaje"
+  expect disabled "home-connect-ble"
+
+test "el tablón y el formulario de publicación están en español"
+  clock data
+  tap "board-1"
+  clock settle
+  clock data
+  expect text "board-title" == "#general"
+  expect name "open-compose" == "Mensaje nuevo"
+  tap "open-compose"
+  clock settle
+  expect text "compose-title" == "Publicar en #general"
+  expect name "compose-send" == "Enviar mensaje"
+  expect name "compose-cancel" == "Cancelar"
+  expect text "compose-message-heading" == "Mensaje (trama corta LoRa)"
+  back
+  clock settle
+  expect text "board-title" == "#general"
 
 test "mail tab lists, reads, and sends private mail"
   clock data

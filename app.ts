@@ -20,6 +20,12 @@ const demoClient = new BbsClient(mockTransport, { timeoutMs: 45000 });
 
 const communityLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
 
+// Non-display link status keys. The display copy lives in the Contract, so a
+// dropped live link stays distinguishable from the offline demo.
+const LINK_DROPPED = 'bleDisconnected';
+const LINK_DEMO = 'demoOffline';
+const LINK_IDLE = 'idle';
+
 async function onCommunityLink<T>(native: NativeBridgeArg, operation: (community: BbsCommunity) => Promise<T>): Promise<T> {
   const client = await readyClient(native);
   if (!client) throw new BbsCommunityError('LINK_NOT_READY', communityLinkError);
@@ -208,12 +214,13 @@ const sources: Sources = {
 
     if (liveDisconnected) {
       return {
-        nodeName: 'BLE Companion',
+        nodeName: 'Companion BLE',
         motd: liveLinkError,
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
         transportLabel: 'BLE Disconnected',
+        transportKey: LINK_DROPPED,
         isBle: false,
         bleSupported,
         syncingContacts: false,
@@ -222,7 +229,7 @@ const sources: Sources = {
         selectedContactPk,
         selectedContactName,
         contacts,
-        telemetryLine: 'No live radio link',
+        telemetryLine: 'Sin enlace de radio activo',
         linkError: lastLinkError || liveLinkError,
         linkInfo: '',
         bleTrace: String(bleSnap.bleTrace ?? ''),
@@ -233,12 +240,13 @@ const sources: Sources = {
       return {
         nodeName: bleSnap.deviceName || 'BLE Companion',
         motd: syncingContacts
-          ? syncProgressText || 'Syncing contact table from Companion...'
-          : 'Connected via BLE. Select a BBS contact to sync.',
+          ? syncProgressText || 'Sincronizando la tabla de contactos del Companion…'
+          : 'Conectado por BLE. Elegí un contacto BBS para sincronizar.',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
         transportLabel: bleLabel,
+        transportKey: 'ble',
         isBle: true,
         bleSupported,
         syncingContacts,
@@ -248,8 +256,8 @@ const sources: Sources = {
         selectedContactName,
         contacts,
         telemetryLine: syncingContacts
-          ? syncProgressText || `Received ${contacts.length} contacts so far...`
-          : 'Waiting for Repeater BBS contact selection',
+          ? syncProgressText || `Recibidos ${contacts.length} contactos hasta ahora…`
+          : 'Esperando que elijas un contacto del repetidor BBS',
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
         bleTrace: String(bleSnap.bleTrace ?? ''),
@@ -269,7 +277,7 @@ const sources: Sources = {
 
     try {
       const info = await client.hello();
-      let telemetryLine = 'Offline demo simulator';
+      let telemetryLine = 'Simulador de demostración sin conexión';
       try {
         const node = await client.nodeInfo();
         telemetryLine = `${node.batteryMv} mV · SNR ${node.snrDb} dB · RSSI ${node.rssiDbm} dBm · ${node.neighbors} nbrs`;
@@ -285,6 +293,7 @@ const sources: Sources = {
         pendingTurns: info.pendingTurns,
         boardsCount: info.boardsCount,
         transportLabel: isBle ? bleLabel : 'Demo Offline',
+        transportKey: isBle ? 'ble' : LINK_DEMO,
         isBle,
         bleSupported,
         syncingContacts: false,
@@ -303,11 +312,12 @@ const sources: Sources = {
       const bleTrace = await refreshBleTrace();
       return {
         nodeName: bleSnap.deviceName || 'BLE Companion',
-        motd: 'Target contact did not answer @B1:HELLO.',
+        motd: 'El contacto elegido no respondió al saludo @B1:HELLO.',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
         transportLabel: isBle ? bleLabel : 'Demo Offline',
+        transportKey: isBle ? 'ble' : LINK_DEMO,
         isBle,
         bleSupported,
         syncingContacts: false,
@@ -316,7 +326,7 @@ const sources: Sources = {
         selectedContactPk,
         selectedContactName,
         contacts,
-        telemetryLine: 'No @B1: reply from selected contact',
+        telemetryLine: 'Sin respuesta @B1: del contacto elegido',
         linkError: lastLinkError || errMsg,
         linkInfo: lastLinkInfo,
         bleTrace,
@@ -328,7 +338,7 @@ const sources: Sources = {
     lastLinkError = '';
     lastLinkInfo = '';
     if (!native?.available) {
-      lastLinkError = 'Native BLE bridge is unavailable.';
+      lastLinkError = 'El puente BLE nativo no está disponible en este dispositivo.';
       return { ok: false, error: lastLinkError };
     }
     const intent = ++linkIntent;
@@ -340,7 +350,7 @@ const sources: Sources = {
       else if (link !== null) replaceLink('disconnected');
       return { ok: connected, error: '' };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'BLE connection cancelled or failed.';
+      const msg = err instanceof Error ? err.message : 'La conexión Bluetooth se canceló o falló.';
       if (intent !== linkIntent) return { ok: false, error: liveLinkError };
       lastLinkError = msg;
       return { ok: false, error: msg };
@@ -385,15 +395,15 @@ const sources: Sources = {
     lastLinkError = '';
     lastLinkInfo = '';
     if (!native?.available) {
-      lastLinkError = 'Native BLE bridge is unavailable.';
+      lastLinkError = 'El puente BLE nativo no está disponible en este dispositivo.';
       return { ok: false, error: lastLinkError };
     }
     try {
       await native.later({ op: 'ble_send_advert', flood: false });
-      lastLinkInfo = 'Zero-hop advert sent! Wait 2s then tap Refresh or re-select BBS.';
+      lastLinkInfo = 'Aviso de un salto enviado. Esperá 2 s y tocá Actualizar o volvé a elegir la BBS.';
       return { ok: true, error: '' };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to send Companion advert.';
+      const msg = err instanceof Error ? err.message : 'No se pudo pedir el aviso al Companion.';
       lastLinkError = msg;
       return { ok: false, error: msg };
     }
@@ -517,14 +527,14 @@ const sources: Sources = {
 
   postToBoard: async ([boardId, message], _store, _storage, native): Promise<Result<'postToBoard'>> => {
     const text = message.trim();
-    if (!text) return { ok: false, error: 'Write a message before sending.' };
+    if (!text) return { ok: false, error: 'Escribí un mensaje antes de enviarlo.' };
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.postBoard(Number(boardId || 1), text);
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Failed to post message.' };
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo publicar el mensaje.' };
     }
   },
 
