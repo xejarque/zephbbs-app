@@ -72,7 +72,7 @@ function noteAuthRefusal(err: unknown): void {
   if (code.includes('AUTH_REQ')) privateGate = true;
 }
 
-let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
+let lastDoorReply = 'Elegí Wordle, Ahorcado o Blackjack abajo.';
 let lastLinkError = '';
 let lastLinkInfo = '';
 const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.';
@@ -189,6 +189,31 @@ interface NativeBleSnapshot {
   contacts?: { pkHex: string; name: string }[];
 }
 
+// Spanish names for the protocol's piece chars: chess FEN letters (an uppercase letter is a
+// white piece) and checkers' w/W/b/B (a man or a promoted king). The protocol value itself is
+// never shown, only the spoken name.
+const CHESS_PIECE_NAMES: Record<string, string> = {
+  k: 'rey',
+  q: 'dama',
+  r: 'torre',
+  b: 'alfil',
+  n: 'caballo',
+  p: 'peón',
+};
+
+const CHECKERS_PIECE_NAMES: Record<string, string> = {
+  w: 'peón blanco',
+  W: 'dama blanca',
+  b: 'peón negro',
+  B: 'dama negra',
+};
+
+function pieceLabel(kind: string, piece: string): string {
+  if (kind !== 'c') return CHECKERS_PIECE_NAMES[piece] ?? piece;
+  const name = CHESS_PIECE_NAMES[piece.toLowerCase()] ?? piece;
+  return piece === piece.toUpperCase() ? `${name} blanco` : `${name} negro`;
+}
+
 function buildBoardRows(game: BbsGameState) {
   const cells =
     game.kind === 'c'
@@ -217,7 +242,7 @@ function buildBoardRows(game: BbsGameState) {
         }
       }
       const isWhitePiece = c.piece ? c.piece === c.piece.toUpperCase() : true;
-      const ariaLabel = c.piece ? `${c.coord} ${c.piece}` : `${c.coord} empty`;
+      const ariaLabel = c.piece ? `${c.coord} ${pieceLabel(game.kind, c.piece)}` : `${c.coord} vacía`;
       return {
         coord: c.coord,
         dark: c.dark,
@@ -231,11 +256,21 @@ function buildBoardRows(game: BbsGameState) {
   return rows;
 }
 
+// The board-game words are app-owned copy, except the ones a pinned assertion fixes: the
+// match's own kind (protocol `c`/`k`) and the detail line's `statusLabel`/`turnLabel`, which
+// mirror what the firmware reports. `statusText` is the Spanish label the match list shows.
 function gameStatusLabel(status: number): string {
   if (status === 1) return 'White Won';
   if (status === 2) return 'Black Won';
   if (status === 3) return 'Draw';
   return 'Active';
+}
+
+function gameStatusText(status: number): string {
+  if (status === 1) return 'Ganan las blancas';
+  if (status === 2) return 'Ganan las negras';
+  if (status === 3) return 'Tablas';
+  return 'En curso';
 }
 
 const sources: Sources = {
@@ -735,6 +770,7 @@ const sources: Sources = {
       opponent: g.opponent,
       myTurn: g.myTurn,
       statusLabel: gameStatusLabel(g.status),
+      statusText: gameStatusText(g.status),
     }));
   },
 
@@ -746,7 +782,7 @@ const sources: Sources = {
       const created = await client.newGame(k, 'bot', 'w');
       return { ok: true, error: `${created.kind}:${created.id}` };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Failed to create match.' };
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo crear la partida.' };
     }
   },
 
@@ -756,8 +792,8 @@ const sources: Sources = {
       return {
         id: '',
         kind: 'c',
-        title: 'Select Match',
-        statusLabel: 'Idle',
+        title: 'Elegí una partida',
+        statusLabel: 'Sin partida',
         turnLabel: '-',
         sideLabel: '-',
         lastMove: '-',
@@ -774,7 +810,7 @@ const sources: Sources = {
       title: `${g.kind === 'c' ? 'Chess' : 'Checkers'} #${g.id}`,
       statusLabel: gameStatusLabel(g.status),
       turnLabel: g.turn === 'w' ? 'White' : 'Black',
-      sideLabel: g.mySide === 'w' ? 'White' : 'Black',
+      sideLabel: g.mySide === 'w' ? 'Blancas' : 'Negras',
       lastMove: g.lastMove,
       active: g.status === 0,
       rows: buildBoardRows(g),
@@ -784,14 +820,14 @@ const sources: Sources = {
   submitGameMove: async ([kind, idStr, moveStr], _store, _storage, native): Promise<Result<'submitGameMove'>> => {
     const k = kind === 'k' ? 'k' : 'c';
     const mv = moveStr.trim();
-    if (!mv) return { ok: false, error: 'Select squares or enter a move.' };
+    if (!mv) return { ok: false, error: 'Elegí las casillas o escribí un movimiento.' };
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.gameMove(k, Number(idStr || 1), mv);
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Move failed.' };
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo enviar el movimiento.' };
     }
   },
 
@@ -803,7 +839,7 @@ const sources: Sources = {
       await client.gameResign(k, Number(idStr || 1));
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Resign failed.' };
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo abandonar la partida.' };
     }
   },
 
@@ -826,7 +862,7 @@ const sources: Sources = {
       lastDoorReply = await client.doorAction(g, arg.trim());
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Door command failed.' };
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo enviar el comando del minijuego.' };
     }
   },
 

@@ -132,6 +132,7 @@ shape GameSummary
   opponent: string
   myTurn: bool
   statusLabel: string
+  statusText: string
 
 shape BoardCellView
   coord: string
@@ -1160,27 +1161,74 @@ component App
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text "Games & Doors" role="heading" aria-level=1 flex=1
+                    text "Juegos y minijuegos" role="heading" aria-level=1 flex=1 testId="games-heading"
                   if status.loginGate and not status.loginAuthenticated
                     LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para jugar y ver las clasificaciones.")
-                  else
-                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                      if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
-                        section
-                          BusyBanner(label=(pending(gameCreated) ? "Creating match on BBS..." : pending(doorPlayed) ? "Sending Door move over LoRa..." : "Loading games from BBS..."))
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
                       section
-                        header
-                          text "Start Board Match"
-                        button press=startChess disabled=pending(gameCreated) testId="new-chess"
-                          image "symbol:add" aria-hidden=true
-                          text "New Chess vs Bot"
-                        button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
-                          image "symbol:add" aria-hidden=true
-                          text "New Checkers vs Bot"
-                      section
-                        header
-                          text "Active Matches"
-                        if gamesList.length == 0 and not pending(gamesList)
+                        BusyBanner(label=(pending(gameCreated) ? "Creando la partida en la BBS…" : pending(doorPlayed) ? "Enviando la jugada del minijuego por LoRa…" : "Cargando los juegos de la BBS…"))
+                    section
+                      header
+                        text "Empezar partida de tablero" testId="games-start-heading"
+                      button press=startChess disabled=pending(gameCreated) testId="new-chess"
+                        image "symbol:add" aria-hidden=true
+                        text "Nueva partida de ajedrez contra el bot"
+                      button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
+                        image "symbol:add" aria-hidden=true
+                        text "Nueva partida de damas contra el bot"
+                    section
+                      header
+                        text "Partidas activas" testId="games-active-heading"
+                      if gamesList.length == 0 and not pending(gamesList)
+                        row
+                          text "Todavía no hay partidas activas." color="-exact-secondary-label" testId="games-empty"
+                      for g in gamesList key=`${g.kind}-${g.id}`
+                        link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
+                          column flex=1 min-width=0 gap=2
+                            text `${g.kindLabel} #${g.id} contra ${g.opponent}` testId=`game-row-${g.kind}-${g.id}`
+                            text g.statusText font="-exact-footnote" color="-exact-secondary-label"
+                          if g.myTurn
+                            row testId=`turn-${g.kind}-${g.id}`
+                              Badge(label="Tu turno", tint=some("-exact-system-blue"))
+                          image "symbol:forward-chevron"
+                    section
+                      header
+                        text "Minijuegos de la BBS" testId="games-doors-heading"
+                      row padding-top=8 padding-bottom=8
+                        text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
+                      row gap=8 align-items="center"
+                        input value=wordleDraft input=editWordle placeholder="Wordle (5 letras)" aria-label="Intento de Wordle" testId="wordle-input" flex=1 min-width=0
+                        button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
+                          text "Wordle"
+                      row gap=8 align-items="center"
+                        input value=hangmanDraft input=editHangman placeholder="Letra del ahorcado" aria-label="Letra del ahorcado" testId="hangman-input" flex=1 min-width=0
+                        button press=submitHangman testId="hangman-send"
+                          text "Ahorcado"
+                      row gap=8 flex-wrap="wrap"
+                        button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
+                          text "Repartir"
+                        button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
+                          text "Pedir carta"
+                        button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
+                          text "Plantarse"
+                    section
+                      header
+                        text "Clasificaciones"
+                      row gap=8 flex-wrap="wrap"
+                        button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
+                          text "Minijuegos"
+                        button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
+                          text "Ajedrez"
+                        button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
+                          text "Damas"
+                      row
+                        text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
+                      if pending(doorsPanel)
+                        row
+                          text "Cargando clasificación…"
+                      else
+                        if doorsPanel.hof.length == 0
                           row
                             text "No active matches yet." color="-exact-secondary-label"
                         for g in gamesList key=`${g.kind}-${g.id}`
@@ -1242,16 +1290,16 @@ component App
                     text gameDetail.title role="heading" aria-level=2 flex=1 testId="game-title"
                     if gameDetail.active
                       button press=resignCurrentGame(e.params.kind, e.params.id) destructive=true testId="game-resign"
-                        text "Resign"
+                        text "Rendirse"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0
                     if pending(gameDetail) or pending(moveSent) or pending(gameResigned)
                       section
-                        BusyBanner(label=(pending(moveSent) ? "Sending move over LoRa..." : "Syncing match state..."))
+                        BusyBanner(label=(pending(moveSent) ? "Enviando el movimiento por LoRa…" : "Sincronizando el estado de la partida…"))
                     section
                       header
-                        text "Match State"
+                        text "Estado de la partida" testId="game-state-heading"
                       row
-                        text "Status"
+                        text "Estado" testId="game-status-label"
                         text `${gameDetail.statusLabel} · Turn ${gameDetail.turnLabel} · Last ${gameDetail.lastMove}` testId="game-meta"
                     section
                       header
