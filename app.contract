@@ -1285,8 +1285,8 @@ component App
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text "Feeds" role="heading" aria-level=1 flex=1
-                    button press=refreshAll aria-label="Refresh Feeds" testId="refresh-feeds"
+                    text "Actualidad" role="heading" aria-level=1 flex=1 testId="feeds-title"
+                    button press=refreshAll aria-label="Actualizar los datos" testId="refresh-feeds"
                       image "symbol:refresh"
                   if status.loginGate and not status.loginAuthenticated
                     LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para ver la actualidad y los boletines.")
@@ -1294,25 +1294,25 @@ component App
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if pending(feedsData)
                         section
-                          BusyBanner(label="Fetching WiFi feeds from Repeater BBS...")
+                          BusyBanner(label="Actualizando meteorología, solar y noticias desde la BBS…")
                       section
                         header
-                          text "Weather"
+                          text "Meteorología" testId="feeds-weather-heading"
                         row
                           column flex=1 min-width=0 gap=2
                             text feedsData.weatherLoc testId="wx-loc"
                             text feedsData.tempText font="-exact-subheadline" testId="wx-temp"
-                            text feedsData.windText font="-exact-footnote" color="-exact-secondary-label"
+                            text feedsData.windText font="-exact-footnote" color="-exact-secondary-label" testId="wx-wind"
                       section
                         header
-                          text "Solar & HF Bands"
+                          text "Solar y bandas de HF" testId="feeds-solar-heading"
                         row
                           column flex=1 min-width=0 gap=2
                             text feedsData.solarSummary testId="solar-summary"
-                            text feedsData.bandsSummary font="-exact-footnote" color="-exact-secondary-label"
+                            text feedsData.bandsSummary font="-exact-footnote" color="-exact-secondary-label" testId="bands-summary"
                       section
                         header
-                          text `Headlines (${feedsData.newsSource})`
+                          text `Titulares (${feedsData.newsSource})` testId="feeds-news-heading"
                         for h in feedsData.headlines key=h
                           row
                             text h testId="rss-headline"

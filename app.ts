@@ -854,8 +854,8 @@ const sources: Sources = {
     const windKmh = (snap.weather.windTenthsKmh / 10).toFixed(1);
     return {
       weatherLoc: snap.weather.location,
-      tempText: `${tempC} °C · ${snap.weather.humidity}% RH`,
-      windText: `Wind ${windKmh} km/h · Precip ${snap.weather.precipPct}%`,
+      tempText: `${tempC} °C · ${snap.weather.humidity}% HR`,
+      windText: `Viento ${windKmh} km/h · Precipitación ${snap.weather.precipPct}%`,
       solarSummary: `SFI ${snap.solar.sfi} · SN ${snap.solar.sunspots} · A=${snap.solar.aIndex} K=${snap.solar.kIndex} · ${snap.solar.xray}`,
       bandsSummary: `80m ${snap.solar.band80m} · 20m ${snap.solar.band20m} · 15m ${snap.solar.band15m}`,
       newsSource: snap.news.source,

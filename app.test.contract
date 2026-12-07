@@ -153,6 +153,24 @@ test "feeds tab loads weather, solar, and news"
   expect text "wx-loc" == "V43-Hill"
   expect text "solar-summary" == "SFI 168 · SN 142 · A=8 K=2 · C1.4"
 
+test "la pestaña Actualidad está en español y conserva los datos de la BBS"
+  clock data
+  tap "tab-feeds"
+  clock settle
+  clock data
+  expect text "tab-feeds" == "Actualidad"
+  expect text "feeds-title" == "Actualidad"
+  expect name "refresh-feeds" == "Actualizar los datos"
+  expect text "feeds-weather-heading" == "Meteorología"
+  expect text "wx-loc" == "V43-Hill"
+  expect text "wx-temp" == "21.4 °C · 58% HR"
+  expect text "wx-wind" == "Viento 12.5 km/h · Precipitación 10%"
+  expect text "feeds-solar-heading" == "Solar y bandas de HF"
+  expect text "solar-summary" == "SFI 168 · SN 142 · A=8 K=2 · C1.4"
+  expect text "bands-summary" == "80m Good · 20m Fair · 15m Good"
+  expect text "feeds-news-heading" == "Titulares (LoRaMesh)"
+  expect tree has "rss-headline"
+
 test "media tab downloads banner and uploads ANSI with CRC-16"
   clock data
   tap "tab-media"
