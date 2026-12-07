@@ -396,6 +396,44 @@ function cleanupDisconnect() {
   notifyChanged('ble-ready');
 }
 
+async function knownDevices() {
+  if (typeof navigator === 'undefined' || typeof navigator.bluetooth?.getDevices !== 'function') return [];
+  try {
+    return await navigator.bluetooth.getDevices();
+  } catch {
+    return [];
+  }
+}
+
+// A peripheral keeps one GATT link. A tab left open, or a link the page lost without
+// noticing, makes a fresh `gatt.connect()` fail with "Connection attempt failed".
+async function connectGatt(dev, checkLink) {
+  if (!dev.gatt.connected) {
+    for (const other of await knownDevices()) {
+      if (other === dev || !other.gatt?.connected) continue;
+      try {
+        other.gatt.disconnect();
+      } catch {
+        // A device that refuses to close is still worth trying past.
+      }
+    }
+  }
+  let lastError;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await dev.gatt.connect();
+    } catch (err) {
+      lastError = err;
+      checkLink();
+      if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+  }
+  throw new Error(
+    'No se pudo abrir la conexión Bluetooth con el Companion. Acercate al equipo, verificá que no esté conectado en otra pestaña del navegador y reintentá.',
+    { cause: lastError },
+  );
+}
+
 async function connectBle() {
   const attempt = ++connectAttempt;
   if (typeof navigator === 'undefined' || !navigator.bluetooth) {
@@ -424,7 +462,7 @@ async function connectBle() {
     if (connection !== connectionId) throw linkLost();
   };
   bleState.device = dev;
-  const server = await dev.gatt.connect();
+  const server = await connectGatt(dev, checkLink);
   if (connection !== connectionId && bleState.device !== dev && dev.gatt.connected) {
     dev.gatt.disconnect();
   }
