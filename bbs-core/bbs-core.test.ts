@@ -353,18 +353,18 @@ describe('BbsClient · BBS privada (PASS)', () => {
     });
   }
 
-  test('limita la contraseña a 15 caracteres en local antes de tocar el enlace', async () => {
-    const accepted = 'a'.repeat(15);
+  test('limita la contraseña al campo de 16 caracteres en local antes de tocar el enlace', async () => {
+    const accepted = 'a'.repeat(16);
     const { transport, wires } = scriptedTransport([
       [`@B1:PASS:{seq}:${accepted}`, '@B1:OK:{seq}:1/1:authed=1'],
     ]);
     const client = new BbsClient(transport);
 
     await expect(client.pass('')).rejects.toThrow('Escribí la contraseña de la BBS.');
-    const tooLong = 'a'.repeat(16);
+    const tooLong = 'a'.repeat(17);
     const error = await client.pass(tooLong).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RangeError);
-    expect((error as Error).message).toBe('La contraseña no puede superar los 15 caracteres.');
+    expect((error as Error).message).toBe('La contraseña no puede superar los 16 caracteres.');
     expect((error as Error).message).not.toContain(tooLong);
     await expect(client.pass('cla:ve')).rejects.toThrow(
       'La contraseña no puede contener dos puntos ni saltos de línea.',

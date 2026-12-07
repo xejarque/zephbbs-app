@@ -12,7 +12,7 @@ import {
 } from './protocol.ts';
 import type { BbsTransport } from './transport.ts';
 
-export const PASS_MAX_LENGTH = 15;
+export const PASS_MAX_LENGTH = 16;
 
 const passRefusals: Record<string, string> = {
   AUTH_REQ: 'Iniciá sesión para continuar.',
