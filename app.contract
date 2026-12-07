@@ -206,6 +206,8 @@ component App
   mutation uploadedMedia as shape OpReply refreshes mediaItems then afterMediaUpload
   mutation deletedMedia as shape OpReply refreshes mediaItems then afterMediaDelete
 
+  derive deletedMailOk = match deletedMail { case some(r) => r.ok, case none => false }
+  derive deletedMediaOk = match deletedMedia { case some(r) => r.ok, case none => false }
   derive postErrMsg = match sentPost { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive mailErrMsg = match sentMail { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive moveErrMsg = match moveSent { case some(r) => r.ok ? "" : r.error, case none => "" }
@@ -320,7 +322,7 @@ component App
     send deletedMail = deleteMailMsg(id)
 
   action afterMailDelete
-    if top(nav).name == "mailItem"
+    if deletedMailOk and top(nav).name == "mailItem"
       nav = back(nav)
 
   action startChess
@@ -411,7 +413,7 @@ component App
     send deletedMedia = deleteMediaItem(id)
 
   action afterMediaDelete
-    if top(nav).name == "mediaItem"
+    if deletedMediaOk and top(nav).name == "mediaItem"
       nav = back(nav)
 
   view
@@ -449,7 +451,7 @@ component App
                           if status.bleSupported
                             Badge(label="BLE", tint=some("-exact-system-blue"))
                         footer
-                          text "Connect via Web Bluetooth, or explore the Offline Demo below."
+                          text (status.transportLabel == "BLE Disconnected" ? "Reconnect to resume the live BBS." : "Connect via Web Bluetooth, or explore the Offline Demo below.")
                     else if not status.syncingContacts and status.selectedContactPk == ""
                       section
                         header
@@ -541,6 +543,10 @@ component App
                           text (status.bleSupported ? "Connect Companion via Web Bluetooth" : "Web Bluetooth Unavailable")
                           if status.bleSupported
                             Badge(label="BLE", tint=some("-exact-system-blue"))
+                        if status.transportLabel == "BLE Disconnected"
+                          button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
+                            image "symbol:refresh" aria-hidden=true
+                            text "Use Offline Demo"
                     section
                       header
                         text `Target Repeater Contacts (${filteredContacts.length} shown / ${status.totalContactsCount} total)`

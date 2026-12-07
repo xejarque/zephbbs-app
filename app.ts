@@ -21,6 +21,7 @@ let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
 let lastLinkError = '';
 let lastLinkInfo = '';
 let bleReadyForB1 = false;
+const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.';
 
 type NativeBridgeArg = Parameters<Sources['bbsStatus']>[3];
 
@@ -40,8 +41,12 @@ async function ensureBleReady(native: NativeBridgeArg): Promise<boolean> {
         connected && !snap?.syncingContacts && snap?.selectedContactPk,
       );
     } catch {
-      // Keep current bleReadyForB1 state if bridge query fails
+      nativeBleTransport.setConnected(false);
+      bleReadyForB1 = false;
     }
+  } else {
+    nativeBleTransport.setConnected(false);
+    bleReadyForB1 = false;
   }
   return bleReadyForB1;
 }
@@ -124,22 +129,43 @@ const sources: Sources = {
     const bleConnected = Boolean(bleSnap.connected);
     const syncingContacts = Boolean(bleSnap.syncingContacts);
     nativeBleTransport.setConnected(bleConnected);
-    if (!bleConnected && client.transport === nativeBleTransport) {
-      client.setTransport(mockTransport);
-    }
-
-    const isBle = client.transport === nativeBleTransport && bleConnected;
-    const selectedContactPk = isBle ? String(bleSnap.selectedContactPk ?? '') : 'b0b0b0b0b001';
-    const selectedContactName = isBle
-      ? String(bleSnap.selectedContactName ?? '')
+    const liveSelected = client.transport === nativeBleTransport;
+    const isBle = liveSelected && bleConnected;
+    const liveDisconnected = liveSelected && !isBle;
+    const selectedContactPk = liveSelected ? String(isBle ? bleSnap.selectedContactPk ?? '' : '') : 'b0b0b0b0b001';
+    const selectedContactName = liveSelected
+      ? String(isBle ? bleSnap.selectedContactName ?? '' : '')
       : 'V43-Repeater-BBS (Demo)';
     const hasBleTarget = isBle && selectedContactPk.length > 0;
     bleReadyForB1 = isBle && !syncingContacts && hasBleTarget;
     const syncProgressText = String(bleSnap.syncProgressText ?? '');
     const contacts = isBle
       ? (bleSnap.contacts ?? []).map((c) => ({ pkHex: String(c.pkHex), name: String(c.name) }))
-      : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater-BBS (Demo)' }];
+      : liveDisconnected ? [] : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater-BBS (Demo)' }];
     const bleLabel = `BLE (${bleSnap.mode || 'modem'})`;
+
+    if (liveDisconnected) {
+      return {
+        nodeName: 'BLE Companion',
+        motd: liveLinkError,
+        unreadMail: 0,
+        pendingTurns: 0,
+        boardsCount: 0,
+        transportLabel: 'BLE Disconnected',
+        isBle: false,
+        bleSupported,
+        syncingContacts: false,
+        syncProgressText: '',
+        totalContactsCount: 0,
+        selectedContactPk,
+        selectedContactName,
+        contacts,
+        telemetryLine: 'No live radio link',
+        linkError: lastLinkError || liveLinkError,
+        linkInfo: '',
+        bleTrace: String(bleSnap.bleTrace ?? ''),
+      };
+    }
 
     if (isBle && (syncingContacts || !hasBleTarget)) {
       return {
@@ -356,9 +382,10 @@ const sources: Sources = {
     }));
   },
 
-  postToBoard: async ([boardId, message]): Promise<Result<'postToBoard'>> => {
+  postToBoard: async ([boardId, message], _store, _storage, native): Promise<Result<'postToBoard'>> => {
     const text = message.trim();
     if (!text) return { ok: false, error: 'Write a message before sending.' };
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       await client.postBoard(Number(boardId || 1), text);
       return { ok: true, error: '' };
@@ -401,12 +428,13 @@ const sources: Sources = {
     }
   },
 
-  sendMailMsg: async ([to, message]): Promise<Result<'sendMailMsg'>> => {
+  sendMailMsg: async ([to, message], _store, _storage, native): Promise<Result<'sendMailMsg'>> => {
     const recipient = to.trim();
     const text = message.trim();
     if (!recipient || !text) {
       return { ok: false, error: 'Recipient and message are required.' };
     }
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       await client.sendMail(recipient, text);
       return { ok: true, error: '' };
@@ -419,7 +447,8 @@ const sources: Sources = {
     }
   },
 
-  deleteMailMsg: async ([mailId]): Promise<Result<'deleteMailMsg'>> => {
+  deleteMailMsg: async ([mailId], _store, _storage, native): Promise<Result<'deleteMailMsg'>> => {
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       await client.deleteMail(Number(mailId || 0));
       return { ok: true, error: '' };
@@ -441,7 +470,8 @@ const sources: Sources = {
     }));
   },
 
-  createGame: async ([kind]): Promise<Result<'createGame'>> => {
+  createGame: async ([kind], _store, _storage, native): Promise<Result<'createGame'>> => {
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       const k = kind === 'k' ? 'k' : 'c';
       const created = await client.newGame(k, 'bot', 'w');
@@ -481,10 +511,11 @@ const sources: Sources = {
     };
   },
 
-  submitGameMove: async ([kind, idStr, moveStr]): Promise<Result<'submitGameMove'>> => {
+  submitGameMove: async ([kind, idStr, moveStr], _store, _storage, native): Promise<Result<'submitGameMove'>> => {
     const k = kind === 'k' ? 'k' : 'c';
     const mv = moveStr.trim();
     if (!mv) return { ok: false, error: 'Select squares or enter a move.' };
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       await client.gameMove(k, Number(idStr || 1), mv);
       return { ok: true, error: '' };
@@ -493,8 +524,9 @@ const sources: Sources = {
     }
   },
 
-  resignGame: async ([kind, idStr]): Promise<Result<'resignGame'>> => {
+  resignGame: async ([kind, idStr], _store, _storage, native): Promise<Result<'resignGame'>> => {
     const k = kind === 'k' ? 'k' : 'c';
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       await client.gameResign(k, Number(idStr || 1));
       return { ok: true, error: '' };
@@ -512,8 +544,9 @@ const sources: Sources = {
     };
   },
 
-  playDoor: async ([game, arg]): Promise<Result<'playDoor'>> => {
+  playDoor: async ([game, arg], _store, _storage, native): Promise<Result<'playDoor'>> => {
     const g = game === 'hangman' ? 'hangman' : game === 'bj' ? 'bj' : 'wordle';
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       lastDoorReply = await client.doorAction(g, arg.trim());
       return { ok: true, error: '' };
@@ -595,11 +628,12 @@ const sources: Sources = {
     };
   },
 
-  uploadMediaAnsi: async ([title, content]): Promise<Result<'uploadMediaAnsi'>> => {
+  uploadMediaAnsi: async ([title, content], _store, _storage, native): Promise<Result<'uploadMediaAnsi'>> => {
     const cleanTitle = title.trim();
     if (!cleanTitle || !content.trim()) {
       return { ok: false, error: 'Title and ANSI text are required.' };
     }
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       const bytes = utf8Encode(content);
       const id = await client.mediaUpload('ansi', cleanTitle, bytes);
@@ -609,7 +643,8 @@ const sources: Sources = {
     }
   },
 
-  deleteMediaItem: async ([mediaId]): Promise<Result<'deleteMediaItem'>> => {
+  deleteMediaItem: async ([mediaId], _store, _storage, native): Promise<Result<'deleteMediaItem'>> => {
+    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
     try {
       await client.mediaDelete(Number(mediaId || 0));
       return { ok: true, error: '' };
