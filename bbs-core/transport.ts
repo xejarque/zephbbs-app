@@ -1,6 +1,7 @@
 import {
   MEDIA_CHUNK_BYTES,
   MEDIA_MAX_BYTES,
+  MEDIA_MAX_CHUNKS,
   base64Decode,
   base64Encode,
   crc16Ccitt,
@@ -8,6 +9,8 @@ import {
   expandCheckersBoard,
   expandChessFen,
   type MediaKindName,
+  mediaKindFromName,
+  sanitizeMediaTitle,
   utf8Encode,
 } from './protocol.ts';
 
@@ -81,6 +84,110 @@ interface MockUploadSlot {
   title: string;
   chunks: Map<number, Uint8Array>;
 }
+
+/**
+ * Demo fixtures: fixed raw bytes, so their CRC-16 and chunk counts are stable across runs.
+ * The firmware has no preview, thumbnail, MIME type or dimensions for `img`/`aud`, so these bytes
+ * are opaque to the BBS: a real client only ever sees size, chunk count and CRC.
+ */
+
+/** An 8x8 24-bit BMP (uncompressed, so it is byte-exact without a compressor). 54 + 8*8*3 = 246 B. */
+function demoImageBytes(): Uint8Array {
+  const width = 8;
+  const height = 8;
+  const rowBytes = width * 3;
+  const pixelBytes = rowBytes * height;
+  const out = new Uint8Array(54 + pixelBytes);
+  const view = new DataView(out.buffer);
+  out[0] = 0x42; // 'B'
+  out[1] = 0x4d; // 'M'
+  view.setUint32(2, out.length, true);
+  view.setUint32(10, 54, true);
+  view.setUint32(14, 40, true);
+  view.setInt32(18, width, true);
+  view.setInt32(22, height, true);
+  view.setUint16(26, 1, true);
+  view.setUint16(28, 24, true);
+  view.setUint32(34, pixelBytes, true);
+  const palette = [
+    [0x0b, 0x3d, 0x91],
+    [0x1c, 0x8a, 0x4d],
+    [0xe8, 0xb0, 0x2a],
+    [0xc2, 0x2b, 0x22],
+  ];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = palette[(x + y) % palette.length]!;
+      const at = 54 + (height - 1 - y) * rowBytes + x * 3;
+      out[at] = b!;
+      out[at + 1] = g!;
+      out[at + 2] = r!;
+    }
+  }
+  return out;
+}
+
+/** A 100-sample 8-bit mono 8 kHz WAV clip (44 + 100 = 144 B, so its last chunk is short). */
+function demoAudioBytes(): Uint8Array {
+  const samples = 100;
+  const out = new Uint8Array(44 + samples);
+  const view = new DataView(out.buffer);
+  const ascii = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i++) out[at + i] = text.charCodeAt(i);
+  };
+  ascii(0, 'RIFF');
+  view.setUint32(4, 36 + samples, true);
+  ascii(8, 'WAVE');
+  ascii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 8000, true);
+  view.setUint32(28, 8000, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  ascii(36, 'data');
+  view.setUint32(40, samples, true);
+  // Two integer tones (no floating point, so every host encodes the same bytes).
+  for (let i = 0; i < samples; i++) {
+    const phase = (i * (i % 50 < 25 ? 9 : 5)) % 32;
+    out[44 + i] = (phase < 16 ? 128 + phase * 6 : 128 - (phase - 16) * 6) & 0xff;
+  }
+  return out;
+}
+
+
+const DEMO_BANNER: MockMediaItem = {
+  id: 1,
+  kind: 'ansi',
+  title: 'ZephBBS Banner',
+  author: 'SysOp',
+  bytes: utf8Encode(
+    '+------------------+\n' +
+      '|   ZEPHCORE BBS   |\n' +
+      '| LoRa  868/915MHz |\n' +
+      '|  73 de SysOp!    |\n' +
+      '+------------------+\n',
+  ),
+};
+
+/** Demo image item (id 2): deterministic 246 B BMP, 4 chunks, CRC-16 of exactly those bytes. */
+const DEMO_IMAGE: MockMediaItem = {
+  id: 2,
+  kind: 'img',
+  title: 'Mapa de cobertura',
+  author: 'EA3ZEP',
+  bytes: demoImageBytes(),
+};
+
+/** Demo audio item (id 3): deterministic 144 B WAV, 3 chunks with a short last one. */
+const DEMO_AUDIO: MockMediaItem = {
+  id: 3,
+  kind: 'aud',
+  title: 'Baliza C2 73',
+  author: 'EA5RCA',
+  bytes: demoAudioBytes(),
+};
 
 function encodeFenGrid(grid: string[][], turn: 'w' | 'b'): string {
   const ranks: string[] = [];
@@ -228,21 +335,7 @@ export class MockTransport implements BbsTransport {
   private wordleAttempts = 0;
   private bjTotal = 0;
 
-  private media: MockMediaItem[] = [
-    {
-      id: 1,
-      kind: 'ansi',
-      title: 'ZephBBS Banner',
-      author: 'SysOp',
-      bytes: utf8Encode(
-        '+------------------+\n' +
-          '|   ZEPHCORE BBS   |\n' +
-          '| LoRa  868/915MHz |\n' +
-          '|  73 de SysOp!    |\n' +
-          '+------------------+\n',
-      ),
-    },
-  ];
+  private media: MockMediaItem[] = [DEMO_BANNER];
 
   private uploads = new Map<number, MockUploadSlot>();
   private nextPostSeq = 3;
@@ -251,9 +344,14 @@ export class MockTransport implements BbsTransport {
   private motd = 'Bienvenidos a ZephCore BBS!';
   private nodeName = 'V43-Repeater';
 
-  constructor(options: { latencyMs?: number; access?: MockAccess } = {}) {
+  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean } = {}) {
     this.latencyMs = options.latencyMs ?? 0;
     this.access = options.access ?? 'open';
+    if (options.mediaFixtures) {
+      // Ids stay above the seeded banner so existing flows and their pinned ids do not move.
+      this.media = [DEMO_BANNER, DEMO_IMAGE, DEMO_AUDIO];
+      this.nextMediaId = 4;
+    }
   }
 
   async connect(): Promise<void> {
@@ -719,12 +817,15 @@ export class MockTransport implements BbsTransport {
       }
 
       case 'MEDIA_PUT_START': {
-        const kind = (parts[2] ?? 'ansi') as MediaKindName;
+        const kind = mediaKindFromName(parts[2] ?? '');
         const sz = Number(parts[3] ?? 0);
-        const crc = Number.parseInt(parts[4] ?? '', 16);
-        const title = parts.slice(5).join(':').trim() || 'media';
-        if (!['ansi', 'img', 'aud'].includes(kind) || sz <= 0 || sz > MEDIA_MAX_BYTES || !Number.isFinite(crc)) {
+        const crcTok = parts[4] ?? '';
+        const title = sanitizeMediaTitle(parts.slice(5).join(':'), 'media');
+        const crc = /^[0-9a-fA-F]{1,4}$/.test(crcTok) ? Number.parseInt(crcTok, 16) : Number.NaN;
+        if (!kind || !Number.isInteger(sz) || sz <= 0 || sz > MEDIA_MAX_BYTES) {
           this.emitReply(false, seq, '0/0', 'BAD_ARG');
+        } else if (!Number.isFinite(crc)) {
+          this.emitReply(false, seq, '0/0', 'BAD_CRC');
         } else {
           const ch = Math.ceil(sz / MEDIA_CHUNK_BYTES);
           this.uploads.set(0, {
@@ -745,10 +846,28 @@ export class MockTransport implements BbsTransport {
         const ch = Number(parts[3] ?? 0);
         const b64 = parts[4] ?? '';
         const u = this.uploads.get(slot);
-        if (!u || ch < 1 || ch > u.expectedChunks || !b64) {
+        let raw: Uint8Array | null = null;
+        try {
+          raw = b64 ? base64Decode(b64) : null;
+        } catch {
+          raw = null;
+        }
+        // Firmware rule: every chunk is exactly 64 B except the last one of the item.
+        const expectedLen = u
+          ? Math.min(MEDIA_CHUNK_BYTES, u.expectedSize - (ch - 1) * MEDIA_CHUNK_BYTES)
+          : 0;
+        if (
+          !u ||
+          !Number.isInteger(ch) ||
+          ch < 1 ||
+          ch > u.expectedChunks ||
+          ch > MEDIA_MAX_CHUNKS ||
+          !raw ||
+          raw.length !== expectedLen
+        ) {
           this.emitReply(false, seq, '0/0', 'CHUNK_ERR');
         } else {
-          u.chunks.set(ch, base64Decode(b64));
+          u.chunks.set(ch, raw);
           this.emitReply(true, seq, '1/1', `ok=${ch}`);
         }
         break;
@@ -781,10 +900,16 @@ export class MockTransport implements BbsTransport {
 
       case 'MEDIA_DEL': {
         const id = Number(parts[2] ?? 0);
-        const before = this.media.length;
-        this.media = this.media.filter((x) => x.id !== id);
-        if (this.media.length === before) this.emitReply(false, seq, '0/0', 'NOT_FOUND');
-        else this.emitReply(true, seq, '1/1', 'deleted');
+        const item = this.media.find((x) => x.id === id);
+        if (!item) {
+          this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+        } else if (item.author !== 'DemoUser' && item.author !== 'SysOp') {
+          // Demo stands in for a non-SysOp caller deleting another author's item.
+          this.emitReply(false, seq, '0/0', 'FORBIDDEN');
+        } else {
+          this.media = this.media.filter((x) => x.id !== id);
+          this.emitReply(true, seq, '1/1', 'deleted');
+        }
         break;
       }
 

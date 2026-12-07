@@ -1,14 +1,21 @@
 import {
   type B1Response,
   MEDIA_CHUNK_BYTES,
+  MEDIA_CHUNK_FIELD_MAX_CHARS,
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_CHUNKS,
   type MediaKindName,
   base64Decode,
   base64Encode,
   crc16Ccitt,
   crc16Hex,
   formatB1Command,
+  formatMediaChunkArgs,
+  mediaKindFromName,
   parseB1Response,
   parseKv,
+  sanitizeMediaTitle,
+  splitMediaChunks,
 } from './protocol.ts';
 import type { BbsTransport } from './transport.ts';
 
@@ -27,6 +34,72 @@ export class BbsAuthError extends Error {
     super(message);
     this.name = 'BbsAuthError';
   }
+}
+
+/**
+ * Every media refusal the firmware names (BbsMedia.cpp `mediaErrorName`, plus the generic
+ * B1 errors media commands answer), and the two guards this client cannot ask the node about.
+ */
+export type BbsMediaErrorCode =
+  | 'BUSY'
+  | 'FULL'
+  | 'IO_ERR'
+  | 'INCOMPLETE'
+  | 'BAD_CRC'
+  | 'CHUNK_ERR'
+  | 'BAD_ARG'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'READ_ONLY'
+  | 'AUTH_REQ'
+  | 'RATE_LIMIT'
+  | 'BANNED'
+  | 'BAD_SIZE'
+  | 'BAD_KIND'
+  | 'OTHER';
+
+const mediaRefusals: Record<BbsMediaErrorCode, string> = {
+  BUSY: 'Otro usuario está subiendo un archivo. Probá de nuevo en un minuto.',
+  FULL: 'La BBS no tiene sitio para más archivos.',
+  IO_ERR: 'La BBS no pudo leer o escribir el archivo.',
+  INCOMPLETE: 'La BBS no recibió todos los trozos del archivo.',
+  BAD_CRC: 'El archivo llegó dañado: la suma de comprobación no coincide.',
+  CHUNK_ERR: 'La BBS rechazó un trozo del archivo.',
+  BAD_ARG: 'La BBS rechazó los datos del archivo.',
+  FORBIDDEN: 'Ese archivo es de otro usuario.',
+  NOT_FOUND: 'Ese archivo ya no está en la BBS.',
+  READ_ONLY: 'Esta BBS no admite subir archivos.',
+  AUTH_REQ: 'Iniciá sesión para subir archivos.',
+  RATE_LIMIT: 'Demasiadas peticiones seguidas. Esperá unos segundos.',
+  BANNED: 'Tu indicativo está bloqueado en esta BBS.',
+  BAD_SIZE: 'La BBS anunció un tamaño de archivo que no se corresponde con sus trozos.',
+  BAD_KIND: 'La BBS anunció un tipo de archivo que esta app no conoce.',
+  OTHER: 'La BBS rechazó la operación con archivos.',
+};
+
+/** A media refusal, typed by the firmware's own error code. Never a silent partial result. */
+export class BbsMediaError extends Error {
+  constructor(
+    public readonly code: BbsMediaErrorCode,
+    message: string,
+    public readonly detail: {
+      id?: number;
+      expectedCrcHex?: string;
+      actualCrcHex?: string;
+    } = {},
+  ) {
+    super(message);
+    this.name = 'BbsMediaError';
+  }
+}
+
+function mediaRefusal(code: string, payload: string, id?: number): BbsMediaError {
+  const known = Object.prototype.hasOwnProperty.call(mediaRefusals, code)
+    ? (code as BbsMediaErrorCode)
+    : 'OTHER';
+  // The firmware code stays in the message so callers and logs can name it exactly.
+  const text = known === 'OTHER' ? mediaRefusals.OTHER : `${mediaRefusals[known]} (${code})`;
+  return new BbsMediaError(known, text, id === undefined ? {} : { id });
 }
 
 export interface BbsHelloInfo {
@@ -163,9 +236,19 @@ export interface BbsMediaInfo extends BbsMediaSummary {
 
 export interface BbsMediaDownload {
   info: BbsMediaInfo;
+  /** The item's exact bytes. A download that does not verify throws instead of returning. */
   bytes: Uint8Array;
-  crcOk: boolean;
+  crcOk: true;
+  /** The CRC-16/CCITT this client computed; equal to `info.crcHex` by construction. */
   actualCrcHex: string;
+}
+
+/** Caller-chosen kind, title and bytes for an upload; `expectedCrcHex` overrides the computed CRC. */
+export interface BbsMediaUploadRequest {
+  kind: MediaKindName;
+  title: string;
+  bytes: Uint8Array;
+  expectedCrcHex?: string;
 }
 
 export class BbsClient {
@@ -573,7 +656,8 @@ export class BbsClient {
       const parts = item.split(':');
       return {
         id: Number(parts[0] ?? 0),
-        kind: (parts[1] ?? 'ansi') as MediaKindName,
+        // MEDIA_LIST only names the three kinds; anything else is kept distinct, not guessed.
+        kind: (mediaKindFromName(parts[1] ?? '') ?? 'unknown') as MediaKindName,
         sizeBytes: Number(parts[2] ?? 0),
         chunks: Number(parts[3] ?? 0),
         title: parts.slice(4).join(':'),
@@ -586,7 +670,7 @@ export class BbsClient {
     const kv = parseKv(res.payload);
     return {
       id: Number(kv.id ?? id),
-      kind: (kv.k ?? 'ansi') as MediaKindName,
+      kind: (mediaKindFromName(kv.k ?? '') ?? 'unknown') as MediaKindName,
       sizeBytes: Number(kv.sz ?? 0),
       chunks: Number(kv.ch ?? 0),
       crcHex: (kv.crc ?? '0000').toLowerCase(),
@@ -595,55 +679,136 @@ export class BbsClient {
     };
   }
 
+  /**
+   * Downloads any of the three kinds (`ansi`, `img`, `aud`) as raw bytes, newest metadata included.
+   * Every chunk must arrive whole and the CRC-16 must match: a mismatch is a `BbsMediaError` with
+   * code `BAD_CRC`, never a partial or unverified result.
+   */
   async mediaDownload(id: number): Promise<BbsMediaDownload> {
     const info = await this.mediaInfo(id);
+    this.assertDownloadable(id, info);
+
     const out = new Uint8Array(info.sizeBytes);
     let offset = 0;
 
     for (let ch = 1; ch <= info.chunks; ch++) {
-      const res = await this.requireOk('MEDIA_GET', `${id}:${ch}`);
+      const res = await this.sendCommand('MEDIA_GET', `${id}:${ch}`);
+      if (!res.ok) throw mediaRefusal(res.payload || 'IO_ERR', res.payload, id);
       const slice = base64Decode(res.payload);
-      const copyLen = Math.min(slice.length, info.sizeBytes - offset);
-      out.set(slice.subarray(0, copyLen), offset);
-      offset += copyLen;
+      const expected = Math.min(MEDIA_CHUNK_BYTES, info.sizeBytes - offset);
+      if (slice.length !== expected) {
+        throw new BbsMediaError(
+          'CHUNK_ERR',
+          `La BBS devolvió ${slice.length} B en el trozo ${ch} de ${info.chunks} (esperaba ${expected} B). (CHUNK_ERR)`,
+          { id },
+        );
+      }
+      out.set(slice, offset);
+      offset += slice.length;
     }
 
     const actualCrcHex = crc16Hex(out);
-    return {
-      info,
-      bytes: out,
-      crcOk: actualCrcHex === info.crcHex,
-      actualCrcHex,
-    };
+    if (actualCrcHex !== info.crcHex) {
+      throw new BbsMediaError(
+        'BAD_CRC',
+        `El archivo llegó dañado: CRC ${actualCrcHex} y la BBS anunció ${info.crcHex}. (BAD_CRC)`,
+        { id, expectedCrcHex: info.crcHex, actualCrcHex },
+      );
+    }
+
+    return { info, bytes: out, crcOk: true, actualCrcHex };
   }
 
+  /**
+   * Uploads bytes as `ansi`, `img` or `aud`: `MEDIA_PUT_START`, one `MEDIA_PUT_CHUNK` per 64 raw
+   * bytes (Base64, 88 characters per frame — the firmware's own chunk size) and `MEDIA_PUT_END`
+   * with the node's CRC check. Refusals surface as `BbsMediaError` with the firmware code.
+   */
   async mediaUpload(
     kind: MediaKindName,
     title: string,
     bytes: Uint8Array,
     overrideCrcHex?: string,
   ): Promise<number> {
+    this.assertUploadable(kind, bytes);
+
     const crc = overrideCrcHex ?? crc16Hex(bytes);
-    const startRes = await this.requireOk(
+    const chunks = splitMediaChunks(bytes);
+    const startRes = await this.sendCommand(
       'MEDIA_PUT_START',
-      `${kind}:${bytes.length}:${crc}:${title}`,
+      `${kind}:${bytes.length}:${crc}:${sanitizeMediaTitle(title)}`,
     );
+    if (!startRes.ok) throw mediaRefusal(startRes.payload || 'OTHER', startRes.payload);
+
     const kv = parseKv(startRes.payload);
     const slot = Number(kv.slot ?? 0);
-    const totalChunks = Number(kv.ch ?? Math.ceil(bytes.length / MEDIA_CHUNK_BYTES));
-
-    for (let ch = 1; ch <= totalChunks; ch++) {
-      const slice = bytes.subarray((ch - 1) * MEDIA_CHUNK_BYTES, ch * MEDIA_CHUNK_BYTES);
-      await this.requireOk('MEDIA_PUT_CHUNK', `${slot}:${ch}:${base64Encode(slice)}`);
+    const announced = Number(kv.ch ?? chunks.length);
+    if (announced !== chunks.length || chunks.length > MEDIA_MAX_CHUNKS) {
+      throw new BbsMediaError(
+        'BAD_SIZE',
+        `La BBS espera ${announced} trozos y el archivo son ${chunks.length}. (BAD_SIZE)`,
+      );
     }
 
-    const endRes = await this.requireOk('MEDIA_PUT_END', String(slot));
+      for (const [index, chunk] of chunks.entries()) {
+      const b64 = base64Encode(chunk);
+      if (b64.length > MEDIA_CHUNK_FIELD_MAX_CHARS) {
+        throw new BbsMediaError(
+          'CHUNK_ERR',
+          `El trozo ${index + 1} codificado ocupa ${b64.length} caracteres y el campo admite ${MEDIA_CHUNK_FIELD_MAX_CHARS}. (CHUNK_ERR)`,
+        );
+      }
+      const res = await this.sendCommand(
+        'MEDIA_PUT_CHUNK',
+        formatMediaChunkArgs(slot, index + 1, chunk),
+      );
+      if (!res.ok) throw mediaRefusal(res.payload || 'CHUNK_ERR', res.payload);
+    }
+
+    const endRes = await this.sendCommand('MEDIA_PUT_END', String(slot));
+    if (!endRes.ok) throw mediaRefusal(endRes.payload || 'IO_ERR', endRes.payload);
     const endKv = parseKv(endRes.payload);
     return Number(endKv.id ?? 0);
   }
 
   async mediaDelete(id: number): Promise<void> {
-    await this.requireOk('MEDIA_DEL', String(id));
+    const res = await this.sendCommand('MEDIA_DEL', String(id));
+    if (!res.ok) throw mediaRefusal(res.payload || 'IO_ERR', res.payload, id);
+  }
+
+  /** The firmware's own sanity rules for a record this app is about to reassemble. */
+  private assertDownloadable(id: number, info: BbsMediaInfo): void {
+    const expectedChunks = Math.ceil(info.sizeBytes / MEDIA_CHUNK_BYTES);
+    if (
+      info.sizeBytes <= 0 ||
+      info.sizeBytes > MEDIA_MAX_BYTES ||
+      info.chunks <= 0 ||
+      info.chunks > MEDIA_MAX_CHUNKS ||
+      info.chunks !== expectedChunks
+    ) {
+      throw new BbsMediaError(
+        'BAD_SIZE',
+        `La BBS anunció ${info.sizeBytes} B en ${info.chunks} trozos y no cuadra. (BAD_SIZE)`,
+        { id },
+      );
+    }
+    if (info.kind === ('unknown' as MediaKindName)) {
+      throw new BbsMediaError('BAD_KIND', 'La BBS anunció un tipo de archivo desconocido. (BAD_KIND)', {
+        id,
+      });
+    }
+  }
+
+  private assertUploadable(kind: MediaKindName, bytes: Uint8Array): void {
+    if (kind !== 'ansi' && kind !== 'img' && kind !== 'aud') {
+      throw new RangeError('Tipo de archivo desconocido: usá ansi, img o aud.');
+    }
+    if (bytes.length === 0) {
+      throw new RangeError('El archivo no puede estar vacío.');
+    }
+    if (bytes.length > MEDIA_MAX_BYTES) {
+      throw new RangeError(`El archivo no puede superar los ${MEDIA_MAX_BYTES} bytes.`);
+    }
   }
 }
 

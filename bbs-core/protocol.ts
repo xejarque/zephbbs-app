@@ -30,14 +30,63 @@ export const PUSH_MSG_WAITING = 0x83;
 
 export const MAX_MEDIA_ITEMS = 16;
 export const MEDIA_MAX_BYTES = 4096;
+/** Fixed by the firmware (`MEDIA_CHUNK_BYTES` in BbsMedia.h): 64 raw bytes per MEDIA_PUT_CHUNK. */
 export const MEDIA_CHUNK_BYTES = 64;
 export const MEDIA_MAX_CHUNKS = 64;
+/** A 64 B chunk is 88 Base64 characters (`ceil(64 / 3) * 4`); it is not a 76-byte limit. */
+export const MEDIA_CHUNK_B64_BYTES = Math.ceil(MEDIA_CHUNK_BYTES / 3) * 4;
+/** `title_tok[32]` in BbsEngine.cpp, `MEDIA_TITLE_MAX` bytes in the stored record. */
+export const MEDIA_TITLE_MAX = 23;
+/** The firmware parses the Base64 field with `char b64_tok[104]`, so 103 characters reach it whole. */
+export const MEDIA_CHUNK_FIELD_MAX_CHARS = 103;
+
+/** Companion BLE modem frame (`MAX_FRAME_SIZE`) and its binary header, as the app already uses them. */
+export const MODEM_FRAME_MAX_BYTES = 176;
+export const MODEM_FRAME_HEADER_BYTES = 8;
+/** Longest `@B1:` line one modem frame carries whole. */
+export const MODEM_LINE_MAX_BYTES = MODEM_FRAME_MAX_BYTES - MODEM_FRAME_HEADER_BYTES;
 
 export const MEDIA_ANSI = 1;
 export const MEDIA_IMAGE = 2;
 export const MEDIA_AUDIO = 3;
 
 export type MediaKindName = 'ansi' | 'img' | 'aud';
+
+/** Mirrors the firmware `parseMediaKind`, so both sides accept the same aliases. */
+export function mediaKindFromName(name: string): MediaKindName | null {
+  const n = name.trim().toLowerCase();
+  if (n === 'ansi' || n === 'art' || n === 'txt') return 'ansi';
+  if (n === 'img' || n === 'image') return 'img';
+  if (n === 'aud' || n === 'audio' || n === 'c2') return 'aud';
+  return null;
+}
+
+/**
+ * Title as the BBS stores it: B1 and `k=v` separators plus control characters become
+ * spaces (firmware `copyField`), then the field is clipped to `MEDIA_TITLE_MAX`.
+ */
+export function sanitizeMediaTitle(title: string, fallback = 'archivo'): string {
+  const flat = title
+    .replace(/[|:;=\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const clipped = Array.from(flat).slice(0, MEDIA_TITLE_MAX).join('').trim();
+  return clipped || fallback;
+}
+
+/** The 64 B slices an upload sends, last one short: 4096 B is exactly 64 chunks. */
+export function splitMediaChunks(bytes: Uint8Array): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0; offset < bytes.length; offset += MEDIA_CHUNK_BYTES) {
+    chunks.push(bytes.subarray(offset, Math.min(offset + MEDIA_CHUNK_BYTES, bytes.length)));
+  }
+  return chunks;
+}
+
+/** Arguments of `@B1:MEDIA_PUT_CHUNK:<seq>:<slot>:<chunk>:<base64>`. */
+export function formatMediaChunkArgs(slot: number, chunk: number, data: Uint8Array): string {
+  return `${slot}:${chunk}:${base64Encode(data)}`;
+}
 
 export interface B1Response {
   ok: boolean;
