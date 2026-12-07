@@ -5,6 +5,8 @@ import {
   base64Encode,
   crc16Ccitt,
   crc16Hex,
+  expandCheckersBoard,
+  expandChessFen,
   type MediaKindName,
   utf8Encode,
 } from './protocol.ts';
@@ -47,6 +49,17 @@ interface MockBulletin {
   body: string;
 }
 
+interface MockGame {
+  id: number;
+  kind: 'c' | 'k';
+  opponent: string;
+  status: number; // 0=active, 1=white win, 2=black win, 3=draw
+  turn: 'w' | 'b';
+  mySide: 'w' | 'b';
+  lastMove: string;
+  fenOrBoard: string;
+}
+
 interface MockMediaItem {
   id: number;
   kind: MediaKindName;
@@ -62,6 +75,84 @@ interface MockUploadSlot {
   expectedCrc: number;
   title: string;
   chunks: Map<number, Uint8Array>;
+}
+
+function encodeFenGrid(grid: string[][], turn: 'w' | 'b'): string {
+  const ranks: string[] = [];
+  for (let vr = 0; vr < 8; vr++) {
+    let row = '';
+    let empty = 0;
+    for (let f = 0; f < 8; f++) {
+      const p = grid[vr]![f]!;
+      if (!p) {
+        empty++;
+      } else {
+        if (empty > 0) {
+          row += String(empty);
+          empty = 0;
+        }
+        row += p;
+      }
+    }
+    if (empty > 0) row += String(empty);
+    ranks.push(row);
+  }
+  return `${ranks.join('/')} ${turn} KQkq - 0 1`;
+}
+
+function applySimpleChessMove(fen: string, mv: string): string {
+  if (mv.length < 4) return fen;
+  const f1 = mv.charCodeAt(0) - 97;
+  const r1 = mv.charCodeAt(1) - 49;
+  const f2 = mv.charCodeAt(2) - 97;
+  const r2 = mv.charCodeAt(3) - 49;
+  if (f1 < 0 || f1 > 7 || r1 < 0 || r1 > 7 || f2 < 0 || f2 > 7 || r2 < 0 || r2 > 7) return fen;
+
+  const cells = expandChessFen(fen);
+  const grid: string[][] = Array.from({ length: 8 }, () => Array(8).fill(''));
+  for (const c of cells) {
+    grid[7 - c.rank]![c.file] = c.piece;
+  }
+  const piece = grid[7 - r1]![f1]!;
+  if (!piece) return fen;
+  grid[7 - r1]![f1] = '';
+  grid[7 - r2]![f2] = mv.length >= 5 ? mv[4]! : piece;
+  const curTurn = fen.split(' ')[1] === 'b' ? 'w' : 'b';
+  return encodeFenGrid(grid, curTurn);
+}
+
+function parseSq(sq: string): { r: number; f: number } | null {
+  if (sq.length < 2) return null;
+  const f = sq.charCodeAt(0) - 97;
+  const r = sq.charCodeAt(1) - 49;
+  if (f < 0 || f > 7 || r < 0 || r > 7) return null;
+  return { r, f };
+}
+
+function applySimpleCheckersMove(board32: string, mv: string): string {
+  const parts = mv.split(/[-x]/);
+  if (parts.length < 2) return board32;
+  const from = parseSq(parts[0]!);
+  const to = parseSq(parts[parts.length - 1]!);
+  if (!from || !to) return board32;
+
+  const cells = expandCheckersBoard(board32);
+  const grid: string[][] = Array.from({ length: 8 }, () => Array(8).fill(''));
+  for (const c of cells) {
+    grid[7 - c.rank]![c.file] = c.piece;
+  }
+  const piece = grid[7 - from.r]![from.f]!;
+  if (!piece) return board32;
+  grid[7 - from.r]![from.f] = '';
+  grid[7 - to.r]![to.f] = piece;
+  let out = '';
+  for (let rank = 0; rank < 8; rank++) {
+    for (let k = 0; k < 4; k++) {
+      const file = k * 2 + (rank & 1);
+      out += grid[7 - rank]![file] || '.';
+    }
+  }
+  return out;
 }
 
 export class MockTransport implements BbsTransport {
@@ -105,7 +196,14 @@ export class MockTransport implements BbsTransport {
 
   private mail: MockMail[] = [
     { id: 1, unread: true, from: 'SysOp', text: '73! Companion dual-BLE BBS channel active.' },
+    { id: 2, unread: false, from: 'EA3ZEP', text: 'Probando enlace directo en 868 MHz desde el repetidor.' },
   ];
+
+  private games = new Map<string, MockGame>();
+  private nextGameId = 1;
+  private doorsScore = 45;
+  private wordleAttempts = 0;
+  private bjTotal = 0;
 
   private media: MockMediaItem[] = [
     {
@@ -125,6 +223,7 @@ export class MockTransport implements BbsTransport {
 
   private uploads = new Map<number, MockUploadSlot>();
   private nextPostSeq = 3;
+  private nextMailId = 3;
   private nextMediaId = 2;
   private motd = 'Bienvenidos a ZephCore BBS!';
   private nodeName = 'V43-Repeater';
@@ -174,11 +273,12 @@ export class MockTransport implements BbsTransport {
     switch (cmd) {
       case 'HELLO': {
         const unread = this.mail.filter((m) => m.unread).length;
+        const turns = [...this.games.values()].filter((g) => g.status === 0 && g.turn === g.mySide).length;
         this.emitReply(
           true,
           seq,
           '1/1',
-          `v=1;lang=en;acc=open;mail=${unread};turn=0;b=${this.boards.length};n=${this.nodeName};m=${this.motd}`,
+          `v=1;lang=en;acc=open;mail=${unread};turn=${turns};b=${this.boards.length};n=${this.nodeName};m=${this.motd}`,
         );
         break;
       }
@@ -210,6 +310,13 @@ export class MockTransport implements BbsTransport {
             '1/1',
             this.mail.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${m.text}`).join('|'),
           );
+        } else if (what === 'games') {
+          const items = [...this.games.values()].map(
+            (g) => `${g.kind}${g.id}${g.turn === g.mySide ? '*' : '_'}${g.opponent}:${g.status}`,
+          );
+          this.emitReply(true, seq, '1/1', items.join('|'));
+        } else if (what === 'hof') {
+          this.emitReply(true, seq, '1/1', `DemoUser:${this.doorsScore}|SysOp:120|EA3ZEP:85`);
         } else {
           this.emitReply(false, seq, '0/0', 'BAD_LIST');
         }
@@ -258,6 +365,164 @@ export class MockTransport implements BbsTransport {
           const pseq = this.nextPostSeq++;
           b.posts.push({ seq: pseq, pinned: false, author: 'DemoUser', text: msg });
           this.emitReply(true, seq, '1/1', `seq=${pseq}`);
+        }
+        break;
+      }
+
+      case 'MAIL_SEND': {
+        const target = (parts[2] ?? '').trim();
+        const msg = parts.slice(3).join(':').trim();
+        if (!target || !msg) {
+          this.emitReply(false, seq, '0/0', 'BAD_ARG');
+        } else {
+          const id = this.nextMailId++;
+          this.mail.unshift({ id, unread: false, from: `To:${target}`, text: msg });
+          this.emitReply(true, seq, '1/1', `id=${id}`);
+        }
+        break;
+      }
+
+      case 'MAIL_DEL': {
+        const id = Number(parts[2] ?? 0);
+        const before = this.mail.length;
+        this.mail = this.mail.filter((m) => m.id !== id);
+        if (this.mail.length === before) this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+        else this.emitReply(true, seq, '1/1', 'deleted');
+        break;
+      }
+
+      case 'GAME_NEW': {
+        const rawKind = parts[2] ?? 'chess';
+        const kind: 'c' | 'k' = rawKind === 'ck' || rawKind === 'k' || rawKind === 'checkers' ? 'k' : 'c';
+        const opp = (parts[3] ?? 'bot') || 'bot';
+        const side: 'w' | 'b' = parts[4] === 'b' ? 'b' : 'w';
+        const id = this.nextGameId++;
+        const fenOrBoard =
+          kind === 'c'
+            ? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+            : 'wwwwwwwwwwww........bbbbbbbbbbbb';
+        this.games.set(`${kind}${id}`, {
+          id,
+          kind,
+          opponent: opp,
+          status: 0,
+          turn: 'w',
+          mySide: side,
+          lastMove: '-',
+          fenOrBoard,
+        });
+        this.emitReply(true, seq, '1/1', `id=${id};side=${side};turn=w`);
+        break;
+      }
+
+      case 'GAME_STATE': {
+        const rawKind = parts[2] ?? 'c';
+        const kind: 'c' | 'k' = rawKind === 'ck' || rawKind === 'k' || rawKind === 'checkers' ? 'k' : 'c';
+        const id = Number(parts[3] ?? 0);
+        const g = this.games.get(`${kind}${id}`);
+        if (!g) {
+          this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+        } else if (kind === 'c') {
+          this.emitReply(true, seq, '1/1', `c;${g.id};${g.status};${g.mySide};${g.lastMove};${g.fenOrBoard}`);
+        } else {
+          this.emitReply(
+            true,
+            seq,
+            '1/1',
+            `k;${g.id};${g.status};${g.turn};${g.mySide};${g.lastMove};${g.fenOrBoard}`,
+          );
+        }
+        break;
+      }
+
+      case 'GAME_MOVE': {
+        const rawKind = parts[2] ?? 'c';
+        const kind: 'c' | 'k' = rawKind === 'ck' || rawKind === 'k' || rawKind === 'checkers' ? 'k' : 'c';
+        const id = Number(parts[3] ?? 0);
+        const mv = (parts[4] ?? '').trim();
+        const g = this.games.get(`${kind}${id}`);
+        if (!g || !mv) {
+          this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+        } else if (g.status !== 0) {
+          this.emitReply(false, seq, '0/0', 'GAME_OVER');
+        } else if (kind === 'c') {
+          g.fenOrBoard = applySimpleChessMove(g.fenOrBoard, mv);
+          g.lastMove = mv;
+          g.turn = g.opponent === 'bot' ? 'w' : (g.turn === 'w' ? 'b' : 'w');
+          this.emitReply(true, seq, '1/1', `c;${g.id};${g.status};${g.turn};${g.lastMove};${g.fenOrBoard}`);
+        } else {
+          g.fenOrBoard = applySimpleCheckersMove(g.fenOrBoard, mv);
+          g.lastMove = mv;
+          g.turn = g.opponent === 'bot' ? 'w' : (g.turn === 'w' ? 'b' : 'w');
+          this.emitReply(true, seq, '1/1', `k;${g.id};${g.status};${g.turn};${g.lastMove};${g.fenOrBoard}`);
+        }
+        break;
+      }
+
+      case 'GAME_RESIGN': {
+        const rawKind = parts[2] ?? 'c';
+        const kind: 'c' | 'k' = rawKind === 'ck' || rawKind === 'k' || rawKind === 'checkers' ? 'k' : 'c';
+        const id = Number(parts[3] ?? 0);
+        const g = this.games.get(`${kind}${id}`);
+        if (!g || g.status !== 0) {
+          this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+        } else {
+          g.status = g.mySide === 'w' ? 2 : 1;
+          this.emitReply(true, seq, '1/1', 'resigned');
+        }
+        break;
+      }
+
+      case 'DOOR': {
+        const game = (parts[2] ?? '').toLowerCase();
+        const arg = (parts[3] ?? '').trim().toUpperCase();
+        if (game === 'wordle') {
+          const target = 'RADIO';
+          const guess = arg.slice(0, 5);
+          if (guess.length !== 5) {
+            this.emitReply(true, seq, '1/1', 'WORDLE: enter a 5-letter word (e.g. RADIO)');
+          } else {
+            this.wordleAttempts++;
+            let pattern = '';
+            for (let i = 0; i < 5; i++) {
+              const ch = guess[i]!;
+              if (ch === target[i]) pattern += `[${ch}]`;
+              else if (target.includes(ch)) pattern += `(${ch})`;
+              else pattern += `.${ch}.`;
+            }
+            if (guess === target) {
+              this.doorsScore += 15;
+              this.emitReply(true, seq, '1/1', `SOLVED ${pattern} in ${this.wordleAttempts}! +15 pts`);
+            } else {
+              this.emitReply(true, seq, '1/1', `Try #${this.wordleAttempts}: ${pattern}`);
+            }
+          }
+        } else if (game === 'hangman') {
+          const ch = arg[0] ?? '?';
+          const word = 'ZEPHCORE';
+          const hit = ch !== '?' && word.includes(ch);
+          if (hit) this.doorsScore += 5;
+          this.emitReply(
+            true,
+            seq,
+            '1/1',
+            hit ? `HIT '${ch}' in Z_PHC_RE (+5 pts)` : `MISS '${ch}' — Z_PHC_RE (6 lives left)`,
+          );
+        } else if (game === 'bj') {
+          const act = arg.toLowerCase();
+          if (act === 'hit') {
+            this.bjTotal = (this.bjTotal || 12) + 6;
+            if (this.bjTotal <= 21) this.doorsScore += 5;
+            this.emitReply(true, seq, '1/1', `BJ HIT: hand=${this.bjTotal} (${this.bjTotal > 21 ? 'BUST' : 'SAFE'})`);
+          } else if (act === 'stand') {
+            this.doorsScore += 10;
+            this.emitReply(true, seq, '1/1', `BJ STAND at ${this.bjTotal || 18} vs Dealer 17 — WIN +10 pts!`);
+          } else {
+            this.bjTotal = 14;
+            this.emitReply(true, seq, '1/1', 'BJ DEAL: Your hand 14 (10+4) vs Dealer [9]. Hit or Stand?');
+          }
+        } else {
+          this.emitReply(false, seq, '0/0', 'BAD_DOOR');
         }
         break;
       }

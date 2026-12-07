@@ -1,4 +1,4 @@
-// ZephBBS @B1: protocol codec, Base64, UTF-8, and CRC-16/CCITT (Hermes + Web + Bun safe).
+// ZephBBS @B1: protocol codec, Base64, UTF-8, CRC-16/CCITT, BLE modem framing, and board helpers.
 
 export const BBS_SVC_UUID = '7a657068-6262-5300-8000-00805f9b34fb';
 export const BBS_RX_UUID = '7a657068-6262-5301-8000-00805f9b34fb';
@@ -7,6 +7,25 @@ export const BBS_TX_UUID = '7a657068-6262-5302-8000-00805f9b34fb';
 export const NUS_SVC_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 export const NUS_RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 export const NUS_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+// BbsModemFraming.h binary opcodes
+export const MODEM_CMD_LIST_CONTACTS = 0x01;
+export const MODEM_CMD_SEND_DM = 0x02;
+export const MODEM_CMD_SELF_INFO = 0x03;
+export const MODEM_EVT_CONTACTS = 0x81;
+export const MODEM_EVT_SEND_ACK = 0x82;
+export const MODEM_EVT_RX_DM = 0x83;
+export const MODEM_EVT_SELF_INFO = 0x84;
+
+// MeshCore Companion NUS fallback opcodes
+export const CMD_SEND_TXT_MSG = 0x02;
+export const CMD_GET_CONTACTS = 0x04;
+export const CMD_SYNC_NEXT_MSG = 0x0a;
+export const PACKET_CONTACT = 0x03;
+export const PACKET_CONTACT_END = 0x04;
+export const PACKET_SELF_INFO = 0x05;
+export const PACKET_CONTACT_MSG_V3 = 0x10;
+export const PUSH_MSG_WAITING = 0x83;
 
 export const MAX_MEDIA_ITEMS = 16;
 export const MEDIA_MAX_BYTES = 4096;
@@ -28,6 +47,42 @@ export interface B1Response {
   payload: string;
   raw: string;
 }
+
+export interface ModemContact {
+  pkHex: string;
+  type: number;
+  name: string;
+}
+
+export type ModemEvent =
+  | { type: 'self'; pkHex: string; name: string }
+  | { type: 'contacts'; done: boolean; contacts: ModemContact[] }
+  | { type: 'sendAck'; status: number }
+  | { type: 'rxDm'; fromPkHex: string; snrDb: number; text: string }
+  | { type: 'unknown'; opcode: number };
+
+export interface BoardCell {
+  coord: string;
+  rank: number; // 0 (bottom rank 1) .. 7 (top rank 8)
+  file: number; // 0 (file a) .. 7 (file h)
+  dark: boolean;
+  piece: string; // FEN char ('K','p',...) or checkers ('w','W','b','B') or ''
+}
+
+export const CHESS_GLYPHS: Record<string, string> = {
+  K: '♔',
+  Q: '♕',
+  R: '♖',
+  B: '♗',
+  N: '♘',
+  P: '♙',
+  k: '♚',
+  q: '♛',
+  r: '♜',
+  b: '♝',
+  n: '♞',
+  p: '♟',
+};
 
 export function formatB1Command(cmd: string, seq: number, args?: string): string {
   const cleanCmd = cmd.trim().toUpperCase();
@@ -76,6 +131,123 @@ export function parseKv(payload: string): Record<string, string> {
   return out;
 }
 
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += (bytes[i]! & 0xff).toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+export function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.replace(/[^0-9a-fA-F]/g, '');
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+export function encodeModemSendDm(pkHex: string, text: string): Uint8Array {
+  const pk = hexToBytes(pkHex);
+  const txtBytes = utf8Encode(text);
+  const tlen = Math.min(255, txtBytes.length);
+  const frame = new Uint8Array(8 + tlen);
+  frame[0] = MODEM_CMD_SEND_DM;
+  frame.set(pk.subarray(0, 6), 1);
+  frame[7] = tlen;
+  frame.set(txtBytes.subarray(0, tlen), 8);
+  return frame;
+}
+
+export function decodeModemEvent(u8: Uint8Array): ModemEvent {
+  if (!u8 || u8.length === 0) return { type: 'unknown', opcode: 0 };
+  const op = u8[0]!;
+  if (op === MODEM_EVT_SELF_INFO && u8.length >= 8) {
+    const nlen = u8[7]!;
+    return {
+      type: 'self',
+      pkHex: bytesToHex(u8.subarray(1, 7)),
+      name: utf8Decode(u8.subarray(8, Math.min(u8.length, 8 + nlen))),
+    };
+  }
+  if (op === MODEM_EVT_CONTACTS && u8.length >= 3) {
+    const done = u8[1] !== 0;
+    const cnt = u8[2]!;
+    const contacts: ModemContact[] = [];
+    let off = 3;
+    for (let i = 0; i < cnt && off + 8 <= u8.length; i++) {
+      const pkHex = bytesToHex(u8.subarray(off, off + 6));
+      const type = u8[off + 6]!;
+      const nlen = u8[off + 7]!;
+      const end = Math.min(u8.length, off + 8 + nlen);
+      const name = utf8Decode(u8.subarray(off + 8, end)) || pkHex;
+      off += 8 + nlen;
+      contacts.push({ pkHex, type, name });
+    }
+    return { type: 'contacts', done, contacts };
+  }
+  if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
+    return { type: 'sendAck', status: u8[1]! };
+  }
+  if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
+    const fromPkHex = bytesToHex(u8.subarray(1, 7));
+    const snrRaw = (u8[11]! << 24) >> 24;
+    const tlen = u8[12]!;
+    const text = utf8Decode(u8.subarray(13, Math.min(u8.length, 13 + tlen)));
+    return { type: 'rxDm', fromPkHex, snrDb: snrRaw / 4, text };
+  }
+  return { type: 'unknown', opcode: op };
+}
+
+/** Expand a FEN string (or piece-placement field) into 64 cells in display order (rank 8->1, file a->h). */
+export function expandChessFen(fen: string): BoardCell[] {
+  const boardPart = (fen.split(' ')[0] ?? '').split('/');
+  const cells: BoardCell[] = [];
+  for (let vr = 0; vr < 8; vr++) {
+    const rank = 7 - vr;
+    const rowStr = boardPart[vr] ?? '';
+    const pieces: string[] = [];
+    for (let i = 0; i < rowStr.length; i++) {
+      const ch = rowStr[i]!;
+      if (ch >= '1' && ch <= '8') {
+        const count = Number(ch);
+        for (let k = 0; k < count; k++) pieces.push('');
+      } else {
+        pieces.push(ch);
+      }
+    }
+    while (pieces.length < 8) pieces.push('');
+    for (let file = 0; file < 8; file++) {
+      const coord = `${String.fromCharCode(97 + file)}${rank + 1}`;
+      const dark = ((rank + file) & 1) === 0;
+      cells.push({ coord, rank, file, dark, piece: pieces[file] ?? '' });
+    }
+  }
+  return cells;
+}
+
+/** Expand ZephCore's 32-char compact checkers string into 64 cells (display order rank 8->1, file a->h). */
+export function expandCheckersBoard(board32: string): BoardCell[] {
+  const grid: string[][] = Array.from({ length: 8 }, () => Array(8).fill(''));
+  for (let i = 0; i < 32 && i < board32.length; i++) {
+    const ch = board32[i]!;
+    const rank = i >> 2;
+    const file = (i & 3) * 2 + (rank & 1);
+    grid[7 - rank]![file] = ch === '.' ? '' : ch;
+  }
+  const cells: BoardCell[] = [];
+  for (let vr = 0; vr < 8; vr++) {
+    const rank = 7 - vr;
+    for (let file = 0; file < 8; file++) {
+      const coord = `${String.fromCharCode(97 + file)}${rank + 1}`;
+      const dark = ((rank + file) & 1) === 0;
+      cells.push({ coord, rank, file, dark, piece: grid[vr]![file] ?? '' });
+    }
+  }
+  return cells;
+}
+
 /** CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF), matching BbsMedia.cpp. */
 export function crc16Ccitt(bytes: Uint8Array, init = 0xffff): number {
   let crc = init & 0xffff;
@@ -99,11 +271,11 @@ export function crc16Hex(bytes: Uint8Array): string {
 const B64_TAB = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 function b64Val(code: number): number {
-  if (code >= 65 && code <= 90) return code - 65; // A-Z
-  if (code >= 97 && code <= 122) return 26 + (code - 97); // a-z
-  if (code >= 48 && code <= 57) return 52 + (code - 48); // 0-9
-  if (code === 43) return 62; // +
-  if (code === 47) return 63; // /
+  if (code >= 65 && code <= 90) return code - 65;
+  if (code >= 97 && code <= 122) return 26 + (code - 97);
+  if (code >= 48 && code <= 57) return 52 + (code - 48);
+  if (code === 43) return 62;
+  if (code === 47) return 63;
   return -1;
 }
 
@@ -145,7 +317,7 @@ export function base64Decode(input: string): Uint8Array {
     const v1 = b64Val(c1);
     if (v0 < 0 || v1 < 0) throw new Error('Invalid base64 character');
 
-    const pad2 = c2 === 61; // '='
+    const pad2 = c2 === 61;
     const pad3 = c3 === 61;
     if (pad2 && !pad3) throw new Error('Malformed base64 padding');
     if ((pad2 || pad3) && i + 4 < input.length) {

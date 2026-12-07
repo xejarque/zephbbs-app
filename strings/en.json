@@ -1,0 +1,3 @@
+{
+  "purpose.bluetooth": "Connect to a ZephCore Companion node over Bluetooth LE to exchange BBS frames."
+}

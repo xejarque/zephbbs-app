@@ -4,16 +4,39 @@ routes nav
   tab boards "/"
     board "/board/:id"
     compose "/compose/:id"
+    bulletin "/bulletin/:id"
+    link "/link"
+  tab mail "/mail"
+    mailItem "/mail/:id"
+    mailCompose "/mail-compose"
+  tab games "/games"
+    game "/game/:kind/:id"
   tab feeds "/feeds"
   tab media "/media"
     mediaItem "/media/:id"
+    mediaUpload "/media-upload"
+
+shape BleContact
+  pkHex: string
+  name: string
 
 shape BbsStatus
   nodeName: string
   motd: string
   unreadMail: number
+  pendingTurns: number
   boardsCount: number
   transportLabel: string
+  isBle: bool
+  bleSupported: bool
+  selectedContactPk: string
+  contacts: BleContact[]
+  telemetryLine: string
+  linkError: string
+
+shape OpReply
+  ok: bool
+  error: string
 
 shape Board
   id: string
@@ -25,15 +48,65 @@ shape Bulletin
   key: string
   title: string
 
+shape BulletinDetail
+  id: string
+  title: string
+  body: string
+
 shape Post
   id: string
   author: string
   text: string
   pinned: bool
 
-shape PostReply
-  ok: bool
-  error: string
+shape MailItem
+  id: string
+  unread: bool
+  from: string
+  preview: string
+
+shape MailDetail
+  id: string
+  from: string
+  body: string
+
+shape GameSummary
+  id: string
+  kind: string
+  kindLabel: string
+  opponent: string
+  myTurn: bool
+  statusLabel: string
+
+shape BoardCellView
+  coord: string
+  dark: bool
+  glyph: string
+  isWhitePiece: bool
+  ariaLabel: string
+
+shape BoardRowView
+  rankLabel: string
+  cells: BoardCellView[]
+
+shape GameDetail
+  id: string
+  kind: string
+  title: string
+  statusLabel: string
+  turnLabel: string
+  sideLabel: string
+  lastMove: string
+  active: bool
+  rows: BoardRowView[]
+
+shape HofEntry
+  handle: string
+  score: number
+
+shape DoorsPanel
+  lastReply: string
+  hof: HofEntry[]
 
 shape FeedsView
   weatherLoc: string
@@ -67,20 +140,57 @@ component App
   state draftMessage = ""
   state postError = ""
 
-  derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose").at(-1) { case some(e) => e.params.id, case none => "1" }
-  derive activeMediaId = match stack(nav).filter(e => e.name == "mediaItem").at(-1) { case some(e) => e.params.id, case none => "1" }
+  state mailTo = ""
+  state mailBody = ""
+  state mailError = ""
+
+  state selectedSquare = ""
+  state draftMove = ""
+  state gameError = ""
+  state wordleDraft = ""
+  state hangmanDraft = ""
+
+  state mediaTitle = ""
+  state mediaBody = ""
+  state mediaError = ""
+
+  derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive activeBulletinId = match stack(nav).filter(e => e.name == "bulletin").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive activeMailId = match stack(nav).filter(e => e.name == "mailItem").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive activeGameKind = match stack(nav).filter(e => e.name == "game").at(-1) { case some(e) => e.params.kind, case none => "c" }
+  derive activeGameId = match stack(nav).filter(e => e.name == "game").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive activeMediaId = match stack(nav).filter(e => e.name == "mediaItem").at(-1) { case some(e) => e.params.id, case none => "" }
 
   resource status = bbsStatus() as shape BbsStatus
   resource boards = loadBoards() as shape Board[] else empty()
   resource bulletins = loadBulletins() as shape Bulletin[] else empty()
+  resource bulletinDetail = loadBulletinDetail(activeBulletinId) as shape BulletinDetail
   resource posts = loadBoardPosts(activeBoardId) as shape Post[] else empty()
+  resource mailList = loadMail() as shape MailItem[] else empty()
+  resource mailDetail = loadMailDetail(activeMailId) as shape MailDetail
+  resource gamesList = loadGames() as shape GameSummary[] else empty()
+  resource gameDetail = loadGameDetail(activeGameKind, activeGameId) as shape GameDetail
+  resource doorsPanel = loadDoorsPanel() as shape DoorsPanel
   resource feedsData = loadFeeds() as shape FeedsView
   resource mediaItems = loadMediaList() as shape MediaItem[] else empty()
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
 
-  mutation sentPost as shape PostReply refreshes posts, boards then afterPost
+  mutation linkChanged as shape OpReply refreshes status, boards, bulletins, mailList, gamesList, doorsPanel, feedsData, mediaItems
+  mutation sentPost as shape OpReply refreshes posts, boards then afterPost
+  mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
+  mutation deletedMail as shape OpReply refreshes mailList, status then afterMailDelete
+  mutation gameCreated as shape OpReply refreshes gamesList, status then afterGameCreated
+  mutation moveSent as shape OpReply refreshes gameDetail, gamesList, status then afterMoveSent
+  mutation gameResigned as shape OpReply refreshes gameDetail, gamesList, status
+  mutation doorPlayed as shape OpReply refreshes doorsPanel
+  mutation uploadedMedia as shape OpReply refreshes mediaItems then afterMediaUpload
+  mutation deletedMedia as shape OpReply refreshes mediaItems then afterMediaDelete
 
-  derive replyError = match sentPost { case some(r) => r.error, case none => "" }
+  derive postErrMsg = match sentPost { case some(r) => r.ok ? "" : r.error, case none => "" }
+  derive mailErrMsg = match sentMail { case some(r) => r.ok ? "" : r.error, case none => "" }
+  derive moveErrMsg = match moveSent { case some(r) => r.ok ? "" : r.error, case none => "" }
+  derive mediaErrMsg = match uploadedMedia { case some(r) => r.ok ? "" : r.error, case none => "" }
+  derive createdGameTarget = match gameCreated { case some(r) => r.ok ? r.error : "", case none => "" }
 
   action pickTab(name: string)
     nav = select(nav, name)
@@ -89,7 +199,7 @@ component App
     let moved = go(nav, url)
     let to = top(moved)
     let shown = top(nav)
-    if (to.name == "board" and shown.name == "board") or (to.name == "mediaItem" and shown.name == "mediaItem")
+    if (to.name == "board" and shown.name == "board") or (to.name == "bulletin" and shown.name == "bulletin") or (to.name == "mailItem" and shown.name == "mailItem") or (to.name == "game" and shown.name == "game") or (to.name == "mediaItem" and shown.name == "mediaItem")
       nav = replace(nav, url)
     else
       nav = moved
@@ -102,8 +212,23 @@ component App
     refresh boards
     refresh bulletins
     refresh posts
+    refresh mailList
+    refresh gamesList
+    refresh doorsPanel
     refresh feedsData
     refresh mediaItems
+
+  action openLinkSheet
+    nav = push(nav, "/link")
+
+  action connectBle
+    send linkChanged = connectBleLink()
+
+  action switchDemo
+    send linkChanged = useDemoLink()
+
+  action pickBleContact(pkHex: string)
+    send linkChanged = selectBleContact(pkHex)
 
   action openCompose(boardId: string)
     draftMessage = ""
@@ -118,8 +243,127 @@ component App
       send sentPost = postToBoard(boardId, draftMessage.trim())
 
   action afterPost
-    postError = replyError
-    if replyError == "" and top(nav).name == "compose"
+    postError = postErrMsg
+    if postErrMsg == "" and top(nav).name == "compose"
+      nav = back(nav)
+
+  action openMailCompose
+    mailTo = ""
+    mailBody = ""
+    mailError = ""
+    nav = push(nav, "/mail-compose")
+
+  action editMailTo(v: string)
+    mailTo = v
+
+  action editMailBody(v: string)
+    mailBody = v
+
+  action submitMail
+    if mailTo.trim() != "" and mailBody.trim() != "" and not pending(sentMail)
+      send sentMail = sendMailMsg(mailTo.trim(), mailBody.trim())
+
+  action afterMailSend
+    mailError = mailErrMsg
+    if mailErrMsg == "" and top(nav).name == "mailCompose"
+      nav = back(nav)
+
+  action removeMail(id: string)
+    send deletedMail = deleteMailMsg(id)
+
+  action afterMailDelete
+    if top(nav).name == "mailItem"
+      nav = back(nav)
+
+  action startChess
+    selectedSquare = ""
+    draftMove = ""
+    gameError = ""
+    send gameCreated = createGame("c")
+
+  action startCheckers
+    selectedSquare = ""
+    draftMove = ""
+    gameError = ""
+    send gameCreated = createGame("k")
+
+  action afterGameCreated
+    if createdGameTarget != ""
+      let kind = createdGameTarget.startsWith("k:") ? "k" : "c"
+      let id = createdGameTarget.slice(2)
+      nav = push(nav, path("game", kind, id))
+
+  action tapBoardSquare(kind: string, id: string, coord: string)
+    if selectedSquare == ""
+      selectedSquare = coord
+      draftMove = coord
+    else if selectedSquare == coord
+      selectedSquare = ""
+      draftMove = ""
+    else
+      let mv = kind == "c" ? `${selectedSquare}${coord}` : `${selectedSquare}-${coord}`
+      selectedSquare = ""
+      draftMove = mv
+      if not pending(moveSent)
+        send moveSent = submitGameMove(kind, id, mv)
+
+  action editDraftMove(v: string)
+    draftMove = v
+
+  action sendTypedMove(kind: string, id: string)
+    if draftMove.trim() != "" and not pending(moveSent)
+      selectedSquare = ""
+      send moveSent = submitGameMove(kind, id, draftMove.trim())
+
+  action afterMoveSent
+    gameError = moveErrMsg
+
+  action resignCurrentGame(kind: string, id: string)
+    send gameResigned = resignGame(kind, id)
+
+  action editWordle(v: string)
+    wordleDraft = v
+
+  action submitWordle
+    if wordleDraft.trim() != ""
+      send doorPlayed = playDoor("wordle", wordleDraft.trim())
+
+  action editHangman(v: string)
+    hangmanDraft = v
+
+  action submitHangman
+    if hangmanDraft.trim() != ""
+      send doorPlayed = playDoor("hangman", hangmanDraft.trim())
+
+  action playBj(act: string)
+    send doorPlayed = playDoor("bj", act)
+
+  action openMediaUpload
+    mediaTitle = ""
+    mediaBody = ""
+    mediaError = ""
+    nav = push(nav, "/media-upload")
+
+  action editMediaTitle(v: string)
+    mediaTitle = v
+
+  action editMediaBody(v: string)
+    mediaBody = v
+
+  action submitMediaUpload
+    if mediaTitle.trim() != "" and mediaBody.trim() != "" and not pending(uploadedMedia)
+      send uploadedMedia = uploadMediaAnsi(mediaTitle.trim(), mediaBody)
+
+  action afterMediaUpload
+    mediaError = mediaErrMsg
+    if mediaErrMsg == "" and top(nav).name == "mediaUpload"
+      nav = back(nav)
+
+  action removeMedia(id: string)
+    send deletedMedia = deleteMediaItem(id)
+
+  action afterMediaDelete
+    if top(nav).name == "mediaItem"
       nav = back(nav)
 
   view
@@ -134,18 +378,20 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text "ZephBBS" role="heading" aria-level=1 flex=1
-                    Badge(label=status.transportLabel, tint=none)
+                    button press=openLinkSheet aria-label="Connection Link" testId="open-link"
+                      Badge(label=status.transportLabel, tint=(status.isBle ? some("-exact-system-green") : none))
                     button press=refreshAll aria-label="Refresh BBS" testId="refresh-bbs"
                       image "symbol:refresh"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     section
                       header
                         text "Node Status"
-                      row
+                      link href="/link" testId="node-link"
                         image "symbol:radio" aria-hidden=true
                         column flex=1 min-width=0 gap=2
                           text status.nodeName testId="node-name"
                           text status.motd font="-exact-footnote" color="-exact-secondary-label" testId="node-motd"
+                        image "symbol:forward-chevron"
                     section
                       header
                         text "Boards"
@@ -162,11 +408,52 @@ component App
                       header
                         text "Bulletins"
                       for bul in bulletins key=bul.id
-                        row
+                        link href=path("bulletin", bul.id) testId=`bulletin-${bul.id}`
                           image "symbol:document" aria-hidden=true
                           column flex=1 min-width=0 gap=2
-                            text bul.title testId=`bulletin-${bul.id}`
+                            text bul.title
                             text bul.key font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron"
+
+              if e.name == "link"
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
+                    button id="back" press=goBack aria-label="Close Link" testId="link-close"
+                      image "symbol:close"
+                    text "BBS Link" role="heading"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Transport"
+                      row
+                        text "Mode"
+                        text status.transportLabel testId="link-mode"
+                      row
+                        text "Telemetry"
+                        text status.telemetryLine font="-exact-footnote" color="-exact-secondary-label" testId="link-telemetry"
+                      if status.linkError != ""
+                        row
+                          text status.linkError font="-exact-footnote" color="-exact-system-red" testId="link-error"
+                    section
+                      header
+                        text "Switch Link"
+                      button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
+                        image "symbol:radio" aria-hidden=true
+                        text (status.bleSupported ? "Connect Companion via Web Bluetooth" : "Web Bluetooth Unavailable")
+                      button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
+                        image "symbol:refresh" aria-hidden=true
+                        text "Use Offline Demo Simulator"
+                    section
+                      header
+                        text "Target Repeater Contacts"
+                      for c in status.contacts key=c.pkHex
+                        button press=pickBleContact(c.pkHex) testId=`contact-${c.pkHex}`
+                          column flex=1 min-width=0 gap=2
+                            text c.name
+                            text c.pkHex font="-exact-footnote" color="-exact-secondary-label"
+                          if c.pkHex == status.selectedContactPk
+                            image "symbol:checkmark" aria-label="Selected"
 
               if e.name == "board"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -214,6 +501,182 @@ component App
                       footer
                         text "Sent over @B1:POST to the selected Repeater BBS board."
 
+              if e.name == "bulletin"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text bulletinDetail.title role="heading" aria-level=2 flex=1 testId="bulletin-detail-title"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "SysOp Bulletin"
+                      row padding-top=10 padding-bottom=10
+                        text bulletinDetail.body flex=1 min-width=0 testId="bulletin-detail-body"
+
+              if e.name == "mail"
+                column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text "Mail" role="heading" aria-level=1 flex=1
+                    button press=openMailCompose aria-label="Compose Mail" testId="open-mail-compose"
+                      image "symbol:compose"
+                  if mailList.length == 0 and not pending(mailList)
+                    EmptyState(symbol="symbol:mail", title="Inbox Empty", message="Private BBS messages arrive here.")
+                      button press=openMailCompose testId="empty-mail-compose"
+                        text "Send Mail"
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      section
+                        for m in mailList key=m.id
+                          link href=path("mailItem", m.id) testId=`mail-${m.id}`
+                            column flex=1 min-width=0 gap=2
+                              row align-items="center" gap=6
+                                text m.from
+                                if m.unread
+                                  Badge(label="Unread", tint=some("-exact-system-blue"))
+                              text m.preview line-clamp=1 font="-exact-footnote" color="-exact-secondary-label"
+                            image "symbol:forward-chevron"
+
+              if e.name == "mailItem"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text `From ${mailDetail.from}` role="heading" aria-level=2 flex=1 testId="mail-detail-from"
+                    button press=removeMail(e.params.id) destructive=true aria-label="Delete Mail" testId="mail-delete"
+                      image "symbol:delete"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Private Message"
+                      row padding-top=10 padding-bottom=10
+                        text mailDetail.body flex=1 min-width=0 testId="mail-detail-body"
+
+              if e.name == "mailCompose"
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
+                    button id="back" press=goBack aria-label="Cancel Mail" testId="mail-compose-cancel"
+                      image "symbol:close"
+                    text "New Mail" role="heading"
+                    button press=submitMail buttonStyle="bordered-prominent" aria-label="Send Mail" testId="mail-compose-send"
+                      disabled=(mailTo.trim() == "" or mailBody.trim() == "" or pending(sentMail))
+                      image "symbol:send"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Recipient"
+                      row
+                        input value=mailTo input=editMailTo placeholder="Callsign or pubkey prefix (e.g. EA3ZEP)" aria-label="Recipient"
+                          autofocus=true testId="mail-to-input" flex=1 min-width=0
+                    section
+                      header
+                        text "Message"
+                      row padding-top=8 padding-bottom=8
+                        column flex=1 min-width=0 gap=6
+                          textarea value=mailBody input=editMailBody placeholder="Private message body..." aria-label="Mail Body"
+                            rows=4 testId="mail-body-input" flex=1 min-width=0
+                          if mailError != ""
+                            text mailError font="-exact-footnote" color="-exact-system-red" testId="mail-compose-error"
+
+              if e.name == "games"
+                column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text "Games & Doors" role="heading" aria-level=1 flex=1
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Start Board Match"
+                      button press=startChess disabled=pending(gameCreated) testId="new-chess"
+                        image "symbol:add" aria-hidden=true
+                        text "New Chess vs Bot"
+                      button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
+                        image "symbol:add" aria-hidden=true
+                        text "New Checkers vs Bot"
+                    section
+                      header
+                        text "Active Matches"
+                      if gamesList.length == 0 and not pending(gamesList)
+                        row
+                          text "No active matches yet." color="-exact-secondary-label"
+                      for g in gamesList key=`${g.kind}-${g.id}`
+                        link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
+                          column flex=1 min-width=0 gap=2
+                            text `${g.kindLabel} #${g.id} vs ${g.opponent}`
+                            text g.statusLabel font="-exact-footnote" color="-exact-secondary-label"
+                          if g.myTurn
+                            Badge(label="Your Turn", tint=some("-exact-system-blue"))
+                          image "symbol:forward-chevron"
+                    section
+                      header
+                        text "BBS Doors"
+                      row padding-top=8 padding-bottom=8
+                        text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
+                      row gap=8 align-items="center"
+                        input value=wordleDraft input=editWordle placeholder="Wordle (5 letters)" aria-label="Wordle Guess" testId="wordle-input" flex=1 min-width=0
+                        button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
+                          text "Wordle"
+                      row gap=8 align-items="center"
+                        input value=hangmanDraft input=editHangman placeholder="Hangman letter" aria-label="Hangman Letter" testId="hangman-input" flex=1 min-width=0
+                        button press=submitHangman testId="hangman-send"
+                          text "Hangman"
+                      row gap=8 flex-wrap="wrap"
+                        button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
+                          text "BJ Deal"
+                        button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
+                          text "Hit"
+                        button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
+                          text "Stand"
+                    section
+                      header
+                        text "Hall of Fame"
+                      for h in doorsPanel.hof key=h.handle
+                        row
+                          text h.handle flex=1
+                          text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label"
+
+              if e.name == "game"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text gameDetail.title role="heading" aria-level=2 flex=1 testId="game-title"
+                    if gameDetail.active
+                      button press=resignCurrentGame(e.params.kind, e.params.id) destructive=true testId="game-resign"
+                        text "Resign"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Match State"
+                      row
+                        text "Status"
+                        text `${gameDetail.statusLabel} · Turn ${gameDetail.turnLabel} · Last ${gameDetail.lastMove}` testId="game-meta"
+                    section
+                      header
+                        text "Board (tap origin then destination)"
+                      row padding-top=8 padding-bottom=8
+                        scroll overflow-x="auto" width="100%"
+                          column gap=1 testId="board-grid"
+                            for r in gameDetail.rows key=r.rankLabel
+                              row gap=1
+                                for c in r.cells key=c.coord
+                                  button appearance="none" press=tapBoardSquare(e.params.kind, e.params.id, c.coord)
+                                    aria-label=c.ariaLabel testId=`sq-${c.coord}`
+                                    width="2.25rem" height="2.25rem" display="flex" align-items="center" justify-content="center"
+                                    background-color=(selectedSquare == c.coord ? "-exact-system-yellow" : c.dark ? "-exact-fill" : "-exact-tertiary-grouped-background")
+                                    border-radius=4
+                                    text c.glyph font-size="1.25rem" color="-exact-label"
+                    section
+                      header
+                        text "Manual Move"
+                      row gap=8 align-items="center"
+                        input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "e.g. e2e4" : "e.g. a3-b4") aria-label="Move Notation"
+                          testId="move-input" flex=1 min-width=0
+                        button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="bordered-prominent" disabled=(not gameDetail.active or pending(moveSent)) testId="move-send"
+                          text "Move"
+                      if gameError != ""
+                        row
+                          text gameError font="-exact-footnote" color="-exact-system-red" testId="game-error"
+
               if e.name == "feeds"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
@@ -249,10 +712,14 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text "Media" role="heading" aria-level=1 flex=1
+                    button press=openMediaUpload aria-label="Upload ANSI Media" testId="open-media-upload"
+                      image "symbol:add"
                     button press=refreshAll aria-label="Refresh Media" testId="refresh-media"
                       image "symbol:refresh"
                   if mediaItems.length == 0 and not pending(mediaItems)
                     EmptyState(symbol="symbol:photo", title="No Media", message="ANSI art, images, and audio stored on /bbs/media appear here.")
+                      button press=openMediaUpload testId="empty-media-upload"
+                        text "Upload ANSI"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       section
@@ -268,20 +735,22 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text mediaDetail.title role="heading" aria-level=2 flex=1 testId="media-detail-title"
+                    button press=removeMedia(e.params.id) destructive=true aria-label="Delete Media" testId="media-delete"
+                      image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     section
                       header
                         text "Transfer Verification"
-                      row
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Integrity"
                         Badge(label=(mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH"), tint=(mediaDetail.crcOk ? some("-exact-system-green") : some("-exact-system-red")))
-                      row
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Status"
                         text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") testId="media-crc"
-                      row
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Author"
                         text mediaDetail.author testId="media-author"
-                      row
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Metadata"
                         text `${mediaDetail.sizeBytes} B · CRC 0x${mediaDetail.crcHex}` font="-exact-footnote" color="-exact-secondary-label" testId="media-meta"
                     section
@@ -290,11 +759,49 @@ component App
                       row padding-top=10 padding-bottom=10
                         text mediaDetail.preview font-family="monospace" flex=1 min-width=0 testId="media-preview"
 
+              if e.name == "mediaUpload"
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
+                    button id="back" press=goBack aria-label="Cancel Media Upload" testId="media-upload-cancel"
+                      image "symbol:close"
+                    text "Upload ANSI" role="heading"
+                    button press=submitMediaUpload buttonStyle="bordered-prominent" aria-label="Send Media" testId="media-upload-send"
+                      disabled=(mediaTitle.trim() == "" or mediaBody.trim() == "" or pending(uploadedMedia))
+                      image "symbol:send"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Title"
+                      row
+                        input value=mediaTitle input=editMediaTitle placeholder="Art title (max 23 chars)" aria-label="Media Title"
+                          autofocus=true testId="media-title-input" flex=1 min-width=0
+                    section
+                      header
+                        text "ANSI / ASCII Art (chunked 64 B + CRC-16)"
+                      row padding-top=8 padding-bottom=8
+                        column flex=1 min-width=0 gap=6
+                          textarea value=mediaBody input=editMediaBody placeholder="Paste ASCII or ANSI block..." aria-label="ANSI Content"
+                            rows=5 testId="media-body-input" flex=1 min-width=0
+                          if mediaError != ""
+                            text mediaError font="-exact-footnote" color="-exact-system-red" testId="media-upload-error"
+
       row role="tablist" testId="tabs"
         button role="tab" aria-controls="panel-boards" aria-selected=(nav.tab == "boards") press=pickTab("boards")
           testId="tab-boards" flex=1
           image "symbol:messages"
           text "Boards"
+        button role="tab" aria-controls="panel-mail" aria-selected=(nav.tab == "mail") press=pickTab("mail")
+          testId="tab-mail" flex=1
+          image "symbol:mail"
+          text "Mail"
+          if status.unreadMail > 0
+            row background-color="-exact-system-red" border-radius=12
+              text `${status.unreadMail}` font-variant-numeric="tabular-nums"
+        button role="tab" aria-controls="panel-games" aria-selected=(nav.tab == "games") press=pickTab("games")
+          testId="tab-games" flex=1
+          image "symbol:sparkles"
+          text "Games"
         button role="tab" aria-controls="panel-feeds" aria-selected=(nav.tab == "feeds") press=pickTab("feeds")
           testId="tab-feeds" flex=1
           image "symbol:feeds"

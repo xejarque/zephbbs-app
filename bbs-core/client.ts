@@ -23,6 +23,16 @@ export interface BbsHelloInfo {
   motd: string;
 }
 
+export interface BbsNodeTelemetry {
+  name: string;
+  batteryMv: number;
+  uptimeSecs: number;
+  neighbors: number;
+  snrDb: string;
+  rssiDbm: number;
+  hops: number;
+}
+
 export interface BbsBoardSummary {
   id: number;
   name: string;
@@ -46,6 +56,42 @@ export interface BbsBulletinDetail {
   id: number;
   title: string;
   body: string;
+}
+
+export interface BbsMailItem {
+  id: number;
+  unread: boolean;
+  from: string;
+  preview: string;
+}
+
+export interface BbsMailDetail {
+  id: number;
+  from: string;
+  body: string;
+}
+
+export interface BbsGameSummary {
+  id: number;
+  kind: 'c' | 'k';
+  myTurn: boolean;
+  opponent: string;
+  status: number;
+}
+
+export interface BbsGameState {
+  id: number;
+  kind: 'c' | 'k';
+  status: number;
+  turn: 'w' | 'b';
+  mySide: 'w' | 'b';
+  lastMove: string;
+  fenOrBoard: string;
+}
+
+export interface BbsHofEntry {
+  handle: string;
+  score: number;
 }
 
 export interface BbsFeedsSnapshot {
@@ -101,10 +147,17 @@ export class BbsClient {
   private readonly timeoutMs: number;
 
   constructor(
-    public readonly transport: BbsTransport,
+    public transport: BbsTransport,
     options: { timeoutMs?: number } = {},
   ) {
     this.timeoutMs = options.timeoutMs ?? 12000;
+  }
+
+  setTransport(next: BbsTransport): void {
+    this.unsub?.();
+    this.unsub = null;
+    this.pending.clear();
+    this.transport = next;
   }
 
   async connect(): Promise<void> {
@@ -180,6 +233,20 @@ export class BbsClient {
     };
   }
 
+  async nodeInfo(): Promise<BbsNodeTelemetry> {
+    const res = await this.requireOk('NODE');
+    const kv = parseKv(res.payload);
+    return {
+      name: kv.n ?? 'Node',
+      batteryMv: Number(kv.mv ?? 0),
+      uptimeSecs: Number(kv.up ?? 0),
+      neighbors: Number(kv.nb ?? 0),
+      snrDb: kv.snr ?? '0.0',
+      rssiDbm: Number(kv.rssi ?? 0),
+      hops: Number(kv.h ?? 0),
+    };
+  }
+
   async listBoards(page = 1): Promise<BbsBoardSummary[]> {
     const res = await this.requireOk('LIST', `boards:${page}`);
     if (!res.payload) return [];
@@ -238,6 +305,130 @@ export class BbsClient {
     };
   }
 
+  async listMail(page = 1): Promise<BbsMailItem[]> {
+    const res = await this.requireOk('LIST', `mail:${page}`);
+    if (!res.payload) return [];
+    return res.payload.split('|').map((item) => {
+      const m = item.match(/^(\d+)([*_])(.*)$/);
+      if (!m) return { id: 0, unread: false, from: 'unknown', preview: item };
+      const id = Number(m[1]);
+      const unread = m[2] === '*';
+      const rest = m[3] ?? '';
+      const colon = rest.indexOf(':');
+      return {
+        id,
+        unread,
+        from: colon >= 0 ? rest.slice(0, colon) : 'anon',
+        preview: colon >= 0 ? rest.slice(colon + 1) : rest,
+      };
+    });
+  }
+
+  async readMail(id: number): Promise<BbsMailDetail> {
+    const res = await this.requireOk('READ', `mail:${id}`);
+    const at = res.payload.indexOf('@');
+    const rest = at >= 0 ? res.payload.slice(at + 1) : res.payload;
+    const colon = rest.indexOf(':');
+    return {
+      id,
+      from: colon >= 0 ? rest.slice(0, colon) : 'anon',
+      body: colon >= 0 ? rest.slice(colon + 1) : rest,
+    };
+  }
+
+  async sendMail(target: string, text: string): Promise<number> {
+    const res = await this.requireOk('MAIL_SEND', `${target}:${text}`);
+    const kv = parseKv(res.payload);
+    return Number(kv.id ?? 0);
+  }
+
+  async deleteMail(id: number): Promise<void> {
+    await this.requireOk('MAIL_DEL', String(id));
+  }
+
+  async listGames(page = 1): Promise<BbsGameSummary[]> {
+    const res = await this.requireOk('LIST', `games:${page}`);
+    if (!res.payload) return [];
+    return res.payload.split('|').map((item) => {
+      const m = item.match(/^([ck])(\d+)([*_])([^:]+):(\d+)$/);
+      if (!m) return { id: 0, kind: 'c' as const, myTurn: false, opponent: item, status: 0 };
+      return {
+        kind: (m[1] === 'k' ? 'k' : 'c') as 'c' | 'k',
+        id: Number(m[2]),
+        myTurn: m[3] === '*',
+        opponent: m[4] ?? 'bot',
+        status: Number(m[5] ?? 0),
+      };
+    });
+  }
+
+  private parseGamePayload(payload: string, fallbackMySide: 'w' | 'b' = 'w'): BbsGameState {
+    const p = payload.split(';');
+    if (p[0] === 'c' && p.length >= 6) {
+      const id = Number(p[1] ?? 0);
+      const status = Number(p[2] ?? 0);
+      const fourth = p[3] === 'b' ? 'b' : 'w';
+      const fen = p.slice(5).join(';');
+      const fenTurn = fen.split(' ')[1];
+      const turn: 'w' | 'b' = fenTurn === 'b' ? 'b' : fenTurn === 'w' ? 'w' : fourth;
+      return {
+        id,
+        kind: 'c',
+        status,
+        turn,
+        mySide: fallbackMySide,
+        lastMove: p[4] ?? '-',
+        fenOrBoard: fen,
+      };
+    }
+    const id = Number(p[1] ?? 0);
+    const status = Number(p[2] ?? 0);
+    const turn: 'w' | 'b' = p[3] === 'b' ? 'b' : 'w';
+    const isFullState = p.length >= 7;
+    const mySide: 'w' | 'b' = isFullState ? (p[4] === 'b' ? 'b' : 'w') : fallbackMySide;
+    const lastMove = isFullState ? (p[5] ?? '-') : (p[4] ?? '-');
+    const board = isFullState ? (p[6] ?? '') : (p[5] ?? '');
+    return { id, kind: 'k', status, turn, mySide, lastMove, fenOrBoard: board };
+  }
+
+  async newGame(kind: 'c' | 'k', opp = 'bot', side: 'w' | 'b' = 'w'): Promise<BbsGameState> {
+    const res = await this.requireOk('GAME_NEW', `${kind === 'k' ? 'ck' : 'chess'}:${opp}:${side}`);
+    const kv = parseKv(res.payload);
+    const id = Number(kv.id ?? 1);
+    return this.gameState(kind, id);
+  }
+
+  async gameState(kind: 'c' | 'k', id: number): Promise<BbsGameState> {
+    const res = await this.requireOk('GAME_STATE', `${kind === 'k' ? 'ck' : 'c'}:${id}`);
+    return this.parseGamePayload(res.payload);
+  }
+
+  async gameMove(kind: 'c' | 'k', id: number, move: string, mySide: 'w' | 'b' = 'w'): Promise<BbsGameState> {
+    const res = await this.requireOk('GAME_MOVE', `${kind === 'k' ? 'ck' : 'c'}:${id}:${move}`);
+    return this.parseGamePayload(res.payload, mySide);
+  }
+
+  async gameResign(kind: 'c' | 'k', id: number): Promise<void> {
+    await this.requireOk('GAME_RESIGN', `${kind === 'k' ? 'ck' : 'c'}:${id}`);
+  }
+
+  async doorAction(game: 'wordle' | 'hangman' | 'bj', arg = ''): Promise<string> {
+    const res = await this.requireOk('DOOR', `${game}:${arg}`);
+    return res.payload;
+  }
+
+  async listHof(): Promise<BbsHofEntry[]> {
+    const res = await this.requireOk('LIST', 'hof:1');
+    if (!res.payload) return [];
+    return res.payload.split('|').map((item) => {
+      const colon = item.indexOf(':');
+      return {
+        handle: colon >= 0 ? item.slice(0, colon) : item,
+        score: Number(colon >= 0 ? item.slice(colon + 1) : 0),
+      };
+    });
+  }
+
   async feeds(): Promise<BbsFeedsSnapshot> {
     const [wxRes, solRes, newsRes] = await Promise.all([
       this.requireOk('FEEDS', 'weather'),
@@ -248,7 +439,6 @@ export class BbsClient {
     const wx = parseKv(wxRes.payload);
     const sol = parseKv(solRes.payload);
 
-    // Format: src=LoRaMesh;old=0;1:Headline...|2:Headline...
     const newsSegs = newsRes.payload.split(';');
     let source = 'RSS';
     let rawList = '';

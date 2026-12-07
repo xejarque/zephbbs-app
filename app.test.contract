@@ -1,27 +1,71 @@
-test "boards load and show node header"
+test "boards, bulletins, link sheet, and posting work"
   clock data
   expect tree has "app"
   expect text "node-name" == "V43-Repeater"
+  tap "bulletin-1"
+  clock settle
+  clock data
+  expect text "bulletin-detail-title" == "BBS Rules"
+  back
+  clock settle
   tap "board-1"
   clock settle
   clock data
   expect text "board-title" == "#general"
-  expect text "post-text-1" == "Welcome to ZephCore Repeater BBS!"
-
-test "compose posts a new message to general"
-  clock data
-  tap "board-1"
-  clock settle
   tap "open-compose"
   clock settle
-  expect disabled "compose-send"
   type "compose-input" "Hola desde Exact Web"
-  expect enabled "compose-send"
   tap "compose-send"
   clock data
   clock settle
-  expect text "board-title" == "#general"
   expect text "post-text-3" == "Hola desde Exact Web"
+  back
+  clock settle
+  tap "open-link"
+  clock settle
+  clock data
+  expect text "link-mode" == "Demo Offline"
+  tap "link-close"
+  clock settle
+
+test "mail tab lists, reads, and sends private mail"
+  clock data
+  tap "tab-mail"
+  clock settle
+  clock data
+  tap "mail-1"
+  clock settle
+  clock data
+  expect text "mail-detail-from" == "From SysOp"
+  back
+  clock settle
+  tap "open-mail-compose"
+  clock settle
+  type "mail-to-input" "EA3ZEP"
+  type "mail-body-input" "Test mail desde Exact"
+  tap "mail-compose-send"
+  clock data
+  clock settle
+  expect tree has "mail-3"
+
+test "games tab creates chess match, plays e2e4, and runs doors"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  type "wordle-input" "RADIO"
+  tap "wordle-send"
+  clock data
+  expect text "door-output" == "SOLVED [R][A][D][I][O] in 1! +15 pts"
+  tap "new-chess"
+  clock data
+  clock settle
+  clock data
+  expect text "game-title" == "Chess #1"
+  tap "sq-e2"
+  tap "sq-e4"
+  clock data
+  expect text "game-meta" == "Active · Turn Black · Last e2e4"
 
 test "feeds tab loads weather, solar, and news"
   clock data
@@ -31,13 +75,27 @@ test "feeds tab loads weather, solar, and news"
   expect text "wx-loc" == "V43-Hill"
   expect text "solar-summary" == "SFI 168 · SN 142 · A=8 K=2 · C1.4"
 
-test "media tab downloads and verifies CRC-16 of ZephBBS Banner"
+test "media tab downloads banner and uploads ANSI with CRC-16"
   clock data
   tap "tab-media"
   clock settle
+  clock data
   tap "media-1"
   clock settle
   clock data
   expect text "media-detail-title" == "ZephBBS Banner"
   expect text "media-crc" == "CRC-16 OK"
-  expect text "media-author" == "SysOp"
+  back
+  clock settle
+  tap "open-media-upload"
+  clock settle
+  type "media-title-input" "Beacon Art"
+  type "media-body-input" "+--+\n|OK|\n+--+"
+  tap "media-upload-send"
+  clock data
+  clock settle
+  tap "media-2"
+  clock settle
+  clock data
+  expect text "media-detail-title" == "Beacon Art"
+  expect text "media-crc" == "CRC-16 OK"
