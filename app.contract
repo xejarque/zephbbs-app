@@ -6,6 +6,10 @@ routes nav
     compose "/compose/:id"
     bulletin "/bulletin/:id"
     link "/link"
+    community "/comunidad"
+    communityWall "/comunidad/muro"
+    communityPoll "/comunidad/encuesta"
+    communityProfile "/comunidad/perfil"
   tab mail "/mail"
     mailItem "/mail/:id"
     mailCompose "/mail-compose"
@@ -44,6 +48,32 @@ shape OpReply
   ok: bool
   error: string
 
+shape CommunityWallEntry
+  id: string
+  author: string
+  text: string
+
+shape CommunityWallPage
+  page: number
+  totalPages: number
+  entries: CommunityWallEntry[]
+  error: string
+
+shape CommunityPollOption
+  id: string
+  label: string
+  votes: number
+
+shape CommunityPoll
+  id: string
+  question: string
+  options: CommunityPollOption[]
+  error: string
+
+shape CommunityProfileReply
+  message: string
+  ok: bool
+
 shape Board
   id: string
   name: string
@@ -64,6 +94,12 @@ shape Post
   author: string
   text: string
   pinned: bool
+
+shape BoardPostPage
+  boardId: string
+  page: number
+  totalPages: number
+  entries: Post[]
 
 shape MailItem
   id: string
@@ -152,6 +188,18 @@ shape MediaDownloaded
 fn boardTitle(boards: Board[], id: string): string = match first(boards.filter(b => b.id == id)) { case some(b) => `#${b.name}`, case none => `Board #${id}` }
 
 component App
+  state wallPage = 1
+  state wallDraft = ""
+  state wallNotice = ""
+  state pollChoice = ""
+  state pollChoiceFor = ""
+  state pollNotice = ""
+  state profileAlias = ""
+  state profileBio = ""
+  state profileNotice = ""
+
+  state postPageBoardId = ""
+  state postPageNumber = 1
   state draftMessage = ""
   state postError = ""
 
@@ -162,6 +210,7 @@ component App
   state selectedSquare = ""
   state draftMove = ""
   state gameError = ""
+  state rankingKind = "doors"
   state wordleDraft = ""
   state hangmanDraft = ""
 
@@ -182,16 +231,22 @@ component App
   resource boards = loadBoards() as shape Board[] else empty()
   resource bulletins = loadBulletins() as shape Bulletin[] else empty()
   resource bulletinDetail = loadBulletinDetail(activeBulletinId) as shape BulletinDetail
-  resource posts = loadBoardPosts(activeBoardId) as shape Post[] else empty()
+  resource posts = loadBoardPosts(activeBoardId, activeBoardId == postPageBoardId ? postPageNumber : 1) as shape BoardPostPage
   resource mailList = loadMail() as shape MailItem[] else empty()
   resource mailDetail = loadMailDetail(activeMailId) as shape MailDetail
   resource bbsUsers = loadBbsUsers() as shape BbsUser[] else empty()
   resource gamesList = loadGames() as shape GameSummary[] else empty()
   resource gameDetail = loadGameDetail(activeGameKind, activeGameId) as shape GameDetail
-  resource doorsPanel = loadDoorsPanel() as shape DoorsPanel
+  resource doorsPanel = loadDoorsPanel(rankingKind) as shape DoorsPanel
   resource feedsData = loadFeeds() as shape FeedsView
   resource mediaItems = loadMediaList() as shape MediaItem[] else empty()
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
+
+  resource communityWall = loadCommunityWall(top(nav).name == "communityWall", wallPage) as shape CommunityWallPage
+  resource communityPoll = loadCommunityPoll(top(nav).name == "communityPoll") as shape CommunityPoll
+  mutation wallPublished as shape OpReply then afterWallPublish
+  mutation pollVoted as shape OpReply then afterPollVote
+  mutation profileSaved as shape CommunityProfileReply then afterProfileSave
 
   mutation linkChanged as shape OpReply refreshes status, boards, bulletins, bbsUsers
   mutation contactPicked as shape OpReply refreshes status, boards, bulletins, bbsUsers then afterContactPicked
@@ -222,6 +277,17 @@ component App
     let moved = go(nav, url)
     let to = top(moved)
     let shown = top(nav)
+    if to.name == "communityWall" and shown.name != "communityWall"
+      wallPage = 1
+      wallDraft = ""
+      wallNotice = ""
+    if to.name == "communityPoll" and shown.name != "communityPoll"
+      pollChoice = ""
+      pollNotice = ""
+    if to.name == "communityProfile" and shown.name != "communityProfile"
+      profileAlias = ""
+      profileBio = ""
+      profileNotice = ""
     if (to.name == "board" and shown.name == "board") or (to.name == "bulletin" and shown.name == "bulletin") or (to.name == "mailItem" and shown.name == "mailItem") or (to.name == "game" and shown.name == "game") or (to.name == "mediaItem" and shown.name == "mediaItem")
       nav = replace(nav, url)
     else
@@ -269,6 +335,73 @@ component App
 
   action editContactQuery(v: string)
     contactQuery = v
+
+  action reloadWall
+    refresh communityWall
+
+  action pageWall(page: number)
+    if not pending(communityWall) and not pending(wallPublished) and page >= 1 and page <= communityWall.totalPages
+      wallPage = page
+
+  action editWall(v: string)
+    wallDraft = v
+
+  action publishWall
+    if wallDraft.trim() != "" and not pending(wallPublished) and not pending(communityWall) and communityWall.error == ""
+      wallNotice = ""
+      send wallPublished = publishCommunityWall(wallDraft)
+
+  action afterWallPublish
+    if top(nav).name == "communityWall"
+      wallNotice = match wallPublished { case some(r) => r.ok ? "Mensaje publicado." : r.error, case none => "" }
+      let ok = match wallPublished { case some(r) => r.ok, case none => false }
+      if ok
+        wallDraft = ""
+        if wallPage == 1
+          refresh communityWall
+        else
+          wallPage = 1
+
+  action reloadPoll
+    pollChoice = ""
+    refresh communityPoll
+
+  action choosePoll(pollId: string, optionId: string)
+    pollChoiceFor = pollId
+    pollChoice = optionId
+
+  action submitPoll
+    if pollChoice != "" and pollChoiceFor == communityPoll.id and not pending(pollVoted) and not pending(communityPoll) and communityPoll.error == "" and communityPoll.id != ""
+      pollNotice = ""
+      send pollVoted = voteCommunityPoll(communityPoll.id, pollChoice)
+
+  action afterPollVote
+    if top(nav).name == "communityPoll"
+      pollNotice = match pollVoted { case some(r) => r.ok ? "Voto registrado." : r.error, case none => "" }
+      let ok = match pollVoted { case some(r) => r.ok, case none => false }
+      if ok
+        pollChoice = ""
+        refresh communityPoll
+
+  action editProfileAlias(v: string)
+    profileAlias = v
+
+  action editProfileBio(v: string)
+    profileBio = v
+
+  action saveProfile(field: string, value: string)
+    if not pending(profileSaved) and (field != "nick" or value.trim() != "")
+      profileNotice = ""
+      send profileSaved = saveCommunityProfile(field, value)
+
+  action afterProfileSave
+    if top(nav).name == "communityProfile"
+      profileNotice = match profileSaved { case some(r) => r.message, case none => "" }
+
+  action pageBoardPosts(boardId: string, page: number)
+    if top(nav).name == "board" and boardId == activeBoardId and boardId == posts.boardId and not pending(posts) and not pending(sentPost) and page >= 1 and page <= posts.totalPages
+      postPageBoardId = boardId
+      postPageNumber = page
 
   action openCompose(boardId: string)
     draftMessage = ""
@@ -371,6 +504,9 @@ component App
   action resignCurrentGame(kind: string, id: string)
     send gameResigned = resignGame(kind, id)
 
+  action selectRanking(kind: string)
+    rankingKind = kind
+
   action editWordle(v: string)
     wordleDraft = v
 
@@ -472,6 +608,13 @@ component App
                           text status.motd font="-exact-footnote" color="-exact-secondary-label" testId="node-motd"
                         image "symbol:forward-chevron"
                     section
+                      link href="/comunidad" min-height=44 testId="open-community"
+                        image "symbol:messages" aria-hidden=true
+                        column flex=1 min-width=0 gap=2
+                          text "Comunidad"
+                          text "Muro, encuesta y perfil" font="-exact-footnote" color="-exact-secondary-label"
+                        image "symbol:forward-chevron" aria-hidden=true
+                    section
                       header
                         text "Boards"
                       if boards.length == 0 and not pending(boards)
@@ -493,6 +636,142 @@ component App
                             text bul.title
                             text bul.key font="-exact-footnote" color="-exact-secondary-label"
                           image "symbol:forward-chevron"
+
+              if e.name == "community" or e.name == "communityWall" or e.name == "communityPoll" or e.name == "communityProfile"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    button press=goBack aria-label="Volver" min-width=44 min-height=44 testId="community-back"
+                      text "Volver"
+                    text (e.name == "communityWall" ? "Muro" : e.name == "communityPoll" ? "Encuesta" : e.name == "communityProfile" ? "Perfil" : "Comunidad") role="heading" aria-level=2 flex=1 min-width=0 testId="community-title"
+                  if e.name == "communityProfile"
+                    if pending(profileSaved)
+                      BusyBanner(label="Guardando el cambio…")
+                    else if profileNotice != ""
+                      row padding="8px 16px"
+                        text profileNotice role="status" flex=1 min-width=0 testId="profile-notice"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if e.name == "community"
+                      section
+                        link href="/comunidad/muro" testId="open-community-wall" min-height=44
+                          column flex=1 min-width=0 gap=2
+                            text "Muro"
+                            text "Leé y publicá mensajes" font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron" aria-hidden=true
+                        link href="/comunidad/encuesta" testId="open-community-poll" min-height=44
+                          column flex=1 min-width=0 gap=2
+                            text "Encuesta"
+                            text "Votá y consultá los resultados" font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron" aria-hidden=true
+                        link href="/comunidad/perfil" testId="open-community-profile" min-height=44
+                          column flex=1 min-width=0 gap=2
+                            text "Perfil"
+                            text "Cambiá tu alias, biografía y preferencias" font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron" aria-hidden=true
+                    if e.name == "communityWall"
+                      section
+                        header
+                          text "Publicar en el muro"
+                        row
+                          textarea value=wallDraft input=editWall rows=3 aria-label="Mensaje para el muro" disabled=pending(wallPublished) flex=1 min-width=0 testId="wall-input"
+                        button press=publishWall min-height=44 disabled=(wallDraft.trim() == "" or pending(wallPublished) or pending(communityWall) or communityWall.error != "") testId="wall-send"
+                          text "Publicar"
+                        if pending(wallPublished)
+                          BusyBanner(label="Publicando mensaje…")
+                        if wallNotice != ""
+                          row
+                            text wallNotice role="status" testId="wall-notice"
+                      section
+                        header
+                          text "Mensajes"
+                        if pending(communityWall)
+                          BusyBanner(label="Cargando el muro…")
+                        else if communityWall.error != ""
+                          row
+                            text communityWall.error role="alert" testId="wall-error"
+                          button press=reloadWall min-height=44 testId="wall-retry"
+                            text "Reintentar"
+                        else
+                          if communityWall.entries.length == 0
+                            row
+                              text "Todavía no hay mensajes. Publicá el primero." testId="wall-empty"
+                          for entry in communityWall.entries key=entry.id
+                            row
+                              column flex=1 min-width=0 gap=4 padding-top=8 padding-bottom=8
+                                text entry.author font="-exact-subheadline" color="-exact-secondary-label"
+                                text entry.text testId=`wall-text-${entry.id}`
+                          row flex-wrap="wrap" align-items="center" gap=8
+                            text `Página ${communityWall.page} de ${communityWall.totalPages}` role="status" testId="wall-page"
+                            button press=pageWall(communityWall.page - 1) min-height=44 disabled=(communityWall.page <= 1 or pending(wallPublished)) testId="wall-prev"
+                              text "Anterior"
+                            button press=pageWall(communityWall.page + 1) min-height=44 disabled=(communityWall.page >= communityWall.totalPages or pending(wallPublished)) testId="wall-next"
+                              text "Siguiente"
+                    if e.name == "communityPoll"
+                      section
+                        if pending(communityPoll)
+                          BusyBanner(label="Cargando la encuesta…")
+                        else if communityPoll.error != ""
+                          row
+                            text communityPoll.error role="alert" testId="poll-error"
+                          button press=reloadPoll min-height=44 testId="poll-retry"
+                            text "Reintentar"
+                        else if communityPoll.id == ""
+                          row
+                            text "No hay una encuesta disponible." testId="poll-empty"
+                        else
+                          row
+                            text communityPoll.question role="heading" aria-level=3 flex=1 min-width=0 testId="poll-question"
+                          row
+                            text "Elegí una opción y confirmá. Solo se admite un voto."
+                          for option in communityPoll.options key=option.id
+                            button press=choosePoll(communityPoll.id, option.id) min-height=44 disabled=pending(pollVoted) aria-pressed=(pollChoiceFor == communityPoll.id and pollChoice == option.id) testId=`poll-option-${option.id}`
+                              column flex=1 min-width=0 gap=2
+                                text option.label
+                                text `${option.votes} ${option.votes == 1 ? "voto" : "votos"}` font="-exact-footnote" color="-exact-secondary-label" testId=`poll-votes-${option.id}`
+                                if pollChoiceFor == communityPoll.id and pollChoice == option.id
+                                  text "Opción elegida" font="-exact-footnote"
+                          button press=submitPoll min-height=44 disabled=(pollChoice == "" or pollChoiceFor != communityPoll.id or pending(pollVoted)) testId="poll-submit"
+                            text "Confirmar voto"
+                        if pending(pollVoted)
+                          BusyBanner(label="Enviando el voto…")
+                        if pollNotice != ""
+                          row
+                            text pollNotice role="status" testId="poll-notice"
+                    if e.name == "communityProfile"
+                      section
+                        row
+                          text "La BBS no permite consultar tu perfil actual. Los campos son cambios nuevos, no valores guardados."
+                      section
+                        header
+                          text "Alias"
+                        row
+                          input value=profileAlias input=editProfileAlias aria-label="Nuevo alias" placeholder="Nuevo alias" disabled=pending(profileSaved) flex=1 min-width=0 testId="profile-alias"
+                        button press=saveProfile("nick", profileAlias) min-height=44 disabled=(profileAlias.trim() == "" or pending(profileSaved)) testId="profile-save-alias"
+                          text "Guardar alias"
+                      section
+                        header
+                          text "Biografía"
+                        row
+                          textarea value=profileBio input=editProfileBio rows=3 aria-label="Nueva biografía" disabled=pending(profileSaved) flex=1 min-width=0 testId="profile-bio"
+                        button press=saveProfile("bio", profileBio) min-height=44 disabled=pending(profileSaved) testId="profile-save-bio"
+                          text "Guardar biografía"
+                        footer
+                          text "Para borrar la biografía, guardala vacía."
+                      section
+                        header
+                          text "Idioma del perfil"
+                        button press=saveProfile("lang", "es") min-height=44 disabled=pending(profileSaved) testId="profile-lang-es"
+                          text "Guardar español"
+                        button press=saveProfile("lang", "en") min-height=44 disabled=pending(profileSaved) testId="profile-lang-en"
+                          text "Guardar inglés"
+                      section
+                        header
+                          text "Notificaciones de la BBS"
+                        row flex-wrap="wrap" gap=8
+                          button press=saveProfile("notify", "on") aria-label="Activar notificaciones" min-height=44 min-width=44 disabled=pending(profileSaved) testId="profile-notify-on"
+                            text "Activar"
+                          button press=saveProfile("notify", "off") aria-label="Desactivar notificaciones" min-height=44 min-width=44 disabled=pending(profileSaved) testId="profile-notify-off"
+                            text "Desactivar"
 
               if e.name == "link"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -581,7 +860,16 @@ component App
                     text boardTitle(boards, e.params.id) role="heading" aria-level=2 flex=1 testId="board-title"
                     button press=openCompose(e.params.id) aria-label="New Post" testId="open-compose"
                       image "symbol:compose"
-                  if posts.length == 0 and not pending(posts)
+                  if e.params.id == posts.boardId and not pending(posts) and posts.page >= 1 and posts.page <= posts.totalPages and posts.totalPages > 1
+                    row flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
+                      text `Página ${posts.page} de ${posts.totalPages}` role="status" testId="board-post-page"
+                      if posts.page > 1
+                        button press=pageBoardPosts(e.params.id, posts.page - 1) aria-label="Página anterior" min-width=44 min-height=44 disabled=pending(sentPost) testId="board-post-prev"
+                          text "Anterior"
+                      if posts.page < posts.totalPages
+                        button press=pageBoardPosts(e.params.id, posts.page + 1) aria-label="Página siguiente" min-width=44 min-height=44 disabled=pending(sentPost) testId="board-post-next"
+                          text "Siguiente"
+                  if not pending(posts) and (e.params.id != posts.boardId or posts.entries.length == 0)
                     EmptyState(symbol="symbol:messages", title="Empty Board", message="Be the first to post on LoRa.")
                       button press=openCompose(e.params.id) testId="empty-compose"
                         text "Write Post"
@@ -590,15 +878,16 @@ component App
                       if pending(posts)
                         section
                           BusyBanner(label="Loading posts from BBS over LoRa...")
-                      section
-                        for p in posts key=p.id
-                          row padding-top=8 padding-bottom=8 testId=`post-${p.id}`
-                            column flex=1 min-width=0 gap=4
-                              row align-items="center" gap=6
-                                text p.author font="-exact-subheadline" color="-exact-secondary-label"
-                                if p.pinned
-                                  Badge(label="Pinned", tint=none)
-                              text p.text testId=`post-text-${p.id}`
+                      else if e.params.id == posts.boardId
+                        section
+                          for p in posts.entries key=p.id
+                            row padding-top=8 padding-bottom=8 testId=`post-${p.id}`
+                              column flex=1 min-width=0 gap=4
+                                row align-items="center" gap=6
+                                  text p.author font="-exact-subheadline" color="-exact-secondary-label"
+                                  if p.pinned
+                                    Badge(label="Pinned", tint=none)
+                                text p.text testId=`post-text-${p.id}`
 
               if e.name == "compose"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -645,18 +934,18 @@ component App
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text "Mail" role="heading" aria-level=1 flex=1
-                    button press=openMailCompose aria-label="Compose Mail" testId="open-mail-compose"
+                    text "Correo" role="heading" aria-level=1 flex=1 testId="mail-inbox-title"
+                    button press=openMailCompose aria-label="Redactar mensaje" testId="open-mail-compose"
                       image "symbol:compose"
                   if mailList.length == 0 and not pending(mailList)
-                    EmptyState(symbol="symbol:mail", title="Inbox Empty", message="Private BBS messages arrive here.")
+                    EmptyState(symbol="symbol:mail", title="Bandeja de entrada vacía", message="Aquí aparecen los mensajes privados de la BBS.")
                       button press=openMailCompose testId="empty-mail-compose"
-                        text "Send Mail"
+                        text "Redactar mensaje"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if pending(mailList)
                         section
-                          BusyBanner(label="Syncing private mail over LoRa...")
+                          BusyBanner(label="Sincronizando el correo privado por LoRa…")
                       section
                         for m in mailList key=m.id
                           link href=path("mailItem", m.id) testId=`mail-${m.id}`
@@ -664,7 +953,7 @@ component App
                               row align-items="center" gap=6
                                 text m.from
                                 if m.unread
-                                  Badge(label="Unread", tint=some("-exact-system-blue"))
+                                  Badge(label="Sin leer", tint=some("-exact-system-blue"))
                               text m.preview line-clamp=1 font="-exact-footnote" color="-exact-secondary-label"
                             image "symbol:forward-chevron"
 
@@ -672,18 +961,18 @@ component App
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text `From ${mailDetail.from}` role="heading" aria-level=2 flex=1 testId="mail-detail-from"
-                    button press=replyToMail(mailDetail.from) aria-label="Reply" testId="mail-reply"
+                    text `De ${mailDetail.from}` role="heading" aria-level=2 flex=1 testId="mail-detail-from"
+                    button press=replyToMail(mailDetail.from) aria-label="Responder" testId="mail-reply"
                       image "symbol:compose"
-                    button press=removeMail(e.params.id) destructive=true aria-label="Delete Mail" testId="mail-delete"
+                    button press=removeMail(e.params.id) destructive=true aria-label="Eliminar mensaje" testId="mail-delete"
                       image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(mailDetail) or pending(deletedMail)
                       section
-                        BusyBanner(label=(pending(deletedMail) ? "Deleting mail on BBS..." : "Reading mail over LoRa..."))
+                        BusyBanner(label=(pending(deletedMail) ? "Eliminando el mensaje de la BBS…" : "Leyendo el mensaje por LoRa…"))
                     section
                       header
-                        text "Private Message"
+                        text "Mensaje privado"
                       row padding-top=10 padding-bottom=10
                         text mailDetail.body flex=1 min-width=0 testId="mail-detail-body"
 
@@ -691,46 +980,46 @@ component App
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
-                    button id="back" press=goBack aria-label="Cancel Mail" testId="mail-compose-cancel"
+                    button id="back" press=goBack aria-label="Cancelar redacción" testId="mail-compose-cancel"
                       image "symbol:close"
-                    text "New Mail" role="heading"
-                    button press=submitMail buttonStyle="bordered-prominent" aria-label="Send Mail" testId="mail-compose-send"
+                    text "Nuevo mensaje" role="heading" testId="mail-compose-title"
+                    button press=submitMail buttonStyle="bordered-prominent" aria-label="Enviar mensaje" testId="mail-compose-send"
                       disabled=(mailTo.trim() == "" or mailBody.trim() == "" or pending(sentMail))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(sentMail)
                       section
-                        BusyBanner(label="Sending private mail over LoRa...")
+                        BusyBanner(label="Enviando el mensaje privado por LoRa…")
                     section
                       header
-                        text "Recipient"
+                        text "Destinatario"
                       row
-                        input value=mailTo input=editMailTo placeholder="Callsign or pubkey prefix (e.g. EA3ZEP)" aria-label="Recipient"
+                        input value=mailTo input=editMailTo placeholder="Indicativo o prefijo de clave pública (p. ej., EA3ZEP)" aria-label="Destinatario"
                           autofocus=true testId="mail-to-input" flex=1 min-width=0
                     section
                       header
-                        text "Message"
+                        text "Mensaje"
                       row padding-top=8 padding-bottom=8
                         column flex=1 min-width=0 gap=6
-                          textarea value=mailBody input=editMailBody placeholder="Private message body..." aria-label="Mail Body"
+                          textarea value=mailBody input=editMailBody placeholder="Escribe tu mensaje privado…" aria-label="Texto del mensaje"
                             rows=4 testId="mail-body-input" flex=1 min-width=0
                           if mailError != ""
                             text mailError font="-exact-footnote" color="-exact-system-red" testId="mail-compose-error"
                     section
                       header
-                        text "Registered BBS Users"
+                        text "Usuarios registrados en la BBS"
                       if bbsUsers.length == 0
                         row
-                          text "No registered BBS users loaded yet." color="-exact-secondary-label"
+                          text "Todavía no se ha cargado la lista de usuarios registrados." color="-exact-secondary-label"
                       for u in bbsUsers key=u.handle
                         button press=pickMailRecipient(u.handle) testId=`mail-user-${u.handle}`
                           text u.handle flex=1
                           if u.isSysOp
                             Badge(label="SysOp", tint=none)
                           if mailTo == u.handle
-                            image "symbol:checkmark" aria-label="Selected"
+                            image "symbol:checkmark" aria-label="Seleccionado"
                       footer
-                        text "BBS mail is delivered to users registered on this Repeater BBS."
+                        text "El correo se entrega a los usuarios registrados en la BBS de este repetidor."
 
               if e.name == "games"
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -786,11 +1075,27 @@ component App
                           text "Stand"
                     section
                       header
-                        text "Hall of Fame"
-                      for h in doorsPanel.hof key=h.handle
+                        text "Clasificaciones"
+                      row gap=8 flex-wrap="wrap"
+                        button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
+                          text "Minijuegos"
+                        button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
+                          text "Ajedrez"
+                        button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
+                          text "Damas"
+                      row
+                        text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
+                      if pending(doorsPanel)
                         row
-                          text h.handle flex=1
-                          text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label"
+                          text "Cargando clasificación…"
+                      else
+                        if doorsPanel.hof.length == 0
+                          row
+                            text "No hay resultados disponibles." color="-exact-secondary-label"
+                        for h in doorsPanel.hof key=h.handle
+                          row gap=8
+                            text h.handle flex=1 min-width=0
+                            text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label" testId=`ranking-score-${h.handle}`
 
               if e.name == "game"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -832,7 +1137,7 @@ component App
                       row gap=8 align-items="center" flex-wrap="wrap"
                         input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "Ej.: e2e4" : "Ej.: a3-b4") aria-label="Notación del movimiento"
                           testId="move-input" flex="1 1 9rem" min-width=0
-                        button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="bordered-prominent" disabled=(not gameDetail.active or pending(moveSent)) testId="move-send"
+                        button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="gray" disabled=(not gameDetail.active or pending(moveSent)) testId="move-send"
                           text "Mover"
                       if gameError != ""
                         row

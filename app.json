@@ -5,6 +5,7 @@
   "id": "com.zephcore.zephbbs",
   "start_url": "/",
   "display": "standalone",
+  "lang": "es",
   "app": {
     "id": "com.zephcore.zephbbs",
     "name": "ZephBBS"

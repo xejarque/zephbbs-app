@@ -36,11 +36,13 @@ test "mail tab lists, reads, and sends private mail"
   tap "mail-1"
   clock settle
   clock data
-  expect text "mail-detail-from" == "From SysOp"
+  expect text "mail-detail-from" == "De SysOp"
   back
   clock settle
+  expect text "mail-inbox-title" == "Correo"
   tap "open-mail-compose"
   clock settle
+  expect text "mail-compose-title" == "Nuevo mensaje"
   type "mail-to-input" "EA3ZEP"
   type "mail-body-input" "Test mail desde Exact"
   tap "mail-compose-send"
@@ -66,6 +68,38 @@ test "games tab creates chess match, plays e2e4, and runs doors"
   tap "sq-e4"
   clock data
   expect text "game-meta" == "Active · Turn Black · Last e2e4"
+
+test "Juegos permite elegir clasificaciones distintas sin perder el resultado de los minijuegos"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  expect text "ranking-selected" == "Clasificación: Minijuegos"
+  expect text "ranking-score-DemoUser" == "45 pts"
+  tap "ranking-chess"
+  clock data
+  clock settle
+  expect text "ranking-selected" == "Clasificación: Ajedrez"
+  expect text "ranking-score-SysOp" == "1360 pts"
+  expect text "ranking-score-EA3ZEP" == "1240 pts"
+  tap "ranking-checkers"
+  clock data
+  clock settle
+  expect text "ranking-selected" == "Clasificación: Damas"
+  expect text "ranking-score-EA3ZEP" == "1310 pts"
+  expect text "ranking-score-SysOp" == "1230 pts"
+  type "wordle-input" "RADIO"
+  tap "wordle-send"
+  clock data
+  clock settle
+  expect text "ranking-selected" == "Clasificación: Damas"
+  expect text "door-output" == "SOLVED [R][A][D][I][O] in 1! +15 pts"
+  tap "ranking-doors"
+  clock data
+  clock settle
+  expect text "ranking-selected" == "Clasificación: Minijuegos"
+  expect text "ranking-score-DemoUser" == "60 pts"
+  expect text "door-output" == "SOLVED [R][A][D][I][O] in 1! +15 pts"
 
 test "feeds tab loads weather, solar, and news"
   clock data
@@ -99,3 +133,81 @@ test "media tab downloads banner and uploads ANSI with CRC-16"
   clock data
   expect text "media-detail-title" == "Beacon Art"
   expect text "media-crc" == "CRC-16 OK"
+
+test "el muro pagina y vuelve a la primera página tras publicar"
+  clock data
+  tap "open-community"
+  clock settle
+  expect text "community-title" == "Comunidad"
+  tap "open-community-wall"
+  clock settle
+  clock data
+  expect text "wall-page" == "Página 1 de 2"
+  tap "wall-next"
+  clock data
+  expect text "wall-page" == "Página 2 de 2"
+  expect tree has "wall-text-1"
+  tap "wall-prev"
+  clock data
+  expect text "wall-page" == "Página 1 de 2"
+  tap "wall-next"
+  clock data
+  type "wall-input" "73 desde el muro"
+  tap "wall-send"
+  clock data
+  clock settle
+  clock data
+  expect text "wall-notice" == "Mensaje publicado."
+  expect text "wall-page" == "Página 1 de 2"
+  expect text "wall-text-4" == "73 desde el muro"
+  tap "community-back"
+  clock settle
+  expect text "community-title" == "Comunidad"
+  tap "community-back"
+  clock settle
+  expect tree has "bulletin-1"
+
+test "la encuesta actualiza el resultado y rechaza el segundo voto"
+  clock data
+  tap "open-community"
+  clock settle
+  tap "open-community-poll"
+  clock settle
+  clock data
+  expect text "poll-votes-1" == "3 votos"
+  tap "poll-option-1"
+  tap "poll-submit"
+  clock data
+  clock settle
+  clock data
+  expect text "poll-notice" == "Voto registrado."
+  expect text "poll-votes-1" == "4 votos"
+  tap "poll-option-1"
+  tap "poll-submit"
+  clock data
+  expect text "poll-notice" == "Ya votaste o la encuesta está cerrada."
+  expect text "poll-votes-1" == "4 votos"
+
+test "el perfil confirma cada cambio sin confundir el borrador con el valor guardado"
+  clock data
+  tap "open-community"
+  clock settle
+  tap "open-community-profile"
+  clock settle
+  type "profile-alias" "@EA3XYZ"
+  tap "profile-save-alias"
+  clock data
+  expect text "profile-notice" == "Alias guardado: EA3XYZ"
+  type "profile-bio" "Radio y montaña"
+  tap "profile-save-bio"
+  clock data
+  expect text "profile-notice" == "Biografía guardada. La BBS no devuelve el texto que guardó."
+  tap "profile-lang-es"
+  clock data
+  expect text "profile-notice" == "Idioma del perfil guardado: español."
+  tap "profile-notify-on"
+  clock data
+  expect text "profile-notice" == "Notificaciones activadas."
+  tap "profile-notify-off"
+  clock data
+  expect text "profile-notice" == "Notificaciones desactivadas."

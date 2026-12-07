@@ -42,6 +42,10 @@ let notifyChanged = () => {};
 let isAgent = false;
 let gattWriteChain = Promise.resolve();
 let b1Queue = Promise.resolve();
+let connectionId = 0;
+let connectAttempt = 0;
+
+const linkLost = () => new Error('Se perdió la conexión Bluetooth con el Companion.');
 
 const bleState = {
   connected: false,
@@ -128,10 +132,14 @@ function pushTrace(entry) {
   }
 }
 
-function writeGatt(bytes) {
+function writeGatt(bytes, checkLink) {
+  const connection = connectionId;
   const char = bleState.rxChar;
   if (!char) return Promise.reject(new Error('La característica Bluetooth requerida no está disponible.'));
-  const next = gattWriteChain.then(() => char.writeValue(bytes));
+  const next = gattWriteChain.then(() => {
+    checkLink?.();
+    if (connection === connectionId) return char.writeValue(bytes);
+  });
   gattWriteChain = next.catch(() => {});
   return next;
 }
@@ -336,6 +344,7 @@ function snapshotStatus() {
   return {
     supported,
     connected: bleState.connected,
+    connectionId,
     mode: bleState.mode,
     deviceName: bleState.deviceName,
     selectedContactPk: bleState.selectedContactPk,
@@ -348,9 +357,12 @@ function snapshotStatus() {
 }
 
 function cleanupDisconnect() {
+  connectionId++;
+  b1Queue = Promise.resolve();
+  gattWriteChain = Promise.resolve();
   for (const [, waiter] of bleState.pendingSeq) {
     clearTimeout(waiter.timer);
-    waiter.reject(new Error('Se perdió la conexión Bluetooth con el Companion.'));
+    waiter.reject(linkLost());
   }
   bleState.pendingSeq.clear();
   bleState.connected = false;
@@ -372,6 +384,7 @@ function cleanupDisconnect() {
 }
 
 async function connectBle() {
+  const attempt = ++connectAttempt;
   if (typeof navigator === 'undefined' || !navigator.bluetooth) {
     throw new Error('Este navegador no admite Bluetooth web. Usá Chrome o Edge.');
   }
@@ -387,12 +400,22 @@ async function connectBle() {
     optionalServices: [BBS_SVC_UUID, NUS_SVC_UUID],
   });
 
+  if (attempt !== connectAttempt) throw linkLost();
   if (bleState.device?.gatt?.connected && bleState.device !== dev) {
     bleState.device.gatt.disconnect();
   }
 
-  const server = await dev.gatt.connect();
+  cleanupDisconnect();
+  const connection = connectionId;
+  const checkLink = () => {
+    if (connection !== connectionId) throw linkLost();
+  };
   bleState.device = dev;
+  const server = await dev.gatt.connect();
+  if (connection !== connectionId && bleState.device !== dev && dev.gatt.connected) {
+    dev.gatt.disconnect();
+  }
+  checkLink();
   bleState.deviceName = dev.name || 'Companion';
   bleState.selfKeyHex = '';
   bleState.contacts = [];
@@ -406,7 +429,7 @@ async function connectBle() {
   bleState.trace = ['CONNECT'];
 
   dev.addEventListener?.('gattserverdisconnected', () => {
-    if (bleState.device === dev) cleanupDisconnect();
+    if (connection === connectionId && !dev.gatt.connected) cleanupDisconnect();
   });
 
   try {
@@ -414,7 +437,9 @@ async function connectBle() {
     const rx = await svc.getCharacteristic(BBS_RX_UUID);
     const tx = await svc.getCharacteristic(BBS_TX_UUID);
     await tx.startNotifications();
+    checkLink();
     tx.addEventListener('characteristicvaluechanged', (ev) => {
+      if (connection !== connectionId || bleState.mode !== 'ble-modem') return;
       const dv = ev.target?.value;
       if (!dv) return;
       handleModemPacket(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
@@ -422,14 +447,17 @@ async function connectBle() {
     bleState.rxChar = rx;
     bleState.mode = 'ble-modem';
     bleState.connected = true;
-    await writeGatt(new Uint8Array([MODEM_CMD_SELF_INFO]));
-    await writeGatt(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+    await writeGatt(new Uint8Array([MODEM_CMD_SELF_INFO]), checkLink);
+    await writeGatt(new Uint8Array([MODEM_CMD_LIST_CONTACTS]), checkLink);
   } catch {
+    checkLink();
     const svc = await server.getPrimaryService(NUS_SVC_UUID);
     const rx = await svc.getCharacteristic(NUS_RX_UUID);
     const tx = await svc.getCharacteristic(NUS_TX_UUID);
     await tx.startNotifications();
+    checkLink();
     tx.addEventListener('characteristicvaluechanged', (ev) => {
+      if (connection !== connectionId || bleState.mode !== 'ble-nus') return;
       const dv = ev.target?.value;
       if (!dv) return;
       handleNusPacket(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
@@ -437,14 +465,19 @@ async function connectBle() {
     bleState.rxChar = rx;
     bleState.mode = 'ble-nus';
     bleState.connected = true;
-    await writeGatt(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
+    await writeGatt(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]), checkLink);
   }
 
+  checkLink();
   notifyChanged('ble');
   return snapshotStatus();
 }
 
-async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
+async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
+  const checkLink = () => {
+    if (connection !== connectionId) throw linkLost();
+  };
+  checkLink();
   if (!bleState.connected || !bleState.rxChar) {
     throw new Error('El Companion no está conectado por Bluetooth.');
   }
@@ -463,6 +496,8 @@ async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
     }, timeoutMs);
     bleState.pendingSeq.set(seqKey, { resolve, reject, timer });
   });
+  // Disconnect can reject this while the GATT write is still pending.
+  void replyPromise.catch(() => {});
 
   try {
     const pk = hexToBytes(bleState.selectedContactPk);
@@ -476,7 +511,7 @@ async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
       frame.set(pk.subarray(0, 6), 1);
       frame[7] = tlen;
       frame.set(txtBytes.subarray(0, tlen), 8);
-      await writeGatt(frame);
+      await writeGatt(frame, checkLink);
     } else {
       const frame = new Uint8Array(13 + txtBytes.length);
       const ts = Math.floor(Date.now() / 1000);
@@ -489,10 +524,10 @@ async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
       frame[6] = (ts >> 24) & 0xff;
       frame.set(pk.subarray(0, 6), 7);
       frame.set(txtBytes, 13);
-      await writeGatt(frame);
+      await writeGatt(frame, checkLink);
     }
   } catch (err) {
-    const pending = bleState.pendingSeq.get(seqKey);
+    const pending = connection === connectionId && bleState.pendingSeq.get(seqKey);
     if (pending) {
       clearTimeout(pending.timer);
       bleState.pendingSeq.delete(seqKey);
@@ -501,11 +536,12 @@ async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
   }
 
   const replyLine = await replyPromise;
+  checkLink();
   return { ok: true, line: replyLine };
 }
 
-function sendAndWait(line, seq, timeoutMs = 15000) {
-  const run = b1Queue.then(() => sendAndWaitOnce(line, seq, timeoutMs));
+function sendAndWait(line, seq, timeoutMs = 15000, connection = connectionId) {
+  const run = b1Queue.then(() => sendAndWaitOnce(line, seq, timeoutMs, connection));
   b1Queue = run.catch(() => {});
   return run;
 }
@@ -525,6 +561,7 @@ export async function later(request) {
       return await connectBle();
 
     case 'ble_disconnect':
+      connectAttempt++;
       if (bleState.device?.gatt?.connected) {
         bleState.device.gatt.disconnect();
       }
@@ -572,6 +609,7 @@ export async function later(request) {
         String(request?.line ?? ''),
         request?.seq ?? 1,
         typeof request?.timeoutMs === 'number' ? request.timeoutMs : 12000,
+        request?.connectionId,
       );
 
     default:

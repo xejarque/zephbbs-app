@@ -46,6 +46,12 @@ export interface BbsPostItem {
   text: string;
 }
 
+export interface BbsBoardPage {
+  page: number;
+  totalPages: number;
+  entries: BbsPostItem[];
+}
+
 export interface BbsBulletinSummary {
   id: number;
   key: string;
@@ -147,15 +153,17 @@ export interface BbsMediaDownload {
 
 export class BbsClient {
   private seq = 1;
+  private readonly nextSequence: () => number;
   private pending = new Map<number, (res: B1Response) => void>();
   private unsub: (() => void) | null = null;
   private readonly timeoutMs: number;
 
   constructor(
     public transport: BbsTransport,
-    options: { timeoutMs?: number } = {},
+    options: { timeoutMs?: number; nextSequence?: () => number } = {},
   ) {
     this.timeoutMs = options.timeoutMs ?? 45000;
+    this.nextSequence = options.nextSequence ?? (() => this.seq++);
   }
 
   setTransport(next: BbsTransport): void {
@@ -193,7 +201,7 @@ export class BbsClient {
     if (!this.unsub || this.transport.status !== 'connected') {
       await this.connect();
     }
-    const seq = this.seq++;
+    const seq = this.nextSequence();
     const line = formatB1Command(cmd, seq, args);
 
     return new Promise<B1Response>((resolve, reject) => {
@@ -266,9 +274,12 @@ export class BbsClient {
   }
 
   async readBoard(boardId: number, page = 1): Promise<BbsPostItem[]> {
+    return (await this.readBoardPage(boardId, page)).entries;
+  }
+
+  async readBoardPage(boardId: number, page = 1): Promise<BbsBoardPage> {
     const res = await this.requireOk('READ', `board:${boardId}:${page}`);
-    if (!res.payload) return [];
-    return res.payload.split('|').map((item) => {
+    const entries = res.payload ? res.payload.split('|').map((item) => {
       const at = item.indexOf('@');
       const head = at >= 0 ? item.slice(0, at) : '0';
       const rest = at >= 0 ? item.slice(at + 1) : item;
@@ -278,7 +289,8 @@ export class BbsClient {
       const pinned = head.endsWith('*');
       const seq = Number.parseInt(head, 10) || 0;
       return { seq, pinned, author, text };
-    });
+    }) : [];
+    return { page: res.page, totalPages: res.totalPages, entries };
   }
 
   async postBoard(boardId: number, message: string): Promise<number> {

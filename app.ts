@@ -11,49 +11,112 @@ import {
   utf8Encode,
 } from './bbs-core/index.ts';
 
+import { BbsCommunity, BbsCommunityError, type ProfileField } from './bbs-core/community.ts';
+
 export const grants = 'device.bluetooth purpose.bluetooth';
 
 const mockTransport = new MockTransport({ latencyMs: 0 });
-const nativeBleTransport = new NativeBleTransport({ timeoutMs: 15000 });
-const client = new BbsClient(mockTransport, { timeoutMs: 45000 });
+const demoClient = new BbsClient(mockTransport, { timeoutMs: 45000 });
+
+const communityLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
+
+async function onCommunityLink<T>(native: NativeBridgeArg, operation: (community: BbsCommunity) => Promise<T>): Promise<T> {
+  const client = await readyClient(native);
+  if (!client) throw new BbsCommunityError('LINK_NOT_READY', communityLinkError);
+  return operation(new BbsCommunity(client));
+}
+
+function communityError(err: unknown, fallback: string): string {
+  return err instanceof BbsCommunityError || err instanceof RangeError ? err.message : fallback;
+}
 
 let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
 let lastLinkError = '';
 let lastLinkInfo = '';
-let bleReadyForB1 = false;
 const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.';
 
 type NativeBridgeArg = Parameters<Sources['bbsStatus']>[3];
 
-async function ensureBleReady(native: NativeBridgeArg): Promise<boolean> {
-  if (native?.available) {
-    native.watch('ble-ready');
-  }
-  if (client.transport !== nativeBleTransport) {
-    return true;
-  }
-  if (native?.available) {
-    try {
-      const snap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
-      const connected = Boolean(snap?.connected);
-      nativeBleTransport.setConnected(connected);
-      bleReadyForB1 = Boolean(
-        connected && !snap?.syncingContacts && snap?.selectedContactPk,
-      );
-    } catch {
-      nativeBleTransport.setConnected(false);
-      bleReadyForB1 = false;
+interface LiveLink {
+  client: BbsClient;
+  connectionId: number | undefined;
+  invalidate(): void;
+}
+
+let link: LiveLink | 'disconnected' | null = null;
+let linkIntent = 0;
+let nextLiveSequence = 1;
+
+function replaceLink(next: typeof link): void {
+  if (link && link !== 'disconnected') link.invalidate();
+  link = next;
+}
+
+function createLiveLink(native: NonNullable<NativeBridgeArg>, connectionId: number | undefined): LiveLink {
+  const transport = new NativeBleTransport({ timeoutMs: 15000 });
+  const lifetime = new AbortController();
+  const client = new BbsClient(transport, { timeoutMs: 45000, nextSequence: () => nextLiveSequence++ });
+  transport.setConnected(true);
+  transport.setInvoker(async (request) => {
+    // Only connectBleLink may open the picker, even if BbsClient tries to reconnect.
+    if (request.op !== 'ble_send_and_wait' || lifetime.signal.aborted) {
+      throw new Error(liveLinkError);
     }
-  } else {
-    nativeBleTransport.setConnected(false);
-    bleReadyForB1 = false;
+    const reply = native.later({ ...request, connectionId });
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new Error(liveLinkError));
+      lifetime.signal.addEventListener('abort', onAbort, { once: true });
+      void Promise.resolve(reply).then(
+        (result) => {
+          lifetime.signal.removeEventListener('abort', onAbort);
+          if (lifetime.signal.aborted) onAbort();
+          else resolve(result);
+        },
+        (error) => {
+          lifetime.signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+      if (lifetime.signal.aborted) onAbort();
+    });
+  });
+  return {
+    client,
+    connectionId,
+    invalidate() {
+      transport.setConnected(false);
+      lifetime.abort();
+    },
+  };
+}
+
+function isCurrentLiveLink(current: LiveLink, snap: NativeBleSnapshot): boolean {
+  if (link !== current || typeof snap?.connected !== 'boolean') return false;
+  if (snap.connected && snap.connectionId === current.connectionId) return true;
+  replaceLink('disconnected');
+  return false;
+}
+
+async function readyClient(native: NativeBridgeArg): Promise<BbsClient | null> {
+  const current = link;
+  if (native?.available) native.watch('ble-ready');
+  if (current === null) return demoClient;
+  if (current === 'disconnected' || !native?.available) return null;
+  try {
+    const snap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
+    if (isCurrentLiveLink(current, snap) && !snap.syncingContacts && snap.selectedContactPk) {
+      return current.client;
+    }
+  } catch {
+    // A missing status is not proof of readiness or of a new Bluetooth session.
   }
-  return bleReadyForB1;
+  return null;
 }
 
 interface NativeBleSnapshot {
   supported?: boolean;
   connected?: boolean;
+  connectionId?: number;
   mode?: string;
   deviceName?: string;
   selectedContactPk?: string;
@@ -115,7 +178,8 @@ function gameStatusLabel(status: number): string {
 
 const sources: Sources = {
   bbsStatus: async (_args, _store, _storage, native): Promise<Result<'bbsStatus'>> => {
-    let bleSnap: NativeBleSnapshot = { supported: false, connected: false };
+    const current = link;
+    let bleSnap: NativeBleSnapshot = { supported: false };
     if (native?.available) {
       native.watch('ble');
       try {
@@ -126,18 +190,16 @@ const sources: Sources = {
     }
 
     const bleSupported = Boolean(bleSnap.supported);
-    const bleConnected = Boolean(bleSnap.connected);
     const syncingContacts = Boolean(bleSnap.syncingContacts);
-    nativeBleTransport.setConnected(bleConnected);
-    const liveSelected = client.transport === nativeBleTransport;
-    const isBle = liveSelected && bleConnected;
+    const isBle = current !== null && current !== 'disconnected' && isCurrentLiveLink(current, bleSnap);
+    const liveSelected = current !== null;
+    const client = isBle ? current.client : demoClient;
     const liveDisconnected = liveSelected && !isBle;
     const selectedContactPk = liveSelected ? String(isBle ? bleSnap.selectedContactPk ?? '' : '') : 'b0b0b0b0b001';
     const selectedContactName = liveSelected
       ? String(isBle ? bleSnap.selectedContactName ?? '' : '')
       : 'V43-Repeater-BBS (Demo)';
     const hasBleTarget = isBle && selectedContactPk.length > 0;
-    bleReadyForB1 = isBle && !syncingContacts && hasBleTarget;
     const syncProgressText = String(bleSnap.syncProgressText ?? '');
     const contacts = isBle
       ? (bleSnap.contacts ?? []).map((c) => ({ pkHex: String(c.pkHex), name: String(c.name) }))
@@ -269,17 +331,17 @@ const sources: Sources = {
       lastLinkError = 'Native BLE bridge is unavailable.';
       return { ok: false, error: lastLinkError };
     }
+    const intent = ++linkIntent;
     try {
       const res = (await native.later({ op: 'ble_connect' })) as NativeBleSnapshot;
+      if (intent !== linkIntent) return { ok: false, error: liveLinkError };
       const connected = Boolean(res?.connected);
-      nativeBleTransport.setConnected(connected);
-      bleReadyForB1 = Boolean(connected && !res?.syncingContacts && res?.selectedContactPk);
-      if (connected) {
-        client.setTransport(nativeBleTransport);
-      }
+      if (connected) replaceLink(createLiveLink(native, res.connectionId));
+      else if (link !== null) replaceLink('disconnected');
       return { ok: connected, error: '' };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'BLE connection cancelled or failed.';
+      if (intent !== linkIntent) return { ok: false, error: liveLinkError };
       lastLinkError = msg;
       return { ok: false, error: msg };
     }
@@ -288,7 +350,8 @@ const sources: Sources = {
   useDemoLink: async (_args, _store, _storage, native): Promise<Result<'useDemoLink'>> => {
     lastLinkError = '';
     lastLinkInfo = '';
-    bleReadyForB1 = false;
+    ++linkIntent;
+    replaceLink(null);
     if (native?.available) {
       try {
         await native.later({ op: 'ble_disconnect' });
@@ -296,9 +359,7 @@ const sources: Sources = {
         // Ignore disconnect errors when switching back to demo
       }
     }
-    nativeBleTransport.setConnected(false);
-    client.setTransport(mockTransport);
-    await client.connect();
+    await demoClient.connect();
     return { ok: true, error: '' };
   },
 
@@ -306,8 +367,7 @@ const sources: Sources = {
     lastLinkError = '';
     lastLinkInfo = '';
     if (native?.available) {
-      const res = (await native.later({ op: 'ble_select_contact', pkHex })) as NativeBleSnapshot;
-      bleReadyForB1 = Boolean(res?.connected && !res?.syncingContacts && res?.selectedContactPk);
+      await native.later({ op: 'ble_select_contact', pkHex });
     }
     return { ok: true, error: '' };
   },
@@ -315,7 +375,6 @@ const sources: Sources = {
   refreshBleContacts: async (_args, _store, _storage, native): Promise<Result<'refreshBleContacts'>> => {
     lastLinkError = '';
     lastLinkInfo = '';
-    bleReadyForB1 = false;
     if (native?.available) {
       await native.later({ op: 'ble_refresh_contacts' });
     }
@@ -340,8 +399,75 @@ const sources: Sources = {
     }
   },
 
+  loadCommunityWall: async ([active, requestedPage], _store, _storage, native): Promise<Result<'loadCommunityWall'>> => {
+    const empty = { page: 1, totalPages: 1, entries: [] };
+    if (!active) return { ...empty, error: '' };
+    try {
+      const wall = await onCommunityLink(native, (community) => community.listWall(requestedPage));
+      const totalPages = Math.max(1, wall.totalPages);
+      // Firmware may echo the requested page even when it clamps the slice.
+      return { ...wall, page: Math.max(1, Math.min(wall.page, totalPages)), totalPages,
+        entries: wall.entries.map((entry) => ({ ...entry, id: String(entry.id) })), error: '' };
+    } catch (err) {
+      return { ...empty, error: communityError(err, 'No se pudo cargar el muro.') };
+    }
+  },
+
+  publishCommunityWall: async ([message], _store, _storage, native): Promise<Result<'publishCommunityWall'>> => {
+    try {
+      await onCommunityLink(native, (community) => community.postWall(message));
+      return { ok: true, error: '' };
+    } catch (err) {
+      return { ok: false, error: communityError(err, 'No se pudo confirmar la publicación.') };
+    }
+  },
+
+  loadCommunityPoll: async ([active], _store, _storage, native): Promise<Result<'loadCommunityPoll'>> => {
+    const empty = { id: '', question: '', options: [] };
+    if (!active) return { ...empty, error: '' };
+    try {
+      const poll = await onCommunityLink(native, (community) => community.latestPoll());
+      return poll ? {
+        id: String(poll.id), question: poll.question,
+        options: poll.options.map((option) => ({ ...option, id: String(option.id) })),
+        error: '',
+      } : { ...empty, error: '' };
+    } catch (err) {
+      return { ...empty, error: communityError(err, 'No se pudo cargar la encuesta.') };
+    }
+  },
+
+  voteCommunityPoll: async ([pollId, optionId], _store, _storage, native): Promise<Result<'voteCommunityPoll'>> => {
+    try {
+      await onCommunityLink(native, (community) => community.vote(Number(pollId), Number(optionId)));
+      return { ok: true, error: '' };
+    } catch (err) {
+      return { ok: false, error: communityError(err, 'No se pudo confirmar el voto.') };
+    }
+  },
+
+  saveCommunityProfile: async ([field, value], _store, _storage, native): Promise<Result<'saveCommunityProfile'>> => {
+    try {
+      if (field !== 'nick' && field !== 'bio' && field !== 'lang' && field !== 'notify') {
+        return { message: 'El campo del perfil no es válido.', ok: false };
+      }
+      const key: ProfileField = field;
+      const receipt = await onCommunityLink(native, (community) => community.updateProfile(key, value.trim()));
+      const message = key === 'nick' ? `Alias guardado: ${receipt}`
+        : key === 'bio' ? 'Biografía guardada. La BBS no devuelve el texto que guardó.'
+        : key === 'lang' ? (receipt === 'es' ? 'Idioma del perfil guardado: español.'
+          : receipt === 'en' ? 'Idioma del perfil guardado: inglés.' : 'Cambio de idioma confirmado.')
+        : receipt === 'on' ? 'Notificaciones activadas.'
+          : receipt === 'off' ? 'Notificaciones desactivadas.' : 'Cambio de notificaciones confirmado.';
+      return { message, ok: true };
+    } catch (err) {
+      return { message: communityError(err, 'No se pudo confirmar el cambio del perfil.'), ok: false };
+    }
+  },
+
   loadBoards: async (_args, _store, _storage, native): Promise<Result<'loadBoards'>> => {
-    if (!(await ensureBleReady(native))) return [];
+    const client = await readyClient(native);
+    if (!client) return [];
     const boards = await client.listBoards();
     return boards.map((b) => ({
       id: String(b.id),
@@ -351,7 +477,8 @@ const sources: Sources = {
   },
 
   loadBulletins: async (_args, _store, _storage, native): Promise<Result<'loadBulletins'>> => {
-    if (!(await ensureBleReady(native))) return [];
+    const client = await readyClient(native);
+    if (!client) return [];
     const items = await client.listBulletins();
     return items.map((b) => ({
       id: String(b.id),
@@ -361,7 +488,8 @@ const sources: Sources = {
   },
 
   loadBulletinDetail: async ([bulletinId], _store, _storage, native): Promise<Result<'loadBulletinDetail'>> => {
-    if (!bulletinId || !(await ensureBleReady(native))) return { id: '', title: '', body: '' };
+    const client = bulletinId ? await readyClient(native) : null;
+    if (!client) return { id: '', title: '', body: '' };
     const detail = await client.readBulletin(Number(bulletinId));
     return {
       id: String(detail.id),
@@ -370,22 +498,28 @@ const sources: Sources = {
     };
   },
 
-  loadBoardPosts: async ([boardId], _store, _storage, native): Promise<Result<'loadBoardPosts'>> => {
-    if (!boardId || !(await ensureBleReady(native))) return [];
-    const id = Number(boardId);
-    const posts = await client.readBoard(id);
-    return posts.map((p) => ({
-      id: String(p.seq),
-      author: p.author,
-      text: p.text,
-      pinned: p.pinned,
-    }));
+  loadBoardPosts: async ([boardId, requestedPage = 1], _store, _storage, native): Promise<Result<'loadBoardPosts'>> => {
+    const client = boardId ? await readyClient(native) : null;
+    if (!client) return { boardId, page: 0, totalPages: 0, entries: [] };
+    const { page, totalPages, entries } = await client.readBoardPage(Number(boardId), Number(requestedPage));
+    return {
+      boardId,
+      page,
+      totalPages,
+      entries: entries.map((p) => ({
+        id: String(p.seq),
+        author: p.author,
+        text: p.text,
+        pinned: p.pinned,
+      })),
+    };
   },
 
   postToBoard: async ([boardId, message], _store, _storage, native): Promise<Result<'postToBoard'>> => {
     const text = message.trim();
     if (!text) return { ok: false, error: 'Write a message before sending.' };
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.postBoard(Number(boardId || 1), text);
       return { ok: true, error: '' };
@@ -395,7 +529,8 @@ const sources: Sources = {
   },
 
   loadMail: async (_args, _store, _storage, native): Promise<Result<'loadMail'>> => {
-    if (!(await ensureBleReady(native))) return [];
+    const client = await readyClient(native);
+    if (!client) return [];
     const list = await client.listMail();
     return list.map((m) => ({
       id: String(m.id),
@@ -406,7 +541,8 @@ const sources: Sources = {
   },
 
   loadMailDetail: async ([mailId], _store, _storage, native): Promise<Result<'loadMailDetail'>> => {
-    if (!mailId || !(await ensureBleReady(native))) return { id: '', from: '', body: '' };
+    const client = mailId ? await readyClient(native) : null;
+    if (!client) return { id: '', from: '', body: '' };
     const detail = await client.readMail(Number(mailId));
     return {
       id: String(detail.id),
@@ -416,7 +552,8 @@ const sources: Sources = {
   },
 
   loadBbsUsers: async (_args, _store, _storage, native): Promise<Result<'loadBbsUsers'>> => {
-    if (!(await ensureBleReady(native))) return [];
+    const client = await readyClient(native);
+    if (!client) return [];
     try {
       const users = await client.listUsers(1);
       return users.map((u) => ({
@@ -434,7 +571,8 @@ const sources: Sources = {
     if (!recipient || !text) {
       return { ok: false, error: 'Recipient and message are required.' };
     }
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.sendMail(recipient, text);
       return { ok: true, error: '' };
@@ -448,7 +586,8 @@ const sources: Sources = {
   },
 
   deleteMailMsg: async ([mailId], _store, _storage, native): Promise<Result<'deleteMailMsg'>> => {
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.deleteMail(Number(mailId || 0));
       return { ok: true, error: '' };
@@ -458,7 +597,8 @@ const sources: Sources = {
   },
 
   loadGames: async (_args, _store, _storage, native): Promise<Result<'loadGames'>> => {
-    if (!(await ensureBleReady(native))) return [];
+    const client = await readyClient(native);
+    if (!client) return [];
     const list = await client.listGames();
     return list.map((g) => ({
       id: String(g.id),
@@ -471,7 +611,8 @@ const sources: Sources = {
   },
 
   createGame: async ([kind], _store, _storage, native): Promise<Result<'createGame'>> => {
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       const k = kind === 'k' ? 'k' : 'c';
       const created = await client.newGame(k, 'bot', 'w');
@@ -482,7 +623,8 @@ const sources: Sources = {
   },
 
   loadGameDetail: async ([kind, idStr], _store, _storage, native): Promise<Result<'loadGameDetail'>> => {
-    if (!idStr || !(await ensureBleReady(native))) {
+    const client = idStr ? await readyClient(native) : null;
+    if (!client) {
       return {
         id: '',
         kind: 'c',
@@ -515,7 +657,8 @@ const sources: Sources = {
     const k = kind === 'k' ? 'k' : 'c';
     const mv = moveStr.trim();
     if (!mv) return { ok: false, error: 'Select squares or enter a move.' };
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.gameMove(k, Number(idStr || 1), mv);
       return { ok: true, error: '' };
@@ -526,7 +669,8 @@ const sources: Sources = {
 
   resignGame: async ([kind, idStr], _store, _storage, native): Promise<Result<'resignGame'>> => {
     const k = kind === 'k' ? 'k' : 'c';
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.gameResign(k, Number(idStr || 1));
       return { ok: true, error: '' };
@@ -535,9 +679,11 @@ const sources: Sources = {
     }
   },
 
-  loadDoorsPanel: async (_args, _store, _storage, native): Promise<Result<'loadDoorsPanel'>> => {
-    if (!(await ensureBleReady(native))) return { lastReply: lastDoorReply, hof: [] };
-    const hof = await client.listHof();
+  loadDoorsPanel: async ([rankingKind], _store, _storage, native): Promise<Result<'loadDoorsPanel'>> => {
+    const client = await readyClient(native);
+    if (!client) return { lastReply: lastDoorReply, hof: [] };
+    const kind = rankingKind === 'chess' || rankingKind === 'checkers' ? rankingKind : 'doors';
+    const hof = await client.listHof(kind);
     return {
       lastReply: lastDoorReply,
       hof: hof.map((h) => ({ handle: h.handle, score: h.score })),
@@ -546,7 +692,8 @@ const sources: Sources = {
 
   playDoor: async ([game, arg], _store, _storage, native): Promise<Result<'playDoor'>> => {
     const g = game === 'hangman' ? 'hangman' : game === 'bj' ? 'bj' : 'wordle';
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       lastDoorReply = await client.doorAction(g, arg.trim());
       return { ok: true, error: '' };
@@ -556,7 +703,8 @@ const sources: Sources = {
   },
 
   loadFeeds: async (_args, _store, _storage, native): Promise<Result<'loadFeeds'>> => {
-    if (!(await ensureBleReady(native))) {
+    const client = await readyClient(native);
+    if (!client) {
       return {
         weatherLoc: '-',
         tempText: '-',
@@ -582,7 +730,8 @@ const sources: Sources = {
   },
 
   loadMediaList: async (_args, _store, _storage, native): Promise<Result<'loadMediaList'>> => {
-    if (!(await ensureBleReady(native))) return [];
+    const client = await readyClient(native);
+    if (!client) return [];
     const items = await client.mediaList();
     return items.map((m) => ({
       id: String(m.id),
@@ -594,7 +743,8 @@ const sources: Sources = {
   },
 
   downloadMedia: async ([mediaId], _store, _storage, native): Promise<Result<'downloadMedia'>> => {
-    if (!mediaId || !(await ensureBleReady(native))) {
+    const client = mediaId ? await readyClient(native) : null;
+    if (!client) {
       return {
         id: '',
         title: '',
@@ -633,7 +783,8 @@ const sources: Sources = {
     if (!cleanTitle || !content.trim()) {
       return { ok: false, error: 'Title and ANSI text are required.' };
     }
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       const bytes = utf8Encode(content);
       const id = await client.mediaUpload('ansi', cleanTitle, bytes);
@@ -644,7 +795,8 @@ const sources: Sources = {
   },
 
   deleteMediaItem: async ([mediaId], _store, _storage, native): Promise<Result<'deleteMediaItem'>> => {
-    if (!(await ensureBleReady(native))) return { ok: false, error: liveLinkError };
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.mediaDelete(Number(mediaId || 0));
       return { ok: true, error: '' };
@@ -655,6 +807,5 @@ const sources: Sources = {
 };
 
 export const answer: Answer = (source, args, store, storage, native) => {
-  nativeBleTransport.setInvoker(native?.available ? (req) => native.later(req) : null);
   return sources[source](args, store, storage, native);
 };
