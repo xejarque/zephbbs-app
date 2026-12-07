@@ -649,7 +649,7 @@ component App
                           button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="home-connect-ble"
                             image "symbol:radio" aria-hidden=true
                             column flex=1 min-width=0 gap=2
-                              text (status.bleSupported ? "Conectar el Companion" : "Web Bluetooth no disponible")
+                              text (status.bleSupported ? "Conectar el Companion" : "Web Bluetooth no disponible") testId="home-connect-label"
                               text "Emparejá la radio MeshCore por Web Bluetooth" font="-exact-footnote" color="-exact-secondary-label"
                             if status.bleSupported
                               Badge(label="BLE", tint=some("-exact-system-blue"))
@@ -873,14 +873,12 @@ component App
                     section
                       header
                         text "BBS privada" testId="link-private-heading"
+                        if status.loginGate and not status.loginAuthenticated
+                          button press=openLogin min-height=44 aria-label="Iniciar sesión" testId="link-sign-in"
+                            text "Iniciar sesión"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Acceso"
                         text (status.loginAuthenticated ? "Sesión iniciada en esta BBS." : status.loginGate ? "Esta BBS pide contraseña." : "Esta BBS no pide contraseña.") testId="link-private-state"
-                      if status.loginGate and not status.loginAuthenticated
-                        button press=openLogin min-height=44 aria-label="Iniciar sesión" testId="link-sign-in"
-                          image "symbol:lock" aria-hidden=true
-                          text "Iniciar sesión"
-                          image "symbol:forward-chevron" aria-hidden=true
                       footer
                         text "La contraseña es por radio, no por cuenta: cada nodo privado la pide a la clave pública de tu radio."
                     section
@@ -1164,125 +1162,78 @@ component App
                     text "Juegos y minijuegos" role="heading" aria-level=1 flex=1 testId="games-heading"
                   if status.loginGate and not status.loginAuthenticated
                     LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para jugar y ver las clasificaciones.")
-                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
-                      section
-                        BusyBanner(label=(pending(gameCreated) ? "Creando la partida en la BBS…" : pending(doorPlayed) ? "Enviando la jugada del minijuego por LoRa…" : "Cargando los juegos de la BBS…"))
-                    section
-                      header
-                        text "Empezar partida de tablero" testId="games-start-heading"
-                      button press=startChess disabled=pending(gameCreated) testId="new-chess"
-                        image "symbol:add" aria-hidden=true
-                        text "Nueva partida de ajedrez contra el bot"
-                      button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
-                        image "symbol:add" aria-hidden=true
-                        text "Nueva partida de damas contra el bot"
-                    section
-                      header
-                        text "Partidas activas" testId="games-active-heading"
-                      if gamesList.length == 0 and not pending(gamesList)
-                        row
-                          text "Todavía no hay partidas activas." color="-exact-secondary-label" testId="games-empty"
-                      for g in gamesList key=`${g.kind}-${g.id}`
-                        link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
-                          column flex=1 min-width=0 gap=2
-                            text `${g.kindLabel} #${g.id} contra ${g.opponent}` testId=`game-row-${g.kind}-${g.id}`
-                            text g.statusText font="-exact-footnote" color="-exact-secondary-label"
-                          if g.myTurn
-                            row testId=`turn-${g.kind}-${g.id}`
-                              Badge(label="Tu turno", tint=some("-exact-system-blue"))
-                          image "symbol:forward-chevron"
-                    section
-                      header
-                        text "Minijuegos de la BBS" testId="games-doors-heading"
-                      row padding-top=8 padding-bottom=8
-                        text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
-                      row gap=8 align-items="center"
-                        input value=wordleDraft input=editWordle placeholder="Wordle (5 letras)" aria-label="Intento de Wordle" testId="wordle-input" flex=1 min-width=0
-                        button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
-                          text "Wordle"
-                      row gap=8 align-items="center"
-                        input value=hangmanDraft input=editHangman placeholder="Letra del ahorcado" aria-label="Letra del ahorcado" testId="hangman-input" flex=1 min-width=0
-                        button press=submitHangman testId="hangman-send"
-                          text "Ahorcado"
-                      row gap=8 flex-wrap="wrap"
-                        button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
-                          text "Repartir"
-                        button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
-                          text "Pedir carta"
-                        button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
-                          text "Plantarse"
-                    section
-                      header
-                        text "Clasificaciones"
-                      row gap=8 flex-wrap="wrap"
-                        button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
-                          text "Minijuegos"
-                        button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
-                          text "Ajedrez"
-                        button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
-                          text "Damas"
-                      row
-                        text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
-                      if pending(doorsPanel)
-                        row
-                          text "Cargando clasificación…"
-                      else
-                        if doorsPanel.hof.length == 0
-                          row
-                            text "No active matches yet." color="-exact-secondary-label"
-                        for g in gamesList key=`${g.kind}-${g.id}`
-                          link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
-                            column flex=1 min-width=0 gap=2
-                              text `${g.kindLabel} #${g.id} vs ${g.opponent}`
-                              text g.statusLabel font="-exact-footnote" color="-exact-secondary-label"
-                            if g.myTurn
-                              Badge(label="Your Turn", tint=some("-exact-system-blue"))
-                            image "symbol:forward-chevron"
-                      section
-                        header
-                          text "BBS Doors"
-                        row padding-top=8 padding-bottom=8
-                          text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
-                        row gap=8 align-items="center"
-                          input value=wordleDraft input=editWordle placeholder="Wordle (5 letters)" aria-label="Wordle Guess" testId="wordle-input" flex=1 min-width=0
-                          button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
-                            text "Wordle"
-                        row gap=8 align-items="center"
-                          input value=hangmanDraft input=editHangman placeholder="Hangman letter" aria-label="Hangman Letter" testId="hangman-input" flex=1 min-width=0
-                          button press=submitHangman testId="hangman-send"
-                            text "Hangman"
-                        row gap=8 flex-wrap="wrap"
-                          button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
-                            text "BJ Deal"
-                          button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
-                            text "Hit"
-                          button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
-                            text "Stand"
-                      section
-                        header
-                          text "Clasificaciones"
-                        row gap=8 flex-wrap="wrap"
-                          button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
-                            text "Minijuegos"
-                          button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
-                            text "Ajedrez"
-                          button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
-                            text "Damas"
-                        row
-                          text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
-                        if pending(doorsPanel)
-                          row
-                            text "Cargando clasificación…"
-                        else
-                          if doorsPanel.hof.length == 0
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                        if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
+                          section
+                            BusyBanner(label=(pending(gameCreated) ? "Creando la partida en la BBS…" : pending(doorPlayed) ? "Enviando la jugada del minijuego por LoRa…" : "Cargando los juegos de la BBS…"))
+                        section
+                          header
+                            text "Empezar partida de tablero" testId="games-start-heading"
+                          button press=startChess disabled=pending(gameCreated) testId="new-chess"
+                            image "symbol:add" aria-hidden=true
+                            text "Nueva partida de ajedrez contra el bot"
+                          button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
+                            image "symbol:add" aria-hidden=true
+                            text "Nueva partida de damas contra el bot"
+                        section
+                          header
+                            text "Partidas activas" testId="games-active-heading"
+                          if gamesList.length == 0 and not pending(gamesList)
                             row
-                              text "No hay resultados disponibles." color="-exact-secondary-label"
-                          for h in doorsPanel.hof key=h.handle
-                            row gap=8
-                              text h.handle flex=1 min-width=0
-                              text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label" testId=`ranking-score-${h.handle}`
-
+                              text "Todavía no hay partidas activas." color="-exact-secondary-label" testId="games-empty"
+                          for g in gamesList key=`${g.kind}-${g.id}`
+                            link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
+                              column flex=1 min-width=0 gap=2
+                                text `${g.kindLabel} #${g.id} contra ${g.opponent}` testId=`game-row-${g.kind}-${g.id}`
+                                text g.statusText font="-exact-footnote" color="-exact-secondary-label"
+                              if g.myTurn
+                                row testId=`turn-${g.kind}-${g.id}`
+                                  Badge(label="Tu turno", tint=some("-exact-system-blue"))
+                              image "symbol:forward-chevron"
+                        section
+                          header
+                            text "Minijuegos de la BBS" testId="games-doors-heading"
+                          row padding-top=8 padding-bottom=8
+                            text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
+                          row gap=8 align-items="center"
+                            input value=wordleDraft input=editWordle placeholder="Wordle (5 letras)" aria-label="Intento de Wordle" testId="wordle-input" flex=1 min-width=0
+                            button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
+                              text "Wordle"
+                          row gap=8 align-items="center"
+                            input value=hangmanDraft input=editHangman placeholder="Letra del ahorcado" aria-label="Letra del ahorcado" testId="hangman-input" flex=1 min-width=0
+                            button press=submitHangman testId="hangman-send"
+                              text "Ahorcado"
+                          row gap=8 flex-wrap="wrap"
+                            button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
+                              text "Repartir"
+                            button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
+                              text "Pedir carta"
+                            button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
+                              text "Plantarse"
+                        section
+                          header
+                            text "Clasificaciones"
+                          row gap=8 flex-wrap="wrap"
+                            button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
+                              text "Minijuegos"
+                            button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
+                              text "Ajedrez"
+                            button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
+                              text "Damas"
+                          row flex-wrap="wrap" gap=8
+                            text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
+                          if pending(doorsPanel)
+                            row
+                              text "Cargando clasificación…"
+                          else
+                            if doorsPanel.hof.length == 0
+                              row
+                                text "Todavía no hay resultados." color="-exact-secondary-label"
+                            for h in doorsPanel.hof key=h.handle
+                              row gap=8 flex-wrap="wrap"
+                                text h.handle flex="1 1 8rem" min-width=0
+                                text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label" testId=`ranking-score-${h.handle}`
               if e.name == "game"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
