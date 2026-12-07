@@ -113,12 +113,12 @@ function formatSyncProgress() {
   if (!bleState.syncingContacts) return '';
   const bbsFound = bleState.contacts.filter(isBbsContact).length;
   if (bleState.incrementalSync) {
-    return `Checking new contacts (${bleState.contacts.length} cached · ${bbsFound} BBS)...`;
+    return `Buscando contactos nuevos (${bleState.contacts.length} guardados · ${bbsFound} BBS)…`;
   }
   if (bleState.syncExpected > 0) {
-    return `Syncing contacts: ${bleState.syncReceived} / ${bleState.syncExpected} (${bbsFound} BBS found)...`;
+    return `Sincronizando contactos: ${bleState.syncReceived} / ${bleState.syncExpected} (${bbsFound} BBS)…`;
   }
-  return `Syncing contacts (${bleState.syncReceived} received · ${bbsFound} BBS found)...`;
+  return `Sincronizando contactos (${bleState.syncReceived} recibidos · ${bbsFound} BBS)…`;
 }
 
 function pushTrace(entry) {
@@ -130,7 +130,7 @@ function pushTrace(entry) {
 
 function writeGatt(bytes) {
   const char = bleState.rxChar;
-  if (!char) return Promise.reject(new Error('BLE characteristic unavailable.'));
+  if (!char) return Promise.reject(new Error('La característica Bluetooth requerida no está disponible.'));
   const next = gattWriteChain.then(() => char.writeValue(bytes));
   gattWriteChain = next.catch(() => {});
   return next;
@@ -350,7 +350,7 @@ function snapshotStatus() {
 function cleanupDisconnect() {
   for (const [, waiter] of bleState.pendingSeq) {
     clearTimeout(waiter.timer);
-    waiter.reject(new Error('BLE device disconnected'));
+    waiter.reject(new Error('Se perdió la conexión Bluetooth con el Companion.'));
   }
   bleState.pendingSeq.clear();
   bleState.connected = false;
@@ -373,7 +373,7 @@ function cleanupDisconnect() {
 
 async function connectBle() {
   if (typeof navigator === 'undefined' || !navigator.bluetooth) {
-    throw new Error('Web Bluetooth is not supported in this browser (use Chrome/Edge).');
+    throw new Error('Este navegador no admite Bluetooth web. Usá Chrome o Edge.');
   }
 
   const dev = await navigator.bluetooth.requestDevice({
@@ -446,20 +446,20 @@ async function connectBle() {
 
 async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
   if (!bleState.connected || !bleState.rxChar) {
-    throw new Error('BLE Companion is not connected.');
+    throw new Error('El Companion no está conectado por Bluetooth.');
   }
   if (bleState.syncingContacts) {
-    throw new Error('Contact sync in progress; retry in a moment.');
+    throw new Error('Esperá a que termine la sincronización de contactos y volvé a intentar.');
   }
   if (!bleState.selectedContactPk) {
-    throw new Error('Select a target Repeater BBS contact first.');
+    throw new Error('Elegí primero el contacto del repetidor BBS.');
   }
 
   const seqKey = String(seq);
   const replyPromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       bleState.pendingSeq.delete(seqKey);
-      reject(new Error(`Timeout waiting BLE reply seq=${seqKey}`));
+      reject(new Error(`El Companion no respondió a tiempo (secuencia ${seqKey}).`));
     }, timeoutMs);
     bleState.pendingSeq.set(seqKey, { resolve, reject, timer });
   });
@@ -559,7 +559,7 @@ export async function later(request) {
 
     case 'ble_send_advert':
       if (!bleState.connected || !bleState.rxChar) {
-        throw new Error('BLE Companion is not connected.');
+        throw new Error('El Companion no está conectado por Bluetooth.');
       }
       if (bleState.mode !== 'ble-nus') {
         return { ok: true, message: 'Dual-BLE modem mode does not need NUS advert.' };
