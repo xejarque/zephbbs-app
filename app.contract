@@ -2,6 +2,7 @@ use Badge, EmptyState from "exact:content"
 
 routes nav
   tab boards "/"
+    login "/login"
     board "/board/:id"
     compose "/compose/:id"
     bulletin "/bulletin/:id"
@@ -44,10 +45,17 @@ shape BbsStatus
   linkError: string
   linkInfo: string
   bleTrace: string
+  loginGate: bool
+  loginAuthenticated: bool
 
 shape OpReply
   ok: bool
   error: string
+
+shape LoginReply
+  gate: bool
+  authenticated: bool
+  message: string
 
 shape CommunityWallEntry
   id: string
@@ -196,6 +204,12 @@ fn linkStatusText(key: string, label: string): string = match key {
   else => label,
 }
 
+// The offline demo is never a radio: the login sheet says so instead of
+// suggesting it unlocks a live node.
+fn isDemoLink(key: string): bool = key == "demoOffline"
+
+fn loginTitle(key: string): string = isDemoLink(key) ? "BBS privada (demostración)" : "BBS privada"
+
 component App
   state wallPage = 1
   state wallDraft = ""
@@ -228,6 +242,8 @@ component App
   state mediaError = ""
   state onlyBbsContacts = true
   state contactQuery = ""
+  state passwordDraft = ""
+  state loginNotice = ""
 
   derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeBulletinId = match stack(nav).filter(e => e.name == "bulletin").at(-1) { case some(e) => e.params.id, case none => "" }
@@ -259,6 +275,7 @@ component App
 
   mutation linkChanged as shape OpReply refreshes status, boards, bulletins, bbsUsers
   mutation contactPicked as shape OpReply refreshes status, boards, bulletins, bbsUsers then afterContactPicked
+  mutation loginChanged as shape LoginReply refreshes status, boards, bulletins, mailList, bbsUsers, gamesList, doorsPanel, feedsData, mediaItems then afterSignIn
   mutation advertSent as shape OpReply refreshes status
   mutation sentPost as shape OpReply refreshes posts, boards then afterPost
   mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
@@ -277,6 +294,8 @@ component App
   derive moveErrMsg = match moveSent { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive mediaErrMsg = match uploadedMedia { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive createdGameTarget = match gameCreated { case some(r) => r.ok ? r.error : "", case none => "" }
+  derive loginMessage = match loginChanged { case some(r) => r.message, case none => "" }
+  derive loginAccepted = match loginChanged { case some(r) => r.authenticated, case none => false }
   derive filteredContacts = status.contacts.filter(c => (not onlyBbsContacts or c.name.toLowerCase().includes("bbs")) and (contactQuery.trim() == "" or c.name.toLowerCase().includes(contactQuery.trim().toLowerCase()) or c.pkHex.toLowerCase().includes(contactQuery.trim().toLowerCase())))
 
   action pickTab(name: string)
@@ -324,7 +343,42 @@ component App
     send linkChanged = connectBleLink()
 
   action switchDemo
+    passwordDraft = ""
+    loginNotice = ""
     send linkChanged = useDemoLink()
+
+  action switchDemoPrivate
+    passwordDraft = ""
+    loginNotice = ""
+    send linkChanged = useDemoPrivateLink()
+
+  action openLogin
+    loginNotice = ""
+    nav = push(nav, "/login")
+
+  action editPassword(v: string)
+    passwordDraft = v
+
+  action submitLogin
+    if passwordDraft != "" and not pending(loginChanged)
+      loginNotice = ""
+      send loginChanged = signInPrivate(passwordDraft)
+
+  action afterSignIn
+    passwordDraft = ""
+    loginNotice = loginMessage
+    if loginAccepted
+      if top(nav).name == "login"
+        nav = back(nav)
+    else
+      if top(nav).name == "login"
+        focus("login-password")
+
+  action closeLogin
+    passwordDraft = ""
+    loginNotice = ""
+    if top(nav).name == "login"
+      nav = back(nav)
 
   action pickBleContact(pkHex: string)
     send contactPicked = selectBleContact(pkHex)
@@ -577,74 +631,77 @@ component App
                       Badge(label=linkStatusText(status.transportKey, status.transportLabel), tint=(status.isBle ? some("-exact-system-green") : none))
                     button press=refreshAll aria-label="Actualizar la BBS" testId="refresh-bbs"
                       image "symbol:refresh"
-                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if status.isBle and status.syncingContacts
-                      section
-                        BusyBanner(label=(status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…"))
-                    else if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged) or pending(contactPicked)
-                      section
-                        BusyBanner(label="Contactando la BBS por LoRa…")
-                    if not status.isBle
+                  if status.loginGate and not status.loginAuthenticated
+                    LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para ver los tablones, los boletines y el correo.")
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      if status.isBle and status.syncingContacts
+                        section
+                          BusyBanner(label=(status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…"))
+                      else if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged) or pending(contactPicked)
+                        section
+                          BusyBanner(label="Contactando la BBS por LoRa…")
+                      if not status.isBle
+                        section
+                          header
+                            text "Enlace de radio" testId="radio-heading"
+                          button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="home-connect-ble"
+                            image "symbol:radio" aria-hidden=true
+                            column flex=1 min-width=0 gap=2
+                              text (status.bleSupported ? "Conectar el Companion" : "Web Bluetooth no disponible")
+                              text "Emparejá la radio MeshCore por Web Bluetooth" font="-exact-footnote" color="-exact-secondary-label"
+                            if status.bleSupported
+                              Badge(label="BLE", tint=some("-exact-system-blue"))
+                          footer
+                            text (status.transportKey == "bleDisconnected" ? "Volvé a conectar para seguir con la BBS en vivo." : "Conectá por Web Bluetooth o explorá la demostración sin conexión.")
+                      else if not status.syncingContacts and status.selectedContactPk == ""
+                        section
+                          header
+                            text "Hace falta un repetidor BBS"
+                          button press=openLinkSheet testId="home-pick-bbs"
+                            image "symbol:radio" aria-hidden=true
+                            column flex=1 min-width=0 gap=2
+                              text "Elegir el repetidor BBS"
+                              text "Elegí un repetidor BBS de tus contactos sincronizados" font="-exact-footnote" color="-exact-secondary-label"
+                            image "symbol:forward-chevron"
                       section
                         header
-                          text "Enlace de radio" testId="radio-heading"
-                        button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="home-connect-ble"
+                          text "Estado del nodo"
+                        link href="/link" testId="node-link"
                           image "symbol:radio" aria-hidden=true
                           column flex=1 min-width=0 gap=2
-                            text (status.bleSupported ? "Conectar el Companion" : "Web Bluetooth no disponible")
-                            text "Emparejá la radio MeshCore por Web Bluetooth" font="-exact-footnote" color="-exact-secondary-label"
-                          if status.bleSupported
-                            Badge(label="BLE", tint=some("-exact-system-blue"))
-                        footer
-                          text (status.transportKey == "bleDisconnected" ? "Volvé a conectar para seguir con la BBS en vivo." : "Conectá por Web Bluetooth o explorá la demostración sin conexión.")
-                    else if not status.syncingContacts and status.selectedContactPk == ""
+                            text status.nodeName testId="node-name"
+                            text status.motd font="-exact-footnote" color="-exact-secondary-label" testId="node-motd"
+                          image "symbol:forward-chevron"
+                      section
+                        link href="/comunidad" min-height=44 testId="open-community"
+                          image "symbol:messages" aria-hidden=true
+                          column flex=1 min-width=0 gap=2
+                            text "Comunidad"
+                            text "Muro, encuesta y perfil" font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron" aria-hidden=true
                       section
                         header
-                          text "Hace falta un repetidor BBS"
-                        button press=openLinkSheet testId="home-pick-bbs"
-                          image "symbol:radio" aria-hidden=true
-                          column flex=1 min-width=0 gap=2
-                            text "Elegir el repetidor BBS"
-                            text "Elegí un repetidor BBS de tus contactos sincronizados" font="-exact-footnote" color="-exact-secondary-label"
-                          image "symbol:forward-chevron"
-                    section
-                      header
-                        text "Estado del nodo"
-                      link href="/link" testId="node-link"
-                        image "symbol:radio" aria-hidden=true
-                        column flex=1 min-width=0 gap=2
-                          text status.nodeName testId="node-name"
-                          text status.motd font="-exact-footnote" color="-exact-secondary-label" testId="node-motd"
-                        image "symbol:forward-chevron"
-                    section
-                      link href="/comunidad" min-height=44 testId="open-community"
-                        image "symbol:messages" aria-hidden=true
-                        column flex=1 min-width=0 gap=2
-                          text "Comunidad"
-                          text "Muro, encuesta y perfil" font="-exact-footnote" color="-exact-secondary-label"
-                        image "symbol:forward-chevron" aria-hidden=true
-                    section
-                      header
-                        text "Tablones" testId="boards-heading"
-                      if boards.length == 0 and not pending(boards)
-                        row
-                          text "No hay tablones cargados." color="-exact-secondary-label"
-                      for b in boards key=b.id
-                        link href=path("board", b.id) testId=`board-${b.id}`
-                          column flex=1 min-width=0 gap=2
-                            text `#${b.name}`
-                            text `${b.postCount} ${b.postCount == 1 ? "mensaje" : "mensajes"}` font="-exact-footnote" color="-exact-secondary-label" testId=`board-count-${b.id}`
-                          image "symbol:forward-chevron"
-                    section
-                      header
-                        text "Boletines" testId="bulletins-heading"
-                      for bul in bulletins key=bul.id
-                        link href=path("bulletin", bul.id) testId=`bulletin-${bul.id}`
-                          image "symbol:document" aria-hidden=true
-                          column flex=1 min-width=0 gap=2
-                            text bul.title
-                            text bul.key font="-exact-footnote" color="-exact-secondary-label"
-                          image "symbol:forward-chevron"
+                          text "Tablones" testId="boards-heading"
+                        if boards.length == 0 and not pending(boards)
+                          row
+                            text "No hay tablones cargados." color="-exact-secondary-label"
+                        for b in boards key=b.id
+                          link href=path("board", b.id) testId=`board-${b.id}`
+                            column flex=1 min-width=0 gap=2
+                              text `#${b.name}`
+                              text `${b.postCount} ${b.postCount == 1 ? "mensaje" : "mensajes"}` font="-exact-footnote" color="-exact-secondary-label" testId=`board-count-${b.id}`
+                            image "symbol:forward-chevron"
+                      section
+                        header
+                          text "Boletines" testId="bulletins-heading"
+                        for bul in bulletins key=bul.id
+                          link href=path("bulletin", bul.id) testId=`bulletin-${bul.id}`
+                            image "symbol:document" aria-hidden=true
+                            column flex=1 min-width=0 gap=2
+                              text bul.title
+                              text bul.key font="-exact-footnote" color="-exact-secondary-label"
+                            image "symbol:forward-chevron"
 
               if e.name == "community" or e.name == "communityWall" or e.name == "communityPoll" or e.name == "communityProfile"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -814,6 +871,19 @@ component App
                           text status.linkError font="-exact-footnote" color="-exact-system-red" testId="link-error"
                     section
                       header
+                        text "BBS privada" testId="link-private-heading"
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
+                        text "Acceso"
+                        text (status.loginAuthenticated ? "Sesión iniciada en esta BBS." : status.loginGate ? "Esta BBS pide contraseña." : "Esta BBS no pide contraseña.") testId="link-private-state"
+                      if status.loginGate and not status.loginAuthenticated
+                        button press=openLogin min-height=44 aria-label="Iniciar sesión" testId="link-sign-in"
+                          image "symbol:lock" aria-hidden=true
+                          text "Iniciar sesión"
+                          image "symbol:forward-chevron" aria-hidden=true
+                      footer
+                        text "La contraseña es por radio, no por cuenta: cada nodo privado la pide a la clave pública de tu radio."
+                    section
+                      header
                         text "Cambiar el enlace" testId="link-switch-heading"
                       if status.isBle
                         button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
@@ -825,6 +895,9 @@ component App
                         button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
                           image "symbol:refresh" aria-hidden=true
                           text "Desconectar (usar la demostración sin conexión)"
+                        button press=switchDemoPrivate disabled=pending(linkChanged) testId="btn-demo-private"
+                          image "symbol:lock" aria-hidden=true
+                          text "Probar una BBS privada de demostración"
                       else
                         button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
                           image "symbol:radio" aria-hidden=true
@@ -835,6 +908,14 @@ component App
                           button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
                             image "symbol:refresh" aria-hidden=true
                             text "Usar la demostración sin conexión"
+                        else if status.loginGate
+                          button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
+                            image "symbol:refresh" aria-hidden=true
+                            text "Volver a la demostración abierta"
+                        else
+                          button press=switchDemoPrivate disabled=pending(linkChanged) testId="btn-demo-private"
+                            image "symbol:lock" aria-hidden=true
+                            text "Probar una BBS privada de demostración"
                     section
                       header
                         text `Contactos del repetidor BBS (${filteredContacts.length} de ${status.totalContactsCount})` testId="link-contacts-heading"
@@ -861,6 +942,49 @@ component App
                             text c.pkHex font="-exact-footnote" color="-exact-secondary-label"
                           if c.pkHex == status.selectedContactPk
                             image "symbol:checkmark" aria-label="Elegido"
+
+              if e.name == "login"
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
+                    button id="back" press=closeLogin aria-label="Cerrar el inicio de sesión" min-width=44 min-height=44 testId="login-close"
+                      image "symbol:close"
+                    text loginTitle(status.transportKey) role="heading" flex=1 min-width=0 testId="login-heading"
+                    button press=submitLogin buttonStyle="bordered-prominent" aria-label="Enviar la contraseña" min-height=44 testId="login-submit"
+                      disabled=(passwordDraft == "" or pending(loginChanged))
+                      image "symbol:lock"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(loginChanged)
+                      section
+                        BusyBanner(label="Enviando la contraseña a la BBS por LoRa…")
+                    section
+                      header
+                        text "Contraseña de la BBS" testId="login-password-heading"
+                      row padding-top=8 padding-bottom=8
+                        column flex=1 min-width=0 gap=6
+                          input type="password" id="login-password" value=passwordDraft input=editPassword submit=submitLogin
+                            placeholder="Contraseña de la BBS" aria-label="Contraseña de la BBS"
+                            autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck=false
+                            disabled=pending(loginChanged) autofocus=true testId="login-password" flex=1 min-width=0
+                          if loginNotice != ""
+                            text loginNotice font="-exact-footnote" color="-exact-system-red" role="status" testId="login-notice"
+                      footer
+                        text "Se envía una sola vez con @B1:PASS. No se guarda ni se escribe en la traza."
+                    if isDemoLink(status.transportKey)
+                      section
+                        row
+                          text "Demostración sin conexión: esta contraseña solo abre la BBS simulada, no una radio real." font="-exact-footnote" color="-exact-secondary-label" testId="login-demo-hint"
+                      section
+                        row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
+                          text "Contraseña de la demostración" font="-exact-footnote"
+                          text "radio-73" font="-exact-footnote" color="-exact-secondary-label" testId="login-demo-password"
+                      section
+                        row
+                          text "Dato público de la demostración: no abre ninguna radio. Un nodo privado real nunca la muestra." font="-exact-footnote" color="-exact-secondary-label"
+                    else
+                      section
+                        row
+                          text "La contraseña la pide el repetidor de la radio y no se guarda en este dispositivo." font="-exact-footnote" color="-exact-secondary-label" testId="login-live-hint"
 
               if e.name == "board"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -946,7 +1070,9 @@ component App
                     text "Correo" role="heading" aria-level=1 flex=1 testId="mail-inbox-title"
                     button press=openMailCompose aria-label="Redactar mensaje" testId="open-mail-compose"
                       image "symbol:compose"
-                  if mailList.length == 0 and not pending(mailList)
+                  if status.loginGate and not status.loginAuthenticated
+                    LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para leer y enviar correo privado.")
+                  else if mailList.length == 0 and not pending(mailList)
                     EmptyState(symbol="symbol:mail", title="Bandeja de entrada vacía", message="Aquí aparecen los mensajes privados de la BBS.")
                       button press=openMailCompose testId="empty-mail-compose"
                         text "Redactar mensaje"
@@ -1035,76 +1161,79 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text "Games & Doors" role="heading" aria-level=1 flex=1
-                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
+                  if status.loginGate and not status.loginAuthenticated
+                    LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para jugar y ver las clasificaciones.")
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      if pending(gamesList) or pending(gameCreated) or pending(doorPlayed)
+                        section
+                          BusyBanner(label=(pending(gameCreated) ? "Creating match on BBS..." : pending(doorPlayed) ? "Sending Door move over LoRa..." : "Loading games from BBS..."))
                       section
-                        BusyBanner(label=(pending(gameCreated) ? "Creating match on BBS..." : pending(doorPlayed) ? "Sending Door move over LoRa..." : "Loading games from BBS..."))
-                    section
-                      header
-                        text "Start Board Match"
-                      button press=startChess disabled=pending(gameCreated) testId="new-chess"
-                        image "symbol:add" aria-hidden=true
-                        text "New Chess vs Bot"
-                      button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
-                        image "symbol:add" aria-hidden=true
-                        text "New Checkers vs Bot"
-                    section
-                      header
-                        text "Active Matches"
-                      if gamesList.length == 0 and not pending(gamesList)
-                        row
-                          text "No active matches yet." color="-exact-secondary-label"
-                      for g in gamesList key=`${g.kind}-${g.id}`
-                        link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
-                          column flex=1 min-width=0 gap=2
-                            text `${g.kindLabel} #${g.id} vs ${g.opponent}`
-                            text g.statusLabel font="-exact-footnote" color="-exact-secondary-label"
-                          if g.myTurn
-                            Badge(label="Your Turn", tint=some("-exact-system-blue"))
-                          image "symbol:forward-chevron"
-                    section
-                      header
-                        text "BBS Doors"
-                      row padding-top=8 padding-bottom=8
-                        text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
-                      row gap=8 align-items="center"
-                        input value=wordleDraft input=editWordle placeholder="Wordle (5 letters)" aria-label="Wordle Guess" testId="wordle-input" flex=1 min-width=0
-                        button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
-                          text "Wordle"
-                      row gap=8 align-items="center"
-                        input value=hangmanDraft input=editHangman placeholder="Hangman letter" aria-label="Hangman Letter" testId="hangman-input" flex=1 min-width=0
-                        button press=submitHangman testId="hangman-send"
-                          text "Hangman"
-                      row gap=8 flex-wrap="wrap"
-                        button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
-                          text "BJ Deal"
-                        button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
-                          text "Hit"
-                        button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
-                          text "Stand"
-                    section
-                      header
-                        text "Clasificaciones"
-                      row gap=8 flex-wrap="wrap"
-                        button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
-                          text "Minijuegos"
-                        button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
-                          text "Ajedrez"
-                        button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
-                          text "Damas"
-                      row
-                        text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
-                      if pending(doorsPanel)
-                        row
-                          text "Cargando clasificación…"
-                      else
-                        if doorsPanel.hof.length == 0
+                        header
+                          text "Start Board Match"
+                        button press=startChess disabled=pending(gameCreated) testId="new-chess"
+                          image "symbol:add" aria-hidden=true
+                          text "New Chess vs Bot"
+                        button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
+                          image "symbol:add" aria-hidden=true
+                          text "New Checkers vs Bot"
+                      section
+                        header
+                          text "Active Matches"
+                        if gamesList.length == 0 and not pending(gamesList)
                           row
-                            text "No hay resultados disponibles." color="-exact-secondary-label"
-                        for h in doorsPanel.hof key=h.handle
-                          row gap=8
-                            text h.handle flex=1 min-width=0
-                            text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label" testId=`ranking-score-${h.handle}`
+                            text "No active matches yet." color="-exact-secondary-label"
+                        for g in gamesList key=`${g.kind}-${g.id}`
+                          link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
+                            column flex=1 min-width=0 gap=2
+                              text `${g.kindLabel} #${g.id} vs ${g.opponent}`
+                              text g.statusLabel font="-exact-footnote" color="-exact-secondary-label"
+                            if g.myTurn
+                              Badge(label="Your Turn", tint=some("-exact-system-blue"))
+                            image "symbol:forward-chevron"
+                      section
+                        header
+                          text "BBS Doors"
+                        row padding-top=8 padding-bottom=8
+                          text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
+                        row gap=8 align-items="center"
+                          input value=wordleDraft input=editWordle placeholder="Wordle (5 letters)" aria-label="Wordle Guess" testId="wordle-input" flex=1 min-width=0
+                          button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
+                            text "Wordle"
+                        row gap=8 align-items="center"
+                          input value=hangmanDraft input=editHangman placeholder="Hangman letter" aria-label="Hangman Letter" testId="hangman-input" flex=1 min-width=0
+                          button press=submitHangman testId="hangman-send"
+                            text "Hangman"
+                        row gap=8 flex-wrap="wrap"
+                          button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
+                            text "BJ Deal"
+                          button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
+                            text "Hit"
+                          button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
+                            text "Stand"
+                      section
+                        header
+                          text "Clasificaciones"
+                        row gap=8 flex-wrap="wrap"
+                          button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
+                            text "Minijuegos"
+                          button press=selectRanking("chess") buttonStyle=(rankingKind == "chess" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-chess"
+                            text "Ajedrez"
+                          button press=selectRanking("checkers") buttonStyle=(rankingKind == "checkers" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-checkers"
+                            text "Damas"
+                        row
+                          text (rankingKind == "chess" ? "Clasificación: Ajedrez" : rankingKind == "checkers" ? "Clasificación: Damas" : "Clasificación: Minijuegos") role="heading" aria-level=2 testId="ranking-selected"
+                        if pending(doorsPanel)
+                          row
+                            text "Cargando clasificación…"
+                        else
+                          if doorsPanel.hof.length == 0
+                            row
+                              text "No hay resultados disponibles." color="-exact-secondary-label"
+                          for h in doorsPanel.hof key=h.handle
+                            row gap=8
+                              text h.handle flex=1 min-width=0
+                              text `${h.score} pts` font-variant-numeric="tabular-nums" color="-exact-secondary-label" testId=`ranking-score-${h.handle}`
 
               if e.name == "game"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -1159,31 +1288,34 @@ component App
                     text "Feeds" role="heading" aria-level=1 flex=1
                     button press=refreshAll aria-label="Refresh Feeds" testId="refresh-feeds"
                       image "symbol:refresh"
-                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if pending(feedsData)
+                  if status.loginGate and not status.loginAuthenticated
+                    LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para ver la actualidad y los boletines.")
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      if pending(feedsData)
+                        section
+                          BusyBanner(label="Fetching WiFi feeds from Repeater BBS...")
                       section
-                        BusyBanner(label="Fetching WiFi feeds from Repeater BBS...")
-                    section
-                      header
-                        text "Weather"
-                      row
-                        column flex=1 min-width=0 gap=2
-                          text feedsData.weatherLoc testId="wx-loc"
-                          text feedsData.tempText font="-exact-subheadline" testId="wx-temp"
-                          text feedsData.windText font="-exact-footnote" color="-exact-secondary-label"
-                    section
-                      header
-                        text "Solar & HF Bands"
-                      row
-                        column flex=1 min-width=0 gap=2
-                          text feedsData.solarSummary testId="solar-summary"
-                          text feedsData.bandsSummary font="-exact-footnote" color="-exact-secondary-label"
-                    section
-                      header
-                        text `Headlines (${feedsData.newsSource})`
-                      for h in feedsData.headlines key=h
+                        header
+                          text "Weather"
                         row
-                          text h testId="rss-headline"
+                          column flex=1 min-width=0 gap=2
+                            text feedsData.weatherLoc testId="wx-loc"
+                            text feedsData.tempText font="-exact-subheadline" testId="wx-temp"
+                            text feedsData.windText font="-exact-footnote" color="-exact-secondary-label"
+                      section
+                        header
+                          text "Solar & HF Bands"
+                        row
+                          column flex=1 min-width=0 gap=2
+                            text feedsData.solarSummary testId="solar-summary"
+                            text feedsData.bandsSummary font="-exact-footnote" color="-exact-secondary-label"
+                      section
+                        header
+                          text `Headlines (${feedsData.newsSource})`
+                        for h in feedsData.headlines key=h
+                          row
+                            text h testId="rss-headline"
 
               if e.name == "media"
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -1194,7 +1326,9 @@ component App
                       image "symbol:add"
                     button press=refreshAll aria-label="Refresh Media" testId="refresh-media"
                       image "symbol:refresh"
-                  if mediaItems.length == 0 and not pending(mediaItems)
+                  if status.loginGate and not status.loginAuthenticated
+                    LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para ver y subir archivos.")
+                  else if mediaItems.length == 0 and not pending(mediaItems)
                     EmptyState(symbol="symbol:photo", title="No Media", message="ANSI art, images, and audio stored on /bbs/media appear here.")
                       button press=openMediaUpload testId="empty-media-upload"
                         text "Upload ANSI"
@@ -1315,3 +1449,17 @@ component BusyBanner
     row flex-wrap="wrap" align-items="center" gap=10 padding-top=8 padding-bottom=8
       progress aria-label=label
       text label font="-exact-subheadline" color="-exact-secondary-label" flex=1 min-width=0
+
+// A private node answers AUTH_REQ to every read, so no BBS tab shows content
+// before the person signs in. Each tab renders this gate instead of its data.
+component LoginGate
+  props
+    hint: string
+    signIn: action
+  view
+    column flex=1 min-height=0 align-items="center" justify-content="center" gap=12 padding=24
+      image "symbol:lock" aria-hidden=true
+      text "BBS privada" role="heading" aria-level=2 testId="login-gate-heading"
+      text hint testId="login-gate-text"
+      button press=signIn min-height=44 buttonStyle="bordered-prominent" aria-label="Iniciar sesión en la BBS privada" testId="open-login"
+        text "Iniciar sesión"

@@ -255,3 +255,137 @@ test "el perfil confirma cada cambio sin confundir el borrador con el valor guar
   tap "profile-notify-off"
   clock data
   expect text "profile-notice" == "Notificaciones desactivadas."
+
+test "la demo privada pide la contraseña, rechaza la incorrecta sin reintentar y no muestra el contenido"
+  clock data
+  expect tree has "bulletin-1"
+  expect tree missing "login-gate-heading"
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock data
+  clock settle
+  clock data
+  expect text "link-private-heading" == "BBS privada"
+  expect text "link-private-state" == "Esta BBS pide contraseña."
+  expect name "link-sign-in" == "Iniciar sesión"
+  tap "link-close"
+  clock settle
+  clock data
+  expect text "login-gate-heading" == "BBS privada"
+  expect tree missing "boards-heading"
+  expect tree missing "bulletin-1"
+  tap "open-login"
+  clock settle
+  clock data
+  expect text "login-heading" == "BBS privada (demostración)"
+  expect text "login-demo-hint" == "Demostración sin conexión: esta contraseña solo abre la BBS simulada, no una radio real."
+  expect text "login-demo-password" == "radio-73"
+  expect disabled "login-submit"
+  type "login-password" "clave-mala"
+  expect enabled "login-submit"
+  tap "login-submit"
+  expect disabled "login-password"
+  expect disabled "login-submit"
+  clock data
+  clock settle
+  clock data
+  expect text "login-notice" == "Contraseña incorrecta."
+  expect focused "login-password"
+  expect tree has "login-password"
+  clock +2000
+  clock data
+  expect text "login-notice" == "Contraseña incorrecta."
+  expect tree has "login-password"
+  tap "login-close"
+  clock settle
+  clock data
+  expect tree missing "boards-heading"
+  expect text "login-gate-heading" == "BBS privada"
+  tap "open-login"
+  clock settle
+  type "login-password" "radio-73"
+  tap "login-submit"
+  clock data
+  clock settle
+  clock data
+  expect tree missing "login-password"
+  expect tree missing "login-gate-heading"
+  expect text "boards-heading" == "Tablones"
+  expect tree has "bulletin-1"
+  tap "open-link"
+  clock settle
+  clock data
+  expect text "link-private-state" == "Sesión iniciada en esta BBS."
+  tap "link-close"
+  clock settle
+
+test "volver a la demo abierta no deja la sesión iniciada"
+  clock data
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock data
+  clock settle
+  clock data
+  expect tree has "link-sign-in"
+  tap "btn-demo-mode"
+  clock data
+  clock settle
+  clock data
+  expect tree missing "link-sign-in"
+  expect text "link-private-state" == "Esta BBS no pide contraseña."
+  expect text "link-mode" == "Demo sin conexión"
+  tap "link-close"
+  clock settle
+  clock data
+  expect tree missing "login-gate-heading"
+  expect tree has "bulletin-1"
+
+test "ninguna pestaña muestra contenido de una BBS privada sin iniciar sesión"
+  clock data
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock data
+  clock settle
+  clock data
+  tap "link-close"
+  clock settle
+  clock data
+  expect text "login-gate-heading" == "BBS privada"
+  expect tree missing "boards-heading"
+  tap "tab-mail"
+  clock settle
+  clock data
+  expect text "login-gate-heading" == "BBS privada"
+  expect tree missing "mail-1"
+  tap "tab-games"
+  clock settle
+  clock data
+  expect text "login-gate-heading" == "BBS privada"
+  expect tree missing "new-chess"
+  expect tree missing "door-output"
+  tap "tab-feeds"
+  clock settle
+  clock data
+  expect text "login-gate-heading" == "BBS privada"
+  expect tree missing "wx-loc"
+  tap "tab-media"
+  clock settle
+  clock data
+  expect text "login-gate-heading" == "BBS privada"
+  expect tree missing "media-1"
+  tap "open-login"
+  clock settle
+  type "login-password" "radio-73"
+  tap "login-submit"
+  clock data
+  clock settle
+  clock data
+  expect tree missing "login-gate-heading"
+  expect tree has "media-1"
+  tap "tab-games"
+  clock settle
+  clock data
+  expect tree has "new-chess"

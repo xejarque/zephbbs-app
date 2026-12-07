@@ -1,5 +1,6 @@
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 import {
+  BbsAuthError,
   BbsClient,
   type BbsGameState,
   CHESS_GLYPHS,
@@ -18,6 +19,21 @@ export const grants = 'device.bluetooth purpose.bluetooth';
 const mockTransport = new MockTransport({ latencyMs: 0 });
 const demoClient = new BbsClient(mockTransport, { timeoutMs: 45000 });
 
+// The private demo is a separate node: its own transport, its own PASS session,
+// so turning the demo private never authenticates the open demo.
+// The private demo answers with the delay of a LoRa round trip, so the pending
+// state of PASS is a real state of the demo and not only of a radio.
+const demoPrivateLatencyMs = 40;
+let demoPrivateClient = new BbsClient(
+  new MockTransport({ latencyMs: demoPrivateLatencyMs, access: 'private' }),
+  { timeoutMs: 45000 },
+);
+let demoMode: 'open' | 'private' = 'open';
+
+function currentDemoClient(): BbsClient {
+  return demoMode === 'private' ? demoPrivateClient : demoClient;
+}
+
 const communityLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
 
 // Non-display link status keys. The display copy lives in the Contract, so a
@@ -33,7 +49,27 @@ async function onCommunityLink<T>(native: NativeBridgeArg, operation: (community
 }
 
 function communityError(err: unknown, fallback: string): string {
+  noteAuthRefusal(err);
   return err instanceof BbsCommunityError || err instanceof RangeError ? err.message : fallback;
+}
+
+// Private-BBS gate of the link in place: opened by HELLO's `acc=private` or by a
+// refusal carrying AUTH_REQ, and cleared whenever the link changes. The password
+// itself is never kept here.
+let privateGate = false;
+let privateAuthenticated = false;
+
+const loginLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
+
+function resetLogin(): void {
+  privateGate = false;
+  privateAuthenticated = false;
+}
+
+/** A private node refuses every other command with AUTH_REQ until PASS succeeds. */
+function noteAuthRefusal(err: unknown): void {
+  const code = err instanceof BbsAuthError ? err.code : err instanceof Error ? err.message : '';
+  if (code.includes('AUTH_REQ')) privateGate = true;
 }
 
 let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
@@ -56,6 +92,8 @@ let nextLiveSequence = 1;
 function replaceLink(next: typeof link): void {
   if (link && link !== 'disconnected') link.invalidate();
   link = next;
+  // A private session belongs to one link: swapping or dropping it forgets the gate.
+  resetLogin();
 }
 
 function createLiveLink(native: NonNullable<NativeBridgeArg>, connectionId: number | undefined): LiveLink {
@@ -103,10 +141,28 @@ function isCurrentLiveLink(current: LiveLink, snap: NativeBleSnapshot): boolean 
   return false;
 }
 
+function isAuthReq(err: unknown): boolean {
+  const code = err instanceof BbsAuthError ? err.code : err instanceof Error ? err.message : '';
+  return code.includes('AUTH_REQ');
+}
+
+/**
+ * Reads through the link in place. A private node answers AUTH_REQ until PASS
+ * succeeds, so that refusal opens the gate and leaves the screen empty instead of
+ * failing the read.
+ */
+function guarded<T>(client: BbsClient, operation: () => Promise<T>, fallback: T): Promise<T> {
+  return operation().catch((err: unknown) => {
+    if (!isAuthReq(err)) throw err;
+    noteAuthRefusal(err);
+    return fallback;
+  });
+}
+
 async function readyClient(native: NativeBridgeArg): Promise<BbsClient | null> {
   const current = link;
   if (native?.available) native.watch('ble-ready');
-  if (current === null) return demoClient;
+  if (current === null) return currentDemoClient();
   if (current === 'disconnected' || !native?.available) return null;
   try {
     const snap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
@@ -199,7 +255,7 @@ const sources: Sources = {
     const syncingContacts = Boolean(bleSnap.syncingContacts);
     const isBle = current !== null && current !== 'disconnected' && isCurrentLiveLink(current, bleSnap);
     const liveSelected = current !== null;
-    const client = isBle ? current.client : demoClient;
+    const client = isBle ? current.client : currentDemoClient();
     const liveDisconnected = liveSelected && !isBle;
     const selectedContactPk = liveSelected ? String(isBle ? bleSnap.selectedContactPk ?? '' : '') : 'b0b0b0b0b001';
     const selectedContactName = liveSelected
@@ -233,6 +289,8 @@ const sources: Sources = {
         linkError: lastLinkError || liveLinkError,
         linkInfo: '',
         bleTrace: String(bleSnap.bleTrace ?? ''),
+        loginGate: privateGate,
+        loginAuthenticated: privateAuthenticated,
       };
     }
 
@@ -261,6 +319,8 @@ const sources: Sources = {
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
         bleTrace: String(bleSnap.bleTrace ?? ''),
+        loginGate: privateGate,
+        loginAuthenticated: privateAuthenticated,
       };
     }
 
@@ -277,6 +337,9 @@ const sources: Sources = {
 
     try {
       const info = await client.hello();
+      // HELLO is answered by a private node too; `acc=private` is the first gate signal.
+      if (info.access === 'private') privateGate = true;
+      privateAuthenticated = client.authenticated;
       let telemetryLine = 'Simulador de demostración sin conexión';
       try {
         const node = await client.nodeInfo();
@@ -306,6 +369,8 @@ const sources: Sources = {
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
         bleTrace,
+        loginGate: privateGate,
+        loginAuthenticated: privateAuthenticated,
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'HELLO failed';
@@ -330,6 +395,8 @@ const sources: Sources = {
         linkError: lastLinkError || errMsg,
         linkInfo: lastLinkInfo,
         bleTrace,
+        loginGate: privateGate,
+        loginAuthenticated: privateAuthenticated,
       };
     }
   },
@@ -369,6 +436,8 @@ const sources: Sources = {
         // Ignore disconnect errors when switching back to demo
       }
     }
+    resetLogin();
+    demoMode = 'open';
     await demoClient.connect();
     return { ok: true, error: '' };
   },
@@ -475,10 +544,52 @@ const sources: Sources = {
     }
   },
 
+  signInPrivate: async ([password], _store, _storage, native): Promise<Result<'signInPrivate'>> => {
+    const client = await readyClient(native);
+    if (!client) return { gate: privateGate, authenticated: false, message: loginLinkError };
+    try {
+      // One PASS frame, once, on the session-safe client. Never retried here.
+      await client.pass(password);
+      privateAuthenticated = true;
+      return { gate: privateGate, authenticated: true, message: '' };
+    } catch (err) {
+      privateAuthenticated = false;
+      noteAuthRefusal(err);
+      const message = err instanceof RangeError
+        ? err.message
+        : err instanceof BbsAuthError
+          ? err.message
+          : 'La BBS rechazó la contraseña.';
+      return { gate: privateGate, authenticated: false, message };
+    }
+  },
+
+  useDemoPrivateLink: async (_args, _store, _storage, native): Promise<Result<'useDemoPrivateLink'>> => {
+    lastLinkError = '';
+    lastLinkInfo = '';
+    ++linkIntent;
+    replaceLink(null);
+    if (native?.available) {
+      try {
+        await native.later({ op: 'ble_disconnect' });
+      } catch {
+        // Ignore disconnect errors when switching back to the demo
+      }
+    }
+    // A fresh private demo node, so a link switched back here never keeps a session.
+    demoMode = 'private';
+    demoPrivateClient = new BbsClient(
+      new MockTransport({ latencyMs: demoPrivateLatencyMs, access: 'private' }),
+      { timeoutMs: 45000 },
+    );
+    await demoPrivateClient.connect();
+    return { ok: true, error: '' };
+  },
+
   loadBoards: async (_args, _store, _storage, native): Promise<Result<'loadBoards'>> => {
     const client = await readyClient(native);
     if (!client) return [];
-    const boards = await client.listBoards();
+    const boards = await guarded(client, () => client.listBoards(), []);
     return boards.map((b) => ({
       id: String(b.id),
       name: b.name,
@@ -489,7 +600,7 @@ const sources: Sources = {
   loadBulletins: async (_args, _store, _storage, native): Promise<Result<'loadBulletins'>> => {
     const client = await readyClient(native);
     if (!client) return [];
-    const items = await client.listBulletins();
+    const items = await guarded(client, () => client.listBulletins(), []);
     return items.map((b) => ({
       id: String(b.id),
       key: b.key,
@@ -511,7 +622,12 @@ const sources: Sources = {
   loadBoardPosts: async ([boardId, requestedPage = 1], _store, _storage, native): Promise<Result<'loadBoardPosts'>> => {
     const client = boardId ? await readyClient(native) : null;
     if (!client) return { boardId, page: 0, totalPages: 0, entries: [] };
-    const { page, totalPages, entries } = await client.readBoardPage(Number(boardId), Number(requestedPage));
+    const empty = { page: 0, totalPages: 0, entries: [] as Awaited<ReturnType<BbsClient['readBoardPage']>>['entries'] };
+    const { page, totalPages, entries } = await guarded(
+      client,
+      () => client.readBoardPage(Number(boardId), Number(requestedPage)),
+      empty,
+    );
     return {
       boardId,
       page,
@@ -534,6 +650,7 @@ const sources: Sources = {
       await client.postBoard(Number(boardId || 1), text);
       return { ok: true, error: '' };
     } catch (err) {
+      noteAuthRefusal(err);
       return { ok: false, error: err instanceof Error ? err.message : 'No se pudo publicar el mensaje.' };
     }
   },
@@ -541,7 +658,7 @@ const sources: Sources = {
   loadMail: async (_args, _store, _storage, native): Promise<Result<'loadMail'>> => {
     const client = await readyClient(native);
     if (!client) return [];
-    const list = await client.listMail();
+    const list = await guarded(client, () => client.listMail(), []);
     return list.map((m) => ({
       id: String(m.id),
       unread: m.unread,
@@ -587,6 +704,7 @@ const sources: Sources = {
       await client.sendMail(recipient, text);
       return { ok: true, error: '' };
     } catch (err) {
+      noteAuthRefusal(err);
       const raw = err instanceof Error ? err.message : 'Failed to send mail.';
       const error = raw.includes('NOT_FOUND')
         ? 'Recipient is not registered on this BBS yet. Pick a registered user below (users register automatically after their first message to the BBS).'
@@ -609,7 +727,7 @@ const sources: Sources = {
   loadGames: async (_args, _store, _storage, native): Promise<Result<'loadGames'>> => {
     const client = await readyClient(native);
     if (!client) return [];
-    const list = await client.listGames();
+    const list = await guarded(client, () => client.listGames(), []);
     return list.map((g) => ({
       id: String(g.id),
       kind: g.kind,
@@ -693,7 +811,7 @@ const sources: Sources = {
     const client = await readyClient(native);
     if (!client) return { lastReply: lastDoorReply, hof: [] };
     const kind = rankingKind === 'chess' || rankingKind === 'checkers' ? rankingKind : 'doors';
-    const hof = await client.listHof(kind);
+    const hof = await guarded(client, () => client.listHof(kind), []);
     return {
       lastReply: lastDoorReply,
       hof: hof.map((h) => ({ handle: h.handle, score: h.score })),
@@ -725,7 +843,13 @@ const sources: Sources = {
         headlines: [],
       };
     }
-    const snap = await client.feeds();
+    const snap = await guarded(client, () => client.feeds(), null);
+    if (!snap) {
+      return {
+        weatherLoc: '-', tempText: '-', windText: '-', solarSummary: '-', bandsSummary: '-',
+        newsSource: '-', headlines: [],
+      };
+    }
     const tempC = (snap.weather.tempTenthsC / 10).toFixed(1);
     const windKmh = (snap.weather.windTenthsKmh / 10).toFixed(1);
     return {
@@ -742,7 +866,7 @@ const sources: Sources = {
   loadMediaList: async (_args, _store, _storage, native): Promise<Result<'loadMediaList'>> => {
     const client = await readyClient(native);
     if (!client) return [];
-    const items = await client.mediaList();
+    const items = await guarded(client, () => client.mediaList(), []);
     return items.map((m) => ({
       id: String(m.id),
       kind: m.kind,

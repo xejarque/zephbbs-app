@@ -1,0 +1,93 @@
+diff --git a/app-ble.test.ts b/app-ble.test.ts
+index 19571db..33f106d 100644
+--- a/app-ble.test.ts
++++ b/app-ble.test.ts
+@@ -246,3 +246,88 @@ test('a live link drop does not confirm demo writes; demo requires explicit sele
+     ]),
+   });
+ });
++
++test('the private login sends one exact PASS frame through the ready live link and never retries', async () => {
++  const live = { connected: true, selectedContactPk: 'aabbccddeeff', connectionId: 1 };
++  const requests: string[] = [];
++  const replies = ['@B1:ERR:{seq}:0/0:BAD_PASS', '@B1:OK:{seq}:1/1:authed=1'];
++  const { call, calls } = fakeBle(({ op, line, seq }) => {
++    if (op === 'ble_connect' || op === 'ble_status') return live;
++    if (op === 'ble_disconnect') return { connected: false };
++    if (op !== 'ble_send_and_wait' || seq === undefined || !line) {
++      throw new Error(`Unexpected bridge operation ${op}`);
++    }
++    requests.push(line);
++    const reply = replies.shift();
++    if (!reply) throw new Error(`Unexpected wire request ${line}`);
++    return { line: reply.replace('{seq}', String(seq)) };
++  });
++
++  try {
++    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
++
++    const refused = await call('signInPrivate', ['clave-mala']);
++    expect(refused).toEqual({ gate: false, authenticated: false, message: 'Contraseña incorrecta.' });
++    // No retry: one frame, exactly the firmware's grammar, and nothing after it.
++    expect(requests).toHaveLength(1);
++    const failedFrame = /^@B1:PASS:(\d+):clave-mala$/.exec(requests[0]!);
++    expect(failedFrame).not.toBeNull();
++
++    const accepted = await call('signInPrivate', ['clave-buena']);
++    expect(accepted).toEqual({ gate: false, authenticated: true, message: '' });
++    expect(requests).toHaveLength(2);
++    const acceptedFrame = /^@B1:PASS:(\d+):clave-buena$/.exec(requests[1]!);
++    expect(acceptedFrame).not.toBeNull();
++    expect(Number(acceptedFrame![1])).toBeGreaterThan(Number(failedFrame![1]));
++    expect(calls.filter((op) => op === 'ble_connect')).toHaveLength(1);
++  } finally {
++    await call('useDemoLink');
++  }
++});
++
++test('a private login keeps the local password guards off the wire', async () => {
++  const live = { connected: true, selectedContactPk: 'aabbccddeeff', connectionId: 1 };
++  const requests: string[] = [];
++  const { call } = fakeBle(({ op, line, seq }) => {
++    if (op === 'ble_connect' || op === 'ble_status') return live;
++    if (op === 'ble_disconnect') return { connected: false };
++    if (op !== 'ble_send_and_wait' || !line) throw new Error(`Unexpected bridge operation ${op}`);
++    requests.push(line);
++    return { line: `@B1:OK:${seq}:1/1:authed=1` };
++  });
++
++  try {
++    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
++    for (const [password, message] of [
++      ['', 'Escribí la contraseña de la BBS.'],
++      ['a'.repeat(17), 'La contraseña no puede superar los 16 caracteres.'],
++      ['cla:ve', 'La contraseña no puede contener dos puntos ni saltos de línea.'],
++    ] as const) {
++      const answer = await call('signInPrivate', [password]);
++      expect(answer).toEqual({ gate: false, authenticated: false, message });
++    }
++    expect(requests).toEqual([]);
++  } finally {
++    await call('useDemoLink');
++  }
++});
++
++test('a dropped link refuses the private login without writing to the demo', async () => {
++  let connected = true;
++  const { call, calls } = fakeBle(({ op }) => {
++    if (op === 'ble_connect' || op === 'ble_status') {
++      return { supported: true, connected, selectedContactPk: 'aabbccddeeff' };
++    }
++    if (op === 'ble_disconnect') return { connected: false };
++    throw new Error(`Unexpected bridge operation ${op}`);
++  });
++
++  expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
++  connected = false;
++  expect(await call('signInPrivate', ['clave-buena'])).toEqual({
++    gate: false,
++    authenticated: false,
++    message: 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.',
++  });
++  expect(calls).not.toContain('ble_send_and_wait');
++});
