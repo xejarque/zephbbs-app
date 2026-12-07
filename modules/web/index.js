@@ -28,7 +28,10 @@ const PACKET_CONTACT = 0x03;
 const PACKET_CONTACT_END = 0x04;
 const PACKET_SELF_INFO = 0x05;
 const PACKET_CONTACT_MSG_V2 = 0x07;
+const PACKET_CHANNEL_MSG_V2 = 0x08;
+const PACKET_NO_MORE_MSGS = 0x0a;
 const PACKET_CONTACT_MSG_V3 = 0x10;
+const PACKET_CHANNEL_MSG_V3 = 0x11;
 const PUSH_MSG_WAITING = 0x83;
 
 const encoder = new TextEncoder();
@@ -37,6 +40,7 @@ const decoder = new TextDecoder();
 let notifyChanged = () => {};
 let isAgent = false;
 let gattWriteChain = Promise.resolve();
+let b1Queue = Promise.resolve();
 
 const bleState = {
   connected: false,
@@ -89,11 +93,9 @@ function finishContactSync() {
     if (bbs) bleState.selectedContactPk = bbs.pkHex;
   }
   notifyChanged('ble');
-  if (bleState.msgWaitingPending) {
-    bleState.msgWaitingPending = false;
-    if (bleState.mode === 'ble-nus') {
-      void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
-    }
+  bleState.msgWaitingPending = false;
+  if (bleState.mode === 'ble-nus' && bleState.connected && bleState.rxChar) {
+    void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   }
 }
 
@@ -176,6 +178,11 @@ function handleNusPacket(u8) {
     deliverLine(text);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+  } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
+    if (bleState.syncingContacts) bleState.msgWaitingPending = true;
+    else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+  } else if (code === PACKET_NO_MORE_MSGS) {
+    // Offline queue drained cleanly
   }
 }
 
@@ -283,7 +290,7 @@ async function connectBle() {
   return snapshotStatus();
 }
 
-async function sendAndWait(line, seq, timeoutMs = 12000) {
+async function sendAndWaitOnce(line, seq, timeoutMs = 15000) {
   if (!bleState.connected || !bleState.rxChar) {
     throw new Error('BLE Companion is not connected.');
   }
@@ -340,6 +347,12 @@ async function sendAndWait(line, seq, timeoutMs = 12000) {
 
   const replyLine = await replyPromise;
   return { ok: true, line: replyLine };
+}
+
+function sendAndWait(line, seq, timeoutMs = 15000) {
+  const run = b1Queue.then(() => sendAndWaitOnce(line, seq, timeoutMs));
+  b1Queue = run.catch(() => {});
+  return run;
 }
 
 export function connect({ changed, agent }) {
