@@ -19,6 +19,7 @@ const MODEM_EVT_RX_DM = 0x83;
 const MODEM_EVT_SELF_INFO = 0x84;
 
 // Companion NUS opcodes
+const CMD_APP_START = 0x01;
 const CMD_SEND_TXT_MSG = 0x02;
 const CMD_GET_CONTACTS = 0x04;
 const CMD_SYNC_NEXT_MSG = 0x0a;
@@ -66,7 +67,7 @@ function upsertContact(contact) {
   const idx = bleState.contacts.findIndex((c) => c.pkHex === contact.pkHex);
   if (idx >= 0) bleState.contacts[idx] = contact;
   else bleState.contacts.push(contact);
-  if (!bleState.selectedContactPk) {
+  if (!bleState.selectedContactPk && /\bBBS\b/i.test(contact.name || '')) {
     bleState.selectedContactPk = contact.pkHex;
   }
 }
@@ -141,13 +142,19 @@ function handleNusPacket(u8) {
 function snapshotStatus() {
   const supported =
     !isAgent && typeof navigator !== 'undefined' && Boolean(navigator.bluetooth);
+  const sorted = [...bleState.contacts].sort((a, b) => {
+    const aBbs = /\bBBS\b/i.test(a.name || '') ? 0 : 1;
+    const bBbs = /\bBBS\b/i.test(b.name || '') ? 0 : 1;
+    if (aBbs !== bBbs) return aBbs - bBbs;
+    return (a.name || '').localeCompare(b.name || '');
+  });
   return {
     supported,
     connected: bleState.connected,
     mode: bleState.mode,
     deviceName: bleState.deviceName,
     selectedContactPk: bleState.selectedContactPk,
-    contacts: bleState.contacts.map((c) => ({ pkHex: c.pkHex, name: c.name })),
+    contacts: sorted.map((c) => ({ pkHex: c.pkHex, name: c.name })),
   };
 }
 
@@ -224,7 +231,7 @@ async function connectBle() {
     bleState.rxChar = rx;
     bleState.mode = 'ble-nus';
     bleState.connected = true;
-    await rx.writeValue(new Uint8Array([CMD_GET_CONTACTS]));
+    await rx.writeValue(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
   }
 
   notifyChanged('ble');

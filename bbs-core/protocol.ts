@@ -18,6 +18,7 @@ export const MODEM_EVT_RX_DM = 0x83;
 export const MODEM_EVT_SELF_INFO = 0x84;
 
 // MeshCore Companion NUS fallback opcodes
+export const CMD_APP_START = 0x01;
 export const CMD_SEND_TXT_MSG = 0x02;
 export const CMD_GET_CONTACTS = 0x04;
 export const CMD_SYNC_NEXT_MSG = 0x0a;

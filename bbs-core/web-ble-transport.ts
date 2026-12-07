@@ -2,6 +2,7 @@ import {
   BBS_RX_UUID,
   BBS_SVC_UUID,
   BBS_TX_UUID,
+  CMD_APP_START,
   CMD_GET_CONTACTS,
   CMD_SEND_TXT_MSG,
   CMD_SYNC_NEXT_MSG,
@@ -165,7 +166,7 @@ export class WebBleTransport implements BbsTransport {
         this.rxChar = rx;
         this.mode = 'ble-nus';
         this.status = 'connected';
-        await rx.writeValue(new Uint8Array([CMD_GET_CONTACTS]));
+        await rx.writeValue(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
       }
     } catch (err) {
       this.status = 'disconnected';
