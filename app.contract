@@ -153,6 +153,8 @@ component App
   state mediaTitle = ""
   state mediaBody = ""
   state mediaError = ""
+  state onlyBbsContacts = true
+  state contactQuery = ""
 
   derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeBulletinId = match stack(nav).filter(e => e.name == "bulletin").at(-1) { case some(e) => e.params.id, case none => "" }
@@ -191,6 +193,7 @@ component App
   derive moveErrMsg = match moveSent { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive mediaErrMsg = match uploadedMedia { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive createdGameTarget = match gameCreated { case some(r) => r.ok ? r.error : "", case none => "" }
+  derive filteredContacts = status.contacts.filter(c => (not onlyBbsContacts or c.name.toLowerCase().includes("bbs")) and (contactQuery.trim() == "" or c.name.toLowerCase().includes(contactQuery.trim().toLowerCase()) or c.pkHex.toLowerCase().includes(contactQuery.trim().toLowerCase())))
 
   action pickTab(name: string)
     nav = select(nav, name)
@@ -229,6 +232,12 @@ component App
 
   action pickBleContact(pkHex: string)
     send linkChanged = selectBleContact(pkHex)
+
+  action toggleOnlyBbs(on: bool)
+    onlyBbsContacts = on
+
+  action editContactQuery(v: string)
+    contactQuery = v
 
   action openCompose(boardId: string)
     draftMessage = ""
@@ -447,7 +456,16 @@ component App
                     section
                       header
                         text "Target Repeater Contacts"
-                      for c in status.contacts key=c.pkHex
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
+                        text "Only BBS contacts"
+                        input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Only BBS contacts" testId="filter-bbs-only"
+                      row
+                        input type="search" value=contactQuery input=editContactQuery placeholder="Filter contacts..." aria-label="Filter contacts"
+                          testId="contact-search" flex=1 min-width=0
+                      if filteredContacts.length == 0
+                        row
+                          text "No BBS contacts found. Turn off 'Only BBS contacts' or wait for a BBS advert." color="-exact-secondary-label"
+                      for c in filteredContacts key=c.pkHex
                         button press=pickBleContact(c.pkHex) testId=`contact-${c.pkHex}`
                           column flex=1 min-width=0 gap=2
                             text c.name
