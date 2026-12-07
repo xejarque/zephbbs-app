@@ -1,0 +1,305 @@
+use Badge, EmptyState from "exact:content"
+
+routes nav
+  tab boards "/"
+    board "/board/:id"
+    compose "/compose/:id"
+  tab feeds "/feeds"
+  tab media "/media"
+    mediaItem "/media/:id"
+
+shape BbsStatus
+  nodeName: string
+  motd: string
+  unreadMail: number
+  boardsCount: number
+  transportLabel: string
+
+shape Board
+  id: string
+  name: string
+  postCount: number
+
+shape Bulletin
+  id: string
+  key: string
+  title: string
+
+shape Post
+  id: string
+  author: string
+  text: string
+  pinned: bool
+
+shape PostReply
+  ok: bool
+  error: string
+
+shape FeedsView
+  weatherLoc: string
+  tempText: string
+  windText: string
+  solarSummary: string
+  bandsSummary: string
+  newsSource: string
+  headlines: string[]
+
+shape MediaItem
+  id: string
+  kind: string
+  sizeBytes: number
+  chunks: number
+  title: string
+
+shape MediaDownloaded
+  id: string
+  title: string
+  author: string
+  kind: string
+  sizeBytes: number
+  crcHex: string
+  crcOk: bool
+  preview: string
+
+fn boardTitle(boards: Board[], id: string): string = match first(boards.filter(b => b.id == id)) { case some(b) => `#${b.name}`, case none => `Board #${id}` }
+
+component App
+  state draftMessage = ""
+  state postError = ""
+
+  derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose").at(-1) { case some(e) => e.params.id, case none => "1" }
+  derive activeMediaId = match stack(nav).filter(e => e.name == "mediaItem").at(-1) { case some(e) => e.params.id, case none => "1" }
+
+  resource status = bbsStatus() as shape BbsStatus
+  resource boards = loadBoards() as shape Board[] else empty()
+  resource bulletins = loadBulletins() as shape Bulletin[] else empty()
+  resource posts = loadBoardPosts(activeBoardId) as shape Post[] else empty()
+  resource feedsData = loadFeeds() as shape FeedsView
+  resource mediaItems = loadMediaList() as shape MediaItem[] else empty()
+  resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
+
+  mutation sentPost as shape PostReply refreshes posts, boards then afterPost
+
+  derive replyError = match sentPost { case some(r) => r.error, case none => "" }
+
+  action pickTab(name: string)
+    nav = select(nav, name)
+
+  action follow(url: string)
+    let moved = go(nav, url)
+    let to = top(moved)
+    let shown = top(nav)
+    if (to.name == "board" and shown.name == "board") or (to.name == "mediaItem" and shown.name == "mediaItem")
+      nav = replace(nav, url)
+    else
+      nav = moved
+
+  action goBack
+    nav = back(nav)
+
+  action refreshAll
+    refresh status
+    refresh boards
+    refresh bulletins
+    refresh posts
+    refresh feedsData
+    refresh mediaItems
+
+  action openCompose(boardId: string)
+    draftMessage = ""
+    postError = ""
+    nav = push(nav, path("compose", boardId))
+
+  action editMessage(v: string)
+    draftMessage = v
+
+  action submitPost(boardId: string)
+    if draftMessage.trim() != "" and not pending(sentPost)
+      send sentPost = postToBoard(boardId, draftMessage.trim())
+
+  action afterPost
+    postError = replyError
+    if replyError == "" and top(nav).name == "compose"
+      nav = back(nav)
+
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="goBack" navigate=follow testId="app" width="100%" height="100%"
+      display="flex" flex-direction="column"
+      column flex=1 min-height=0 position="relative"
+        for t in nav.tabs key=t.name
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
+            for e in t.stack key=e.id
+              if e.name == "boards"
+                column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text "ZephBBS" role="heading" aria-level=1 flex=1
+                    Badge(label=status.transportLabel, tint=none)
+                    button press=refreshAll aria-label="Refresh BBS" testId="refresh-bbs"
+                      image "symbol:refresh"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Node Status"
+                      row
+                        image "symbol:radio" aria-hidden=true
+                        column flex=1 min-width=0 gap=2
+                          text status.nodeName testId="node-name"
+                          text status.motd font="-exact-footnote" color="-exact-secondary-label" testId="node-motd"
+                    section
+                      header
+                        text "Boards"
+                      if boards.length == 0 and not pending(boards)
+                        row
+                          text "No boards loaded." color="-exact-secondary-label"
+                      for b in boards key=b.id
+                        link href=path("board", b.id) testId=`board-${b.id}`
+                          column flex=1 min-width=0 gap=2
+                            text `#${b.name}`
+                            text `${b.postCount} ${b.postCount == 1 ? "post" : "posts"}` font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron"
+                    section
+                      header
+                        text "Bulletins"
+                      for bul in bulletins key=bul.id
+                        row
+                          image "symbol:document" aria-hidden=true
+                          column flex=1 min-width=0 gap=2
+                            text bul.title testId=`bulletin-${bul.id}`
+                            text bul.key font="-exact-footnote" color="-exact-secondary-label"
+
+              if e.name == "board"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text boardTitle(boards, e.params.id) role="heading" aria-level=2 flex=1 testId="board-title"
+                    button press=openCompose(e.params.id) aria-label="New Post" testId="open-compose"
+                      image "symbol:compose"
+                  if posts.length == 0 and not pending(posts)
+                    EmptyState(symbol="symbol:messages", title="Empty Board", message="Be the first to post on LoRa.")
+                      button press=openCompose(e.params.id) testId="empty-compose"
+                        text "Write Post"
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      section
+                        for p in posts key=p.id
+                          row padding-top=8 padding-bottom=8 testId=`post-${p.id}`
+                            column flex=1 min-width=0 gap=4
+                              row align-items="center" gap=6
+                                text p.author font="-exact-subheadline" color="-exact-secondary-label"
+                                if p.pinned
+                                  Badge(label="Pinned", tint=none)
+                              text p.text testId=`post-text-${p.id}`
+
+              if e.name == "compose"
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
+                    button id="back" press=goBack aria-label="Cancel" testId="compose-cancel"
+                      image "symbol:close"
+                    text `Post to ${boardTitle(boards, e.params.id)}` role="heading"
+                    button press=submitPost(e.params.id) buttonStyle="bordered-prominent" aria-label="Send Post" testId="compose-send"
+                      disabled=(draftMessage.trim() == "" or pending(sentPost))
+                      image "symbol:send"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Message (LoRa short frame)"
+                      row padding-top=8 padding-bottom=8
+                        column flex=1 min-width=0 gap=6
+                          textarea value=draftMessage input=editMessage placeholder="Write message for repeater board..." aria-label="Message"
+                            rows=4 autofocus=true testId="compose-input" flex=1 min-width=0
+                          if postError != ""
+                            text postError font="-exact-footnote" color="-exact-system-red" testId="compose-error"
+                      footer
+                        text "Sent over @B1:POST to the selected Repeater BBS board."
+
+              if e.name == "feeds"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text "Feeds" role="heading" aria-level=1 flex=1
+                    button press=refreshAll aria-label="Refresh Feeds" testId="refresh-feeds"
+                      image "symbol:refresh"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Weather"
+                      row
+                        column flex=1 min-width=0 gap=2
+                          text feedsData.weatherLoc testId="wx-loc"
+                          text feedsData.tempText font="-exact-subheadline" testId="wx-temp"
+                          text feedsData.windText font="-exact-footnote" color="-exact-secondary-label"
+                    section
+                      header
+                        text "Solar & HF Bands"
+                      row
+                        column flex=1 min-width=0 gap=2
+                          text feedsData.solarSummary testId="solar-summary"
+                          text feedsData.bandsSummary font="-exact-footnote" color="-exact-secondary-label"
+                    section
+                      header
+                        text `Headlines (${feedsData.newsSource})`
+                      for h in feedsData.headlines key=h
+                        row
+                          text h testId="rss-headline"
+
+              if e.name == "media"
+                column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text "Media" role="heading" aria-level=1 flex=1
+                    button press=refreshAll aria-label="Refresh Media" testId="refresh-media"
+                      image "symbol:refresh"
+                  if mediaItems.length == 0 and not pending(mediaItems)
+                    EmptyState(symbol="symbol:photo", title="No Media", message="ANSI art, images, and audio stored on /bbs/media appear here.")
+                  else
+                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      section
+                        for m in mediaItems key=m.id
+                          link href=path("mediaItem", m.id) testId=`media-${m.id}`
+                            column flex=1 min-width=0 gap=2
+                              text m.title
+                              text `${m.kind} · ${m.sizeBytes} B · ${m.chunks} ${m.chunks == 1 ? "chunk" : "chunks"}` font="-exact-footnote" color="-exact-secondary-label"
+                            image "symbol:forward-chevron"
+
+              if e.name == "mediaItem"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text mediaDetail.title role="heading" aria-level=2 flex=1 testId="media-detail-title"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      header
+                        text "Transfer Verification"
+                      row
+                        text "Integrity"
+                        Badge(label=(mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH"), tint=(mediaDetail.crcOk ? some("-exact-system-green") : some("-exact-system-red")))
+                      row
+                        text "Status"
+                        text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") testId="media-crc"
+                      row
+                        text "Author"
+                        text mediaDetail.author testId="media-author"
+                      row
+                        text "Metadata"
+                        text `${mediaDetail.sizeBytes} B · CRC 0x${mediaDetail.crcHex}` font="-exact-footnote" color="-exact-secondary-label" testId="media-meta"
+                    section
+                      header
+                        text "Preview"
+                      row padding-top=10 padding-bottom=10
+                        text mediaDetail.preview font-family="monospace" flex=1 min-width=0 testId="media-preview"
+
+      row role="tablist" testId="tabs"
+        button role="tab" aria-controls="panel-boards" aria-selected=(nav.tab == "boards") press=pickTab("boards")
+          testId="tab-boards" flex=1
+          image "symbol:messages"
+          text "Boards"
+        button role="tab" aria-controls="panel-feeds" aria-selected=(nav.tab == "feeds") press=pickTab("feeds")
+          testId="tab-feeds" flex=1
+          image "symbol:feeds"
+          text "Feeds"
+        button role="tab" aria-controls="panel-media" aria-selected=(nav.tab == "media") press=pickTab("media")
+          testId="tab-media" flex=1
+          image "symbol:photo"
+          text "Media"

@@ -1,0 +1,20 @@
+{
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "ZephBBS",
+  "short_name": "ZephBBS",
+  "id": "com.zephcore.zephbbs",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "com.zephcore.zephbbs",
+    "name": "ZephBBS"
+  },
+  "host": {
+    "web": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  }
+}

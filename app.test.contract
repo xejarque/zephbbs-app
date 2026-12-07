@@ -1,0 +1,43 @@
+test "boards load and show node header"
+  clock data
+  expect tree has "app"
+  expect text "node-name" == "V43-Repeater"
+  tap "board-1"
+  clock settle
+  clock data
+  expect text "board-title" == "#general"
+  expect text "post-text-1" == "Welcome to ZephCore Repeater BBS!"
+
+test "compose posts a new message to general"
+  clock data
+  tap "board-1"
+  clock settle
+  tap "open-compose"
+  clock settle
+  expect disabled "compose-send"
+  type "compose-input" "Hola desde Exact Web"
+  expect enabled "compose-send"
+  tap "compose-send"
+  clock data
+  clock settle
+  expect text "board-title" == "#general"
+  expect text "post-text-3" == "Hola desde Exact Web"
+
+test "feeds tab loads weather, solar, and news"
+  clock data
+  tap "tab-feeds"
+  clock settle
+  clock data
+  expect text "wx-loc" == "V43-Hill"
+  expect text "solar-summary" == "SFI 168 · SN 142 · A=8 K=2 · C1.4"
+
+test "media tab downloads and verifies CRC-16 of ZephBBS Banner"
+  clock data
+  tap "tab-media"
+  clock settle
+  tap "media-1"
+  clock settle
+  clock data
+  expect text "media-detail-title" == "ZephBBS Banner"
+  expect text "media-crc" == "CRC-16 OK"
+  expect text "media-author" == "SysOp"
