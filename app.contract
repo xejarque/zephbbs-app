@@ -894,35 +894,43 @@ component App
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text mediaDetail.title role="heading" aria-level=2 flex=1 testId="media-detail-title"
-                    button press=removeMedia(e.params.id) destructive=true aria-label="Delete Media" testId="media-delete"
-                      image "symbol:delete"
+                    text (mediaDetail.id == "" ? "Archivo" : mediaDetail.title) role="heading" aria-level=2 flex=1 testId="media-detail-title"
+                    if mediaDetail.id != ""
+                      button press=removeMedia(e.params.id) destructive=true aria-label="Delete Media" testId="media-delete"
+                        image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(mediaDetail) or pending(deletedMedia)
                       section
                         BusyBanner(label=(pending(deletedMedia) ? "Deleting media..." : "Downloading media chunks & checking CRC-16..."))
-                    section
-                      header
-                        text "Transfer Verification"
-                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Integrity"
-                        row gap=6 align-items="center"
-                          if mediaDetail.crcOk
-                            image "symbol:checkmark" color="-exact-system-green" aria-hidden=true
-                          text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") color=(mediaDetail.crcOk ? "-exact-label" : "-exact-system-red") testId="media-crc"
-                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Author"
-                        text mediaDetail.author testId="media-author"
-                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Metadata"
-                        text `${mediaDetail.sizeBytes} B · CRC 0x${mediaDetail.crcHex}` font="-exact-footnote" color="-exact-secondary-label" testId="media-meta"
-                    section
-                      header
-                        text "Preview"
-                      row padding-top=10 padding-bottom=10
-                        column gap=0 flex=1 min-width=0 testId="media-preview"
-                          for line in mediaDetail.previewLines key=line.id
-                            text line.text font-family="monospace"
+                    else if mediaDetail.id == ""
+                      section
+                        row
+                          column gap=4
+                            text "Archivo no disponible" testId="media-unavailable"
+                            text "Volvé a la lista de archivos e intentá abrirlo de nuevo." font="-exact-footnote" color="-exact-secondary-label"
+                    else
+                      section
+                        header
+                          text "Transfer Verification"
+                        row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
+                          text "Integrity"
+                          row gap=6 align-items="center"
+                            if mediaDetail.crcOk
+                              image "symbol:checkmark" color="-exact-system-green" aria-hidden=true
+                            text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") color=(mediaDetail.crcOk ? "-exact-label" : "-exact-system-red") testId="media-crc"
+                        row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
+                          text "Author"
+                          text mediaDetail.author testId="media-author"
+                        row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
+                          text "Metadata"
+                          text `${mediaDetail.sizeBytes} B · CRC 0x${mediaDetail.crcHex}` font="-exact-footnote" color="-exact-secondary-label" testId="media-meta"
+                      section
+                        header
+                          text "Preview"
+                        row padding-top=10 padding-bottom=10
+                          column gap=0 flex=1 min-width=0 testId="media-preview"
+                            for line in mediaDetail.previewLines key=line.id
+                              text line.text font-family="monospace"
 
               if e.name == "mediaUpload"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
