@@ -317,6 +317,8 @@ export class MockTransport implements BbsTransport {
           this.emitReply(true, seq, '1/1', items.join('|'));
         } else if (what === 'hof') {
           this.emitReply(true, seq, '1/1', `DemoUser:${this.doorsScore}|SysOp:120|EA3ZEP:85`);
+        } else if (what === 'users') {
+          this.emitReply(true, seq, '1/1', 'SysOp:s|EA3ZEP:-');
         } else {
           this.emitReply(false, seq, '0/0', 'BAD_LIST');
         }

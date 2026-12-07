@@ -140,6 +140,12 @@ describe('BbsClient + MockTransport', () => {
 
   test('mail list, read, send, and delete', async () => {
     const client = new BbsClient(new MockTransport());
+    const users = await client.listUsers();
+    expect(users).toEqual([
+      { handle: 'SysOp', isSysOp: true },
+      { handle: 'EA3ZEP', isSysOp: false },
+    ]);
+
     const inbox = await client.listMail();
     expect(inbox.length).toBe(2);
     expect(inbox[0]?.unread).toBe(true);

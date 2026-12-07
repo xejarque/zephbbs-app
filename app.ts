@@ -22,8 +22,28 @@ let lastLinkError = '';
 let lastLinkInfo = '';
 let bleReadyForB1 = false;
 
-function isBleNotReady(): boolean {
-  return client.transport === nativeBleTransport && !bleReadyForB1;
+type NativeBridgeArg = Parameters<Sources['bbsStatus']>[3];
+
+async function ensureBleReady(native: NativeBridgeArg): Promise<boolean> {
+  if (native?.available) {
+    native.watch('ble-ready');
+  }
+  if (client.transport !== nativeBleTransport) {
+    return true;
+  }
+  if (native?.available) {
+    try {
+      const snap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
+      const connected = Boolean(snap?.connected);
+      nativeBleTransport.setConnected(connected);
+      bleReadyForB1 = Boolean(
+        connected && !snap?.syncingContacts && snap?.selectedContactPk,
+      );
+    } catch {
+      // Keep current bleReadyForB1 state if bridge query fails
+    }
+  }
+  return bleReadyForB1;
 }
 
 interface NativeBleSnapshot {
@@ -294,8 +314,8 @@ const sources: Sources = {
     }
   },
 
-  loadBoards: async (): Promise<Result<'loadBoards'>> => {
-    if (isBleNotReady()) return [];
+  loadBoards: async (_args, _store, _storage, native): Promise<Result<'loadBoards'>> => {
+    if (!(await ensureBleReady(native))) return [];
     const boards = await client.listBoards();
     return boards.map((b) => ({
       id: String(b.id),
@@ -304,8 +324,8 @@ const sources: Sources = {
     }));
   },
 
-  loadBulletins: async (): Promise<Result<'loadBulletins'>> => {
-    if (isBleNotReady()) return [];
+  loadBulletins: async (_args, _store, _storage, native): Promise<Result<'loadBulletins'>> => {
+    if (!(await ensureBleReady(native))) return [];
     const items = await client.listBulletins();
     return items.map((b) => ({
       id: String(b.id),
@@ -314,8 +334,8 @@ const sources: Sources = {
     }));
   },
 
-  loadBulletinDetail: async ([bulletinId]): Promise<Result<'loadBulletinDetail'>> => {
-    if (!bulletinId || isBleNotReady()) return { id: '', title: '', body: '' };
+  loadBulletinDetail: async ([bulletinId], _store, _storage, native): Promise<Result<'loadBulletinDetail'>> => {
+    if (!bulletinId || !(await ensureBleReady(native))) return { id: '', title: '', body: '' };
     const detail = await client.readBulletin(Number(bulletinId));
     return {
       id: String(detail.id),
@@ -324,8 +344,8 @@ const sources: Sources = {
     };
   },
 
-  loadBoardPosts: async ([boardId]): Promise<Result<'loadBoardPosts'>> => {
-    if (!boardId || isBleNotReady()) return [];
+  loadBoardPosts: async ([boardId], _store, _storage, native): Promise<Result<'loadBoardPosts'>> => {
+    if (!boardId || !(await ensureBleReady(native))) return [];
     const id = Number(boardId);
     const posts = await client.readBoard(id);
     return posts.map((p) => ({
@@ -347,8 +367,8 @@ const sources: Sources = {
     }
   },
 
-  loadMail: async (): Promise<Result<'loadMail'>> => {
-    if (isBleNotReady()) return [];
+  loadMail: async (_args, _store, _storage, native): Promise<Result<'loadMail'>> => {
+    if (!(await ensureBleReady(native))) return [];
     const list = await client.listMail();
     return list.map((m) => ({
       id: String(m.id),
@@ -358,14 +378,27 @@ const sources: Sources = {
     }));
   },
 
-  loadMailDetail: async ([mailId]): Promise<Result<'loadMailDetail'>> => {
-    if (!mailId) return { id: '', from: '', body: '' };
+  loadMailDetail: async ([mailId], _store, _storage, native): Promise<Result<'loadMailDetail'>> => {
+    if (!mailId || !(await ensureBleReady(native))) return { id: '', from: '', body: '' };
     const detail = await client.readMail(Number(mailId));
     return {
       id: String(detail.id),
       from: detail.from,
       body: detail.body,
     };
+  },
+
+  loadBbsUsers: async (_args, _store, _storage, native): Promise<Result<'loadBbsUsers'>> => {
+    if (!(await ensureBleReady(native))) return [];
+    try {
+      const users = await client.listUsers(1);
+      return users.map((u) => ({
+        handle: u.handle,
+        isSysOp: u.isSysOp,
+      }));
+    } catch {
+      return [];
+    }
   },
 
   sendMailMsg: async ([to, message]): Promise<Result<'sendMailMsg'>> => {
@@ -378,7 +411,11 @@ const sources: Sources = {
       await client.sendMail(recipient, text);
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Failed to send mail.' };
+      const raw = err instanceof Error ? err.message : 'Failed to send mail.';
+      const error = raw.includes('NOT_FOUND')
+        ? 'Recipient is not registered on this BBS yet. Pick a registered user below (users register automatically after their first message to the BBS).'
+        : raw;
+      return { ok: false, error };
     }
   },
 
@@ -391,8 +428,8 @@ const sources: Sources = {
     }
   },
 
-  loadGames: async (): Promise<Result<'loadGames'>> => {
-    if (isBleNotReady()) return [];
+  loadGames: async (_args, _store, _storage, native): Promise<Result<'loadGames'>> => {
+    if (!(await ensureBleReady(native))) return [];
     const list = await client.listGames();
     return list.map((g) => ({
       id: String(g.id),
@@ -414,8 +451,8 @@ const sources: Sources = {
     }
   },
 
-  loadGameDetail: async ([kind, idStr]): Promise<Result<'loadGameDetail'>> => {
-    if (!idStr) {
+  loadGameDetail: async ([kind, idStr], _store, _storage, native): Promise<Result<'loadGameDetail'>> => {
+    if (!idStr || !(await ensureBleReady(native))) {
       return {
         id: '',
         kind: 'c',
@@ -466,8 +503,8 @@ const sources: Sources = {
     }
   },
 
-  loadDoorsPanel: async (): Promise<Result<'loadDoorsPanel'>> => {
-    if (isBleNotReady()) return { lastReply: lastDoorReply, hof: [] };
+  loadDoorsPanel: async (_args, _store, _storage, native): Promise<Result<'loadDoorsPanel'>> => {
+    if (!(await ensureBleReady(native))) return { lastReply: lastDoorReply, hof: [] };
     const hof = await client.listHof();
     return {
       lastReply: lastDoorReply,
@@ -485,8 +522,8 @@ const sources: Sources = {
     }
   },
 
-  loadFeeds: async (): Promise<Result<'loadFeeds'>> => {
-    if (isBleNotReady()) {
+  loadFeeds: async (_args, _store, _storage, native): Promise<Result<'loadFeeds'>> => {
+    if (!(await ensureBleReady(native))) {
       return {
         weatherLoc: '-',
         tempText: '-',
@@ -511,8 +548,8 @@ const sources: Sources = {
     };
   },
 
-  loadMediaList: async (): Promise<Result<'loadMediaList'>> => {
-    if (isBleNotReady()) return [];
+  loadMediaList: async (_args, _store, _storage, native): Promise<Result<'loadMediaList'>> => {
+    if (!(await ensureBleReady(native))) return [];
     const items = await client.mediaList();
     return items.map((m) => ({
       id: String(m.id),
@@ -523,8 +560,8 @@ const sources: Sources = {
     }));
   },
 
-  downloadMedia: async ([mediaId]): Promise<Result<'downloadMedia'>> => {
-    if (!mediaId || isBleNotReady()) {
+  downloadMedia: async ([mediaId], _store, _storage, native): Promise<Result<'downloadMedia'>> => {
+    if (!mediaId || !(await ensureBleReady(native))) {
       return {
         id: '',
         title: '',

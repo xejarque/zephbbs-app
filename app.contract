@@ -76,6 +76,10 @@ shape MailDetail
   from: string
   body: string
 
+shape BbsUser
+  handle: string
+  isSysOp: bool
+
 shape GameSummary
   id: string
   kind: string
@@ -181,6 +185,7 @@ component App
   resource posts = loadBoardPosts(activeBoardId) as shape Post[] else empty()
   resource mailList = loadMail() as shape MailItem[] else empty()
   resource mailDetail = loadMailDetail(activeMailId) as shape MailDetail
+  resource bbsUsers = loadBbsUsers() as shape BbsUser[] else empty()
   resource gamesList = loadGames() as shape GameSummary[] else empty()
   resource gameDetail = loadGameDetail(activeGameKind, activeGameId) as shape GameDetail
   resource doorsPanel = loadDoorsPanel() as shape DoorsPanel
@@ -188,8 +193,8 @@ component App
   resource mediaItems = loadMediaList() as shape MediaItem[] else empty()
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
 
-  mutation linkChanged as shape OpReply refreshes status, boards, bulletins
-  mutation contactPicked as shape OpReply refreshes status, boards, bulletins then afterContactPicked
+  mutation linkChanged as shape OpReply refreshes status, boards, bulletins, bbsUsers
+  mutation contactPicked as shape OpReply refreshes status, boards, bulletins, bbsUsers then afterContactPicked
   mutation advertSent as shape OpReply refreshes status
   mutation sentPost as shape OpReply refreshes posts, boards then afterPost
   mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
@@ -229,6 +234,7 @@ component App
     refresh bulletins
     refresh posts
     refresh mailList
+    refresh bbsUsers
     refresh gamesList
     refresh doorsPanel
     refresh feedsData
@@ -290,6 +296,10 @@ component App
     mailBody = ""
     mailError = ""
     nav = push(nav, "/mail-compose")
+
+  action pickMailRecipient(handle: string)
+    mailTo = handle
+    mailError = ""
 
   action editMailTo(v: string)
     mailTo = v
@@ -700,6 +710,21 @@ component App
                             rows=4 testId="mail-body-input" flex=1 min-width=0
                           if mailError != ""
                             text mailError font="-exact-footnote" color="-exact-system-red" testId="mail-compose-error"
+                    section
+                      header
+                        text "Registered BBS Users"
+                      if bbsUsers.length == 0
+                        row
+                          text "No registered BBS users loaded yet." color="-exact-secondary-label"
+                      for u in bbsUsers key=u.handle
+                        button press=pickMailRecipient(u.handle) testId=`mail-user-${u.handle}`
+                          text u.handle flex=1
+                          if u.isSysOp
+                            Badge(label="SysOp", tint=none)
+                          if mailTo == u.handle
+                            image "symbol:checkmark" aria-label="Selected"
+                      footer
+                        text "BBS mail is delivered to users registered on this Repeater BBS."
 
               if e.name == "games"
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0

@@ -71,6 +71,11 @@ export interface BbsMailDetail {
   body: string;
 }
 
+export interface BbsUserSummary {
+  handle: string;
+  isSysOp: boolean;
+}
+
 export interface BbsGameSummary {
   id: number;
   kind: 'c' | 'k';
@@ -344,6 +349,20 @@ export class BbsClient {
 
   async deleteMail(id: number): Promise<void> {
     await this.requireOk('MAIL_DEL', String(id));
+  }
+
+  async listUsers(page = 1): Promise<BbsUserSummary[]> {
+    const res = await this.requireOk('LIST', `users:${page}`);
+    if (!res.payload) return [];
+    return res.payload.split('|').map((item) => {
+      const colon = item.indexOf(':');
+      const handle = colon >= 0 ? item.slice(0, colon) : item;
+      const role = colon >= 0 ? item.slice(colon + 1) : '-';
+      return {
+        handle,
+        isSysOp: role.trim().toLowerCase() === 's',
+      };
+    });
   }
 
   async listGames(page = 1): Promise<BbsGameSummary[]> {

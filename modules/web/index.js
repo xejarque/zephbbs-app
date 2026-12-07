@@ -170,6 +170,7 @@ function finishContactSync() {
     }
   }
   notifyChanged('ble');
+  notifyChanged('ble-ready');
   bleState.msgWaitingPending = false;
   if (bleState.mode === 'ble-nus' && bleState.connected && bleState.rxChar) {
     void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
@@ -367,6 +368,7 @@ function cleanupDisconnect() {
   bleState.msgWaitingPending = false;
   bleState.trace = [];
   notifyChanged('ble');
+  notifyChanged('ble-ready');
 }
 
 async function connectBle() {
@@ -533,6 +535,7 @@ export async function later(request) {
       bleState.selectedContactPk = String(request?.pkHex ?? '');
       saveCompanionCache();
       notifyChanged('ble');
+      notifyChanged('ble-ready');
       return snapshotStatus();
 
     case 'ble_refresh_contacts':
