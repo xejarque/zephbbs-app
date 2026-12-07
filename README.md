@@ -1,6 +1,6 @@
 # ZephBBS App (`zephbbs-app`)
 
-Cliente Web y móvil (Android / iOS / macOS vía `expo/exact`) para el **Repeater-Native BBS** de [ZephCore / ZephtaCore](../ZephCore) conectado por BLE (`@B1:` protocol) a un Companion MeshCore (p. ej. T1K).
+Cliente para el **Repeater-Native BBS** de [ZephCore / ZephtaCore](../ZephCore). Usa un Companion MeshCore (p. ej. T1K) para hablar con la BBS por Bluetooth LE y el protocolo `@B1:`. El enlace real está implementado en la web. Android e iOS son objetivos de la app; todavía no tienen un enlace nativo verificado.
 
 ## Arquitectura en dos capas
 
@@ -54,7 +54,9 @@ bun exact.mjs web
 ```
 
 - Para usar otro puerto: `bun exact.mjs web --port 3000` (o `EXACT_PORT=3000`).
-- Abre la URL en **Chrome** o **Edge** (Web Bluetooth no está disponible en Safari/Firefox) y pulsa **Connect Companion** para emparejar el Companion BLE y seleccionar tu repetidor BBS.
+- Abre la URL local en un navegador de escritorio con Web Bluetooth (por ejemplo, **Chrome**, **Edge** o **Arc**).
+- En el panel de enlace, elegí tu Companion y luego el contacto del repetidor BBS. Antes de publicar o enviar correo, comprobá que el modo indicado sea **BLE** y no **Demo Offline**.
+- Si el botón está deshabilitado, probá un navegador compatible. El navegador integrado de Gentle Shell, Safari y Firefox no sirven para el enlace Web Bluetooth de esta app.
 
 ---
 
@@ -71,8 +73,8 @@ bun exact.mjs web-build --out dist
 bun exact.mjs serve dist
 # o bien: npm start
 
-# Compilar e instalar APK en Android (requiere Android SDK + dispositivo adb)
-bun exact.mjs android
+# Compilar un APK de desarrollo sin instalarlo (requiere el Android SDK)
+bun exact.mjs android --no-install
 ```
 
 ---
@@ -91,3 +93,13 @@ bun exact.mjs test web
 # Auditoría completa (build + E2E + contraste + a11y + viewport móvil/escritorio + texto grande)
 bun exact.mjs verify web
 ```
+
+## Qué falta para la beta
+
+El enlace inicial en **Arc en macOS** se observó con un T1K en modo BLE NUS y una respuesta real `@B1:OK`. Los tests web automatizados corren en demo; no prueban escritura, reconexión ni permisos en hardware.
+
+- [ ] En un entorno de prueba, verificar sincronización de contactos sin caché, lectura y escritura reales, desconexión y reconexión, sin confirmaciones falsas ni envíos duplicados.
+- [ ] Verificar recarga, navegación directa, accesibilidad y flujos BBS habilitados en cada navegador y sistema que se anuncie. La interfaz propia de la app debe quedar en español aunque el sistema esté en otro idioma.
+- [ ] Para anunciar Android o iOS, compilar cada app y verificar Bluetooth en un teléfono físico. Un APK compilado o un simulador no confirman que el enlace funcione.
+
+No publicar una beta ni anunciar una plataforma hasta cerrar los bloqueantes de ese alcance.
