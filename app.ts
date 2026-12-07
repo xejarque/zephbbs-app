@@ -134,6 +134,17 @@ const sources: Sources = {
       };
     }
 
+    const refreshBleTrace = async (): Promise<string> => {
+      if (native?.available && isBle) {
+        try {
+          bleSnap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
+        } catch {
+          // Keep previous snapshot if trace refresh fails
+        }
+      }
+      return String(bleSnap.bleTrace ?? '');
+    };
+
     try {
       const info = await client.hello();
       let telemetryLine = 'Offline demo simulator';
@@ -144,6 +155,7 @@ const sources: Sources = {
         // Keep default telemetry string if NODE isn't supported yet
       }
 
+      const bleTrace = await refreshBleTrace();
       return {
         nodeName: info.nodeName,
         motd: info.motd,
@@ -160,10 +172,11 @@ const sources: Sources = {
         telemetryLine,
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
-        bleTrace: String(bleSnap.bleTrace ?? ''),
+        bleTrace,
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'HELLO failed';
+      const bleTrace = await refreshBleTrace();
       return {
         nodeName: bleSnap.deviceName || 'BLE Companion',
         motd: 'Target contact did not answer @B1:HELLO.',
@@ -180,7 +193,7 @@ const sources: Sources = {
         telemetryLine: 'No @B1: reply from selected contact',
         linkError: lastLinkError || errMsg,
         linkInfo: lastLinkInfo,
-        bleTrace: String(bleSnap.bleTrace ?? ''),
+        bleTrace,
       };
     }
   },

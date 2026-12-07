@@ -185,7 +185,7 @@ export class BbsClient {
   }
 
   async sendCommand(cmd: string, args?: string): Promise<B1Response> {
-    if (this.transport.status !== 'connected') {
+    if (!this.unsub || this.transport.status !== 'connected') {
       await this.connect();
     }
     const seq = this.seq++;

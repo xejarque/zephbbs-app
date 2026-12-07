@@ -235,4 +235,25 @@ describe('BbsClient + MockTransport', () => {
     expect(info.motd).toBe('Live');
     expect(seen.some((r) => r.op === 'ble_send_and_wait')).toBe(true);
   });
+
+  test('BbsClient subscribes listener when switching to an already-connected transport', async () => {
+    const client = new BbsClient(new MockTransport());
+    const bridge = new NativeBleTransport();
+    bridge.setInvoker(async (req) => {
+      if (req.op === 'ble_send_and_wait') {
+        return {
+          ok: true,
+          line: `@B1:OK:${req.seq}:1/1:v=1;lang=en;acc=open;mail=0;turn=0;b=4;n=Repeater-F85B1BA5 BBS;m=Live`,
+        };
+      }
+      return {};
+    });
+
+    bridge.setConnected(true);
+    client.setTransport(bridge);
+
+    const info = await client.hello();
+    expect(info.nodeName).toBe('Repeater-F85B1BA5 BBS');
+    expect(info.boardsCount).toBe(4);
+  });
 });
