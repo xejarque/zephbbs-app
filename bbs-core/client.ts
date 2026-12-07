@@ -12,6 +12,23 @@ import {
 } from './protocol.ts';
 import type { BbsTransport } from './transport.ts';
 
+export const PASS_MAX_LENGTH = 15;
+
+const passRefusals: Record<string, string> = {
+  AUTH_REQ: 'Iniciá sesión para continuar.',
+  BAD_PASS: 'Contraseña incorrecta.',
+  BANNED: 'Tu indicativo está bloqueado en esta BBS.',
+  RATE_LIMIT: 'Demasiados intentos fallidos. Esperá unos minutos antes de reintentar.',
+};
+
+/** Refusals of the private-BBS PASS frame, in Spanish and without the password. */
+export class BbsAuthError extends Error {
+  constructor(public readonly code: string, message: string) {
+    super(message);
+    this.name = 'BbsAuthError';
+  }
+}
+
 export interface BbsHelloInfo {
   version: string;
   lang: string;
@@ -157,6 +174,7 @@ export class BbsClient {
   private pending = new Map<number, (res: B1Response) => void>();
   private unsub: (() => void) | null = null;
   private readonly timeoutMs: number;
+  private authenticatedSession = false;
 
   constructor(
     public transport: BbsTransport,
@@ -166,10 +184,16 @@ export class BbsClient {
     this.nextSequence = options.nextSequence ?? (() => this.seq++);
   }
 
+  /** True only after this session's PASS frame was accepted by the BBS. */
+  get authenticated(): boolean {
+    return this.authenticatedSession;
+  }
+
   setTransport(next: BbsTransport): void {
     this.unsub?.();
     this.unsub = null;
     this.pending.clear();
+    this.authenticatedSession = false;
     this.transport = next;
   }
 
@@ -194,6 +218,7 @@ export class BbsClient {
     this.unsub?.();
     this.unsub = null;
     this.pending.clear();
+    this.authenticatedSession = false;
     await this.transport.disconnect();
   }
 
@@ -258,6 +283,35 @@ export class BbsClient {
       rssiDbm: Number(kv.rssi ?? 0),
       hops: Number(kv.h ?? 0),
     };
+  }
+
+  /**
+   * Private-BBS login as the firmware expects it: `@B1:PASS:<seq>:<password>`, sent once.
+   * Never retried here; 4 wrong passwords within 180 s lock the node and PASS uses the
+   * shared 12-per-30-s budget, so the caller decides when to try again.
+   */
+  async pass(password: string): Promise<void> {
+    if (password.length === 0) {
+      throw new RangeError('Escribí la contraseña de la BBS.');
+    }
+    if (password.length > PASS_MAX_LENGTH) {
+      throw new RangeError(`La contraseña no puede superar los ${PASS_MAX_LENGTH} caracteres.`);
+    }
+    if (/[:\r\n]/.test(password)) {
+      throw new RangeError('La contraseña no puede contener dos puntos ni saltos de línea.');
+    }
+
+    const res = await this.sendCommand('PASS', password);
+    if (!res.ok) {
+      const code = res.payload || 'REFUSED';
+      throw new BbsAuthError(
+        code,
+        Object.prototype.hasOwnProperty.call(passRefusals, code)
+          ? passRefusals[code]!
+          : 'La BBS rechazó la contraseña.',
+      );
+    }
+    this.authenticatedSession = true;
   }
 
   async listBoards(page = 1): Promise<BbsBoardSummary[]> {

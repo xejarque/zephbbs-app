@@ -13,6 +13,11 @@ import {
 
 export type BbsTransportStatus = 'disconnected' | 'connecting' | 'connected';
 
+/** Password of the demo private mode. Demo only: the real node authenticates per public key. */
+export const MOCK_PRIVATE_PASSWORD = 'radio-73';
+
+export type MockAccess = 'open' | 'private';
+
 export interface BbsTransport {
   readonly mode: string;
   readonly status: BbsTransportStatus;
@@ -160,6 +165,8 @@ export class MockTransport implements BbsTransport {
   status: BbsTransportStatus = 'disconnected';
   private listeners = new Set<(line: string) => void>();
   private readonly latencyMs: number;
+  private readonly access: MockAccess;
+  private authenticated = false;
 
   private boards: MockBoard[] = [
     {
@@ -244,8 +251,9 @@ export class MockTransport implements BbsTransport {
   private motd = 'Bienvenidos a ZephCore BBS!';
   private nodeName = 'V43-Repeater';
 
-  constructor(options: { latencyMs?: number } = {}) {
+  constructor(options: { latencyMs?: number; access?: MockAccess } = {}) {
     this.latencyMs = options.latencyMs ?? 0;
+    this.access = options.access ?? 'open';
   }
 
   async connect(): Promise<void> {
@@ -254,6 +262,12 @@ export class MockTransport implements BbsTransport {
 
   async disconnect(): Promise<void> {
     this.status = 'disconnected';
+    this.authenticated = false;
+  }
+
+  /** Mirrors the firmware gate: a private node refuses everything but HELLO and PASS. */
+  private requiresAuth(cmd: string): boolean {
+    return this.access === 'private' && !this.authenticated && cmd !== 'HELLO' && cmd !== 'PASS';
   }
 
   onLine(cb: (line: string) => void): () => void {
@@ -286,6 +300,11 @@ export class MockTransport implements BbsTransport {
     const cmd = parts[0] ?? '';
     const seq = parts[1] ?? '1';
 
+    if (this.requiresAuth(cmd)) {
+      this.emitReply(false, seq, '0/0', 'AUTH_REQ');
+      return;
+    }
+
     switch (cmd) {
       case 'HELLO': {
         const unread = this.mail.filter((m) => m.unread).length;
@@ -294,8 +313,22 @@ export class MockTransport implements BbsTransport {
           true,
           seq,
           '1/1',
-          `v=1;lang=en;acc=open;mail=${unread};turn=${turns};b=${this.boards.length};n=${this.nodeName};m=${this.motd}`,
+          `v=1;lang=en;acc=${this.access};mail=${unread};turn=${turns};b=${this.boards.length};n=${this.nodeName};m=${this.motd}`,
         );
+        break;
+      }
+
+      case 'PASS': {
+        const candidate = parts.slice(2).join(':');
+        if (candidate.length === 0 || candidate.length > 20) {
+          this.emitReply(false, seq, '0/0', 'BAD_PASS');
+        } else if (candidate !== MOCK_PRIVATE_PASSWORD) {
+          // A wrong password leaves the session unauthenticated; no counters are consumed here.
+          this.emitReply(false, seq, '0/0', 'BAD_PASS');
+        } else {
+          this.authenticated = true;
+          this.emitReply(true, seq, '1/1', 'authed=1');
+        }
         break;
       }
 

@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  BbsAuthError,
   BbsClient,
   MODEM_CMD_SEND_DM,
   MODEM_EVT_CONTACTS,
   MODEM_EVT_RX_DM,
+  MOCK_PRIVATE_PASSWORD,
   MockTransport,
   NativeBleTransport,
+  type BbsTransport,
   base64Decode,
   base64Encode,
   crc16Ccitt,
@@ -261,5 +264,142 @@ describe('BbsClient + MockTransport', () => {
     const info = await client.hello();
     expect(info.nodeName).toBe('Repeater-F85B1BA5 BBS');
     expect(info.boardsCount).toBe(4);
+  });
+
+  test('la BBS de demostración abierta conserva su saludo y escribe sin contraseña', async () => {
+    const transport = new MockTransport();
+    const lines: string[] = [];
+    transport.onLine((line) => lines.push(line));
+    const client = new BbsClient(transport);
+
+    const hello = await client.hello();
+    expect(hello.access).toBe('open');
+    expect(lines).toEqual([
+      '@B1:OK:1:1/1:v=1;lang=en;acc=open;mail=1;turn=0;b=2;n=V43-Repeater;m=Bienvenidos a ZephCore BBS!',
+    ]);
+    expect(await client.postBoard(2, 'Anuncio en abierto')).toBe(3);
+  });
+});
+
+function scriptedTransport(steps: ReadonlyArray<readonly [string, string]>): {
+  transport: BbsTransport;
+  wires: string[];
+} {
+  const wires: string[] = [];
+  let receive: (line: string) => void = () => {};
+  const transport: BbsTransport = {
+    mode: 'scripted',
+    status: 'connected',
+    async connect() {},
+    async disconnect() {},
+    onLine(callback) {
+      receive = callback;
+      return () => {
+        receive = () => {};
+      };
+    },
+    async sendLine(line) {
+      wires.push(line);
+      const step = steps[wires.length - 1];
+      if (!step) throw new Error(`Frame inesperado: ${line}`);
+      const [expected, reply] = step;
+      const seq = String(wires.length);
+      expect(line).toBe(expected.replace('{seq}', seq));
+      receive(reply.replace('{seq}', seq));
+    },
+  };
+  return { transport, wires };
+}
+
+describe('BbsClient · BBS privada (PASS)', () => {
+  test('envía el frame PASS con la secuencia sustituida y autentica la sesión', async () => {
+    const { transport, wires } = scriptedTransport([
+      ['@B1:HELLO:{seq}', '@B1:OK:{seq}:1/1:v=1;lang=es;acc=private;mail=0;turn=0;b=2;n=Repetidor;m=73'],
+      ['@B1:PASS:{seq}:clave-demo-73', '@B1:OK:{seq}:1/1:authed=1'],
+    ]);
+    const client = new BbsClient(transport);
+
+    const hello = await client.hello();
+    expect(hello.access).toBe('private');
+    expect(client.authenticated).toBe(false);
+
+    await client.pass('clave-demo-73');
+    expect(client.authenticated).toBe(true);
+    expect(wires).toEqual(['@B1:HELLO:1', '@B1:PASS:2:clave-demo-73']);
+  });
+
+  const refusals: ReadonlyArray<readonly [string, string]> = [
+    ['BAD_PASS', 'Contraseña incorrecta.'],
+    ['RATE_LIMIT', 'Demasiados intentos fallidos. Esperá unos minutos antes de reintentar.'],
+    ['AUTH_REQ', 'Iniciá sesión para continuar.'],
+    ['BANNED', 'Tu indicativo está bloqueado en esta BBS.'],
+  ];
+
+  for (const [code, message] of refusals) {
+    test(`traduce el rechazo ${code} y no reintenta ni autentica`, async () => {
+      const password = 'clave-mala';
+      const { transport, wires } = scriptedTransport([
+        ['@B1:PASS:{seq}:clave-mala', `@B1:ERR:{seq}:0/0:${code}`],
+      ]);
+      const client = new BbsClient(transport);
+
+      const error = await client.pass(password).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BbsAuthError);
+      expect((error as BbsAuthError).code).toBe(code);
+      expect((error as Error).message).toBe(message);
+      expect(String(error)).not.toContain(password);
+      expect(wires).toEqual([`@B1:PASS:1:${password}`]);
+      expect(client.authenticated).toBe(false);
+    });
+  }
+
+  test('limita la contraseña a 15 caracteres en local antes de tocar el enlace', async () => {
+    const accepted = 'a'.repeat(15);
+    const { transport, wires } = scriptedTransport([
+      [`@B1:PASS:{seq}:${accepted}`, '@B1:OK:{seq}:1/1:authed=1'],
+    ]);
+    const client = new BbsClient(transport);
+
+    await expect(client.pass('')).rejects.toThrow('Escribí la contraseña de la BBS.');
+    const tooLong = 'a'.repeat(16);
+    const error = await client.pass(tooLong).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RangeError);
+    expect((error as Error).message).toBe('La contraseña no puede superar los 15 caracteres.');
+    expect((error as Error).message).not.toContain(tooLong);
+    await expect(client.pass('cla:ve')).rejects.toThrow(
+      'La contraseña no puede contener dos puntos ni saltos de línea.',
+    );
+    expect(wires).toEqual([]);
+    expect(client.authenticated).toBe(false);
+
+    await client.pass(accepted);
+    expect(client.authenticated).toBe(true);
+    expect(wires).toEqual([`@B1:PASS:1:${accepted}`]);
+  });
+
+  test('el modo privado de demostración exige su contraseña y no autentica tras fallar', async () => {
+    const client = new BbsClient(new MockTransport({ access: 'private' }));
+
+    const hello = await client.hello();
+    expect(hello.access).toBe('private');
+    expect(client.authenticated).toBe(false);
+    await expect(client.postBoard(1, 'Hola')).rejects.toThrow('AUTH_REQ');
+
+    const wrong = await client.pass('clave-mala').catch((e: unknown) => e);
+    expect(wrong).toBeInstanceOf(BbsAuthError);
+    expect((wrong as BbsAuthError).code).toBe('BAD_PASS');
+    expect((wrong as Error).message).toBe('Contraseña incorrecta.');
+    expect(client.authenticated).toBe(false);
+    await expect(client.postBoard(1, 'Hola')).rejects.toThrow('AUTH_REQ');
+
+    await client.pass(MOCK_PRIVATE_PASSWORD);
+    expect(client.authenticated).toBe(true);
+    const seq = await client.postBoard(1, 'Hola desde el modo privado');
+    expect(seq).toBeGreaterThan(0);
+    const posts = await client.readBoard(1);
+    expect(posts.some((p) => p.text === 'Hola desde el modo privado')).toBe(true);
+
+    await client.disconnect();
+    expect(client.authenticated).toBe(false);
   });
 });
