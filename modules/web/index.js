@@ -1,0 +1,330 @@
+// Main-page Web Bluetooth bridge for ZephBBS (runs on browser Window thread).
+// Answers `native.later(request)` from app.ts (which runs in Exact's Web Worker).
+
+const BBS_SVC_UUID = '7a657068-6262-5300-8000-00805f9b34fb';
+const BBS_RX_UUID = '7a657068-6262-5301-8000-00805f9b34fb';
+const BBS_TX_UUID = '7a657068-6262-5302-8000-00805f9b34fb';
+
+const NUS_SVC_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const NUS_RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const NUS_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+// BbsModemFraming.h opcodes
+const MODEM_CMD_LIST_CONTACTS = 0x01;
+const MODEM_CMD_SEND_DM = 0x02;
+const MODEM_CMD_SELF_INFO = 0x03;
+const MODEM_EVT_CONTACTS = 0x81;
+const MODEM_EVT_SEND_ACK = 0x82;
+const MODEM_EVT_RX_DM = 0x83;
+const MODEM_EVT_SELF_INFO = 0x84;
+
+// Companion NUS opcodes
+const CMD_SEND_TXT_MSG = 0x02;
+const CMD_GET_CONTACTS = 0x04;
+const CMD_SYNC_NEXT_MSG = 0x0a;
+const PACKET_CONTACT = 0x03;
+const PACKET_CONTACT_END = 0x04;
+const PACKET_SELF_INFO = 0x05;
+const PACKET_CONTACT_MSG_V3 = 0x10;
+const PUSH_MSG_WAITING = 0x83;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+let notifyChanged = () => {};
+let isAgent = false;
+
+const bleState = {
+  connected: false,
+  mode: 'ble-modem', // 'ble-modem' | 'ble-nus'
+  device: null,
+  deviceName: '',
+  rxChar: null,
+  contacts: [], // { pkHex, type, name }[]
+  selectedContactPk: '',
+  pendingSeq: new Map(), // seqStr -> { resolve, timer }
+};
+
+function bytesToHex(u8) {
+  let out = '';
+  for (let i = 0; i < u8.length; i++) {
+    out += (u8[i] & 0xff).toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || '').replace(/[^0-9a-fA-F]/g, '');
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+function upsertContact(contact) {
+  const idx = bleState.contacts.findIndex((c) => c.pkHex === contact.pkHex);
+  if (idx >= 0) bleState.contacts[idx] = contact;
+  else bleState.contacts.push(contact);
+  if (!bleState.selectedContactPk) {
+    bleState.selectedContactPk = contact.pkHex;
+  }
+}
+
+function deliverLine(text) {
+  if (!text || !text.startsWith('@B1:')) return;
+  const parts = text.split(':');
+  const seqKey = String(parts[2] ?? '');
+  const waiter = bleState.pendingSeq.get(seqKey);
+  if (waiter) {
+    bleState.pendingSeq.delete(seqKey);
+    clearTimeout(waiter.timer);
+    waiter.resolve(text);
+  }
+}
+
+function handleModemPacket(u8) {
+  if (!u8 || u8.length === 0) return;
+  const op = u8[0];
+  if (op === MODEM_EVT_SELF_INFO && u8.length >= 8) {
+    const nlen = u8[7];
+    const name = decoder.decode(u8.subarray(8, Math.min(u8.length, 8 + nlen)));
+    if (name) bleState.deviceName = name;
+    notifyChanged('ble');
+  } else if (op === MODEM_EVT_CONTACTS && u8.length >= 3) {
+    const done = u8[1] !== 0;
+    const cnt = u8[2];
+    let off = 3;
+    for (let i = 0; i < cnt && off + 8 <= u8.length; i++) {
+      const pkHex = bytesToHex(u8.subarray(off, off + 6));
+      const type = u8[off + 6];
+      const nlen = u8[off + 7];
+      const end = Math.min(u8.length, off + 8 + nlen);
+      const name = decoder.decode(u8.subarray(off + 8, end)) || pkHex;
+      off += 8 + nlen;
+      upsertContact({ pkHex, type, name });
+    }
+    if (done || cnt > 0) notifyChanged('ble');
+  } else if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
+    const tlen = u8[12];
+    const text = decoder.decode(u8.subarray(13, Math.min(u8.length, 13 + tlen)));
+    deliverLine(text);
+  } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
+    // Non-zero TX failure surfaced via command timeout if no reply arrives
+  }
+}
+
+function handleNusPacket(u8) {
+  if (!u8 || u8.length === 0) return;
+  const code = u8[0];
+  if (code === PACKET_SELF_INFO) {
+    bleState.rxChar?.writeValue(new Uint8Array([CMD_GET_CONTACTS])).catch(() => {});
+  } else if (code === PACKET_CONTACT && u8.length >= 132) {
+    const pkHex = bytesToHex(u8.subarray(1, 7));
+    const type = u8[33];
+    let end = 100;
+    while (end < 132 && u8[end] !== 0) end++;
+    const name = decoder.decode(u8.subarray(100, end)) || pkHex;
+    upsertContact({ pkHex, type, name });
+    notifyChanged('ble');
+  } else if (code === PACKET_CONTACT_END) {
+    notifyChanged('ble');
+  } else if (code === PUSH_MSG_WAITING) {
+    bleState.rxChar?.writeValue(new Uint8Array([CMD_SYNC_NEXT_MSG])).catch(() => {});
+  } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 16) {
+    const text = decoder.decode(u8.subarray(15));
+    deliverLine(text);
+    bleState.rxChar?.writeValue(new Uint8Array([CMD_SYNC_NEXT_MSG])).catch(() => {});
+  }
+}
+
+function snapshotStatus() {
+  const supported =
+    !isAgent && typeof navigator !== 'undefined' && Boolean(navigator.bluetooth);
+  return {
+    supported,
+    connected: bleState.connected,
+    mode: bleState.mode,
+    deviceName: bleState.deviceName,
+    selectedContactPk: bleState.selectedContactPk,
+    contacts: bleState.contacts.map((c) => ({ pkHex: c.pkHex, name: c.name })),
+  };
+}
+
+function cleanupDisconnect() {
+  for (const [, waiter] of bleState.pendingSeq) {
+    clearTimeout(waiter.timer);
+    waiter.reject(new Error('BLE device disconnected'));
+  }
+  bleState.pendingSeq.clear();
+  bleState.connected = false;
+  bleState.rxChar = null;
+  bleState.device = null;
+  bleState.deviceName = '';
+  bleState.contacts = [];
+  bleState.selectedContactPk = '';
+  notifyChanged('ble');
+}
+
+async function connectBle() {
+  if (typeof navigator === 'undefined' || !navigator.bluetooth) {
+    throw new Error('Web Bluetooth is not supported in this browser (use Chrome/Edge).');
+  }
+
+  const dev = await navigator.bluetooth.requestDevice({
+    acceptAllDevices: true,
+    optionalServices: [BBS_SVC_UUID, NUS_SVC_UUID],
+  });
+
+  if (bleState.device?.gatt?.connected && bleState.device !== dev) {
+    bleState.device.gatt.disconnect();
+  }
+
+  const server = await dev.gatt.connect();
+  bleState.device = dev;
+  bleState.deviceName = dev.name || 'Companion';
+  bleState.contacts = [];
+  bleState.selectedContactPk = '';
+
+  dev.addEventListener?.('gattserverdisconnected', () => {
+    if (bleState.device === dev) cleanupDisconnect();
+  });
+
+  try {
+    const svc = await server.getPrimaryService(BBS_SVC_UUID);
+    const rx = await svc.getCharacteristic(BBS_RX_UUID);
+    const tx = await svc.getCharacteristic(BBS_TX_UUID);
+    await tx.startNotifications();
+    tx.addEventListener('characteristicvaluechanged', (ev) => {
+      const dv = ev.target?.value;
+      if (!dv) return;
+      handleModemPacket(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+    });
+    bleState.rxChar = rx;
+    bleState.mode = 'ble-modem';
+    bleState.connected = true;
+    await rx.writeValue(new Uint8Array([MODEM_CMD_SELF_INFO]));
+    await rx.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+  } catch {
+    const svc = await server.getPrimaryService(NUS_SVC_UUID);
+    const rx = await svc.getCharacteristic(NUS_RX_UUID);
+    const tx = await svc.getCharacteristic(NUS_TX_UUID);
+    await tx.startNotifications();
+    tx.addEventListener('characteristicvaluechanged', (ev) => {
+      const dv = ev.target?.value;
+      if (!dv) return;
+      handleNusPacket(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+    });
+    bleState.rxChar = rx;
+    bleState.mode = 'ble-nus';
+    bleState.connected = true;
+    await rx.writeValue(new Uint8Array([CMD_GET_CONTACTS]));
+  }
+
+  notifyChanged('ble');
+  return snapshotStatus();
+}
+
+async function sendAndWait(line, seq, timeoutMs = 12000) {
+  if (!bleState.connected || !bleState.rxChar) {
+    throw new Error('BLE Companion is not connected.');
+  }
+  if (!bleState.selectedContactPk) {
+    throw new Error('Select a target Repeater BBS contact first.');
+  }
+
+  const seqKey = String(seq);
+  const replyPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      bleState.pendingSeq.delete(seqKey);
+      reject(new Error(`Timeout waiting BLE reply seq=${seqKey}`));
+    }, timeoutMs);
+    bleState.pendingSeq.set(seqKey, { resolve, reject, timer });
+  });
+
+  try {
+    const pk = hexToBytes(bleState.selectedContactPk);
+    const txtBytes = encoder.encode(line);
+
+    if (bleState.mode === 'ble-modem') {
+      const tlen = Math.min(255, txtBytes.length);
+      const frame = new Uint8Array(8 + tlen);
+      frame[0] = MODEM_CMD_SEND_DM;
+      frame.set(pk.subarray(0, 6), 1);
+      frame[7] = tlen;
+      frame.set(txtBytes.subarray(0, tlen), 8);
+      await bleState.rxChar.writeValue(frame);
+    } else {
+      const frame = new Uint8Array(13 + txtBytes.length);
+      const ts = Math.floor(Date.now() / 1000);
+      frame[0] = CMD_SEND_TXT_MSG;
+      frame[1] = 0x00;
+      frame[2] = 0x00;
+      frame[3] = ts & 0xff;
+      frame[4] = (ts >> 8) & 0xff;
+      frame[5] = (ts >> 16) & 0xff;
+      frame[6] = (ts >> 24) & 0xff;
+      frame.set(pk.subarray(0, 6), 7);
+      frame.set(txtBytes, 13);
+      await bleState.rxChar.writeValue(frame);
+    }
+  } catch (err) {
+    const pending = bleState.pendingSeq.get(seqKey);
+    if (pending) {
+      clearTimeout(pending.timer);
+      bleState.pendingSeq.delete(seqKey);
+    }
+    throw err;
+  }
+
+  const replyLine = await replyPromise;
+  return { ok: true, line: replyLine };
+}
+
+export function connect({ changed, agent }) {
+  if (typeof changed === 'function') notifyChanged = changed;
+  isAgent = Boolean(agent);
+}
+
+export async function later(request) {
+  const op = request?.op ?? '';
+  switch (op) {
+    case 'ble_status':
+      return snapshotStatus();
+
+    case 'ble_connect':
+      return await connectBle();
+
+    case 'ble_disconnect':
+      if (bleState.device?.gatt?.connected) {
+        bleState.device.gatt.disconnect();
+      }
+      cleanupDisconnect();
+      return snapshotStatus();
+
+    case 'ble_select_contact':
+      bleState.selectedContactPk = String(request?.pkHex ?? '');
+      notifyChanged('ble');
+      return snapshotStatus();
+
+    case 'ble_refresh_contacts':
+      if (bleState.connected && bleState.rxChar) {
+        if (bleState.mode === 'ble-modem') {
+          await bleState.rxChar.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+        } else {
+          await bleState.rxChar.writeValue(new Uint8Array([CMD_GET_CONTACTS]));
+        }
+      }
+      return snapshotStatus();
+
+    case 'ble_send_and_wait':
+      return await sendAndWait(
+        String(request?.line ?? ''),
+        request?.seq ?? 1,
+        typeof request?.timeoutMs === 'number' ? request.timeoutMs : 12000,
+      );
+
+    default:
+      throw new Error(`Unsupported BLE bridge op: ${op}`);
+  }
+}

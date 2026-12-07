@@ -4,7 +4,7 @@ import {
   type BbsGameState,
   CHESS_GLYPHS,
   MockTransport,
-  WebBleTransport,
+  NativeBleTransport,
   expandCheckersBoard,
   expandChessFen,
   utf8Decode,
@@ -14,11 +14,20 @@ import {
 export const grants = 'device.bluetooth purpose.bluetooth';
 
 const mockTransport = new MockTransport({ latencyMs: 0 });
-const bleTransport = new WebBleTransport();
+const nativeBleTransport = new NativeBleTransport();
 const client = new BbsClient(mockTransport);
 
 let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
 let lastLinkError = '';
+
+interface NativeBleSnapshot {
+  supported?: boolean;
+  connected?: boolean;
+  mode?: string;
+  deviceName?: string;
+  selectedContactPk?: string;
+  contacts?: { pkHex: string; name: string }[];
+}
 
 function buildBoardRows(game: BbsGameState) {
   const cells =
@@ -70,23 +79,42 @@ function gameStatusLabel(status: number): string {
 }
 
 const sources: Sources = {
-  bbsStatus: async (): Promise<Result<'bbsStatus'>> => {
-    const isBle = client.transport === bleTransport && bleTransport.status === 'connected';
-    const hasBleTarget = isBle && bleTransport.getTargetContact().length > 0;
+  bbsStatus: async (_args, _store, _storage, native): Promise<Result<'bbsStatus'>> => {
+    let bleSnap: NativeBleSnapshot = { supported: false, connected: false };
+    if (native?.available) {
+      native.watch('ble');
+      try {
+        bleSnap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
+      } catch {
+        // Keep defaults if page module is temporarily unavailable
+      }
+    }
+
+    const bleSupported = Boolean(bleSnap.supported);
+    const bleConnected = Boolean(bleSnap.connected);
+    nativeBleTransport.setConnected(bleConnected);
+    if (!bleConnected && client.transport === nativeBleTransport) {
+      client.setTransport(mockTransport);
+    }
+
+    const isBle = client.transport === nativeBleTransport && bleConnected;
+    const selectedContactPk = isBle ? String(bleSnap.selectedContactPk ?? '') : 'b0b0b0b0b001';
+    const hasBleTarget = isBle && selectedContactPk.length > 0;
     const contacts = isBle
-      ? bleTransport.getContacts().map((c) => ({ pkHex: c.pkHex, name: c.name }))
+      ? (bleSnap.contacts ?? []).map((c) => ({ pkHex: String(c.pkHex), name: String(c.name) }))
       : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater-BBS (Demo)' }];
+    const bleLabel = `BLE (${bleSnap.mode || 'modem'})`;
 
     if (isBle && !hasBleTarget) {
       return {
-        nodeName: bleTransport.deviceName || 'BLE Companion',
+        nodeName: bleSnap.deviceName || 'BLE Companion',
         motd: 'Connected via BLE. Select a Repeater contact to sync BBS.',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
-        transportLabel: `BLE (${bleTransport.mode})`,
+        transportLabel: bleLabel,
         isBle: true,
-        bleSupported: WebBleTransport.isSupported(),
+        bleSupported,
         selectedContactPk: '',
         contacts,
         telemetryLine: 'Waiting for Repeater contact selection',
@@ -109,22 +137,30 @@ const sources: Sources = {
       unreadMail: info.unreadMail,
       pendingTurns: info.pendingTurns,
       boardsCount: info.boardsCount,
-      transportLabel: isBle ? `BLE (${bleTransport.mode})` : 'Demo Offline',
+      transportLabel: isBle ? bleLabel : 'Demo Offline',
       isBle,
-      bleSupported: WebBleTransport.isSupported(),
-      selectedContactPk: isBle ? bleTransport.getTargetContact() : 'b0b0b0b0b001',
+      bleSupported,
+      selectedContactPk,
       contacts,
       telemetryLine,
       linkError: lastLinkError,
     };
   },
 
-  connectBleLink: async (): Promise<Result<'connectBleLink'>> => {
+  connectBleLink: async (_args, _store, _storage, native): Promise<Result<'connectBleLink'>> => {
     lastLinkError = '';
+    if (!native?.available) {
+      lastLinkError = 'Native BLE bridge is unavailable.';
+      return { ok: false, error: lastLinkError };
+    }
     try {
-      await bleTransport.connect();
-      client.setTransport(bleTransport);
-      return { ok: true, error: '' };
+      const res = (await native.later({ op: 'ble_connect' })) as NativeBleSnapshot;
+      const connected = Boolean(res?.connected);
+      nativeBleTransport.setConnected(connected);
+      if (connected) {
+        client.setTransport(nativeBleTransport);
+      }
+      return { ok: connected, error: '' };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'BLE connection cancelled or failed.';
       lastLinkError = msg;
@@ -132,18 +168,25 @@ const sources: Sources = {
     }
   },
 
-  useDemoLink: async (): Promise<Result<'useDemoLink'>> => {
+  useDemoLink: async (_args, _store, _storage, native): Promise<Result<'useDemoLink'>> => {
     lastLinkError = '';
-    if (bleTransport.status === 'connected') {
-      await bleTransport.disconnect();
+    if (native?.available) {
+      try {
+        await native.later({ op: 'ble_disconnect' });
+      } catch {
+        // Ignore disconnect errors when switching back to demo
+      }
     }
+    nativeBleTransport.setConnected(false);
     client.setTransport(mockTransport);
     await client.connect();
     return { ok: true, error: '' };
   },
 
-  selectBleContact: async ([pkHex]): Promise<Result<'selectBleContact'>> => {
-    bleTransport.setTargetContact(pkHex);
+  selectBleContact: async ([pkHex], _store, _storage, native): Promise<Result<'selectBleContact'>> => {
+    if (native?.available) {
+      await native.later({ op: 'ble_select_contact', pkHex });
+    }
     return { ok: true, error: '' };
   },
 
@@ -413,5 +456,7 @@ const sources: Sources = {
   },
 };
 
-export const answer: Answer = (source, args, store, storage, native) =>
-  sources[source](args, store, storage, native);
+export const answer: Answer = (source, args, store, storage, native) => {
+  nativeBleTransport.setInvoker(native?.available ? (req) => native.later(req) : null);
+  return sources[source](args, store, storage, native);
+};

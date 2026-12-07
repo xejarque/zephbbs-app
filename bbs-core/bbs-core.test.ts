@@ -5,6 +5,7 @@ import {
   MODEM_EVT_CONTACTS,
   MODEM_EVT_RX_DM,
   MockTransport,
+  NativeBleTransport,
   base64Decode,
   base64Encode,
   crc16Ccitt,
@@ -211,5 +212,27 @@ describe('BbsClient + MockTransport', () => {
     await client.mediaDelete(createdId);
     const afterDel = await client.mediaList();
     expect(afterDel.some((m) => m.id === createdId)).toBe(false);
+  });
+
+  test('NativeBleTransport sends @B1: frames via native invoker and emits reply', async () => {
+    const bridge = new NativeBleTransport();
+    const seen: Record<string, unknown>[] = [];
+    bridge.setInvoker(async (req) => {
+      seen.push(req);
+      if (req.op === 'ble_connect') return { connected: true };
+      if (req.op === 'ble_send_and_wait') {
+        return {
+          ok: true,
+          line: `@B1:OK:${req.seq}:1/1:v=1;lang=en;acc=open;mail=0;turn=0;b=1;n=CompanionBBS;m=Live`,
+        };
+      }
+      return {};
+    });
+
+    const client = new BbsClient(bridge);
+    const info = await client.hello();
+    expect(info.nodeName).toBe('CompanionBBS');
+    expect(info.motd).toBe('Live');
+    expect(seen.some((r) => r.op === 'ble_send_and_wait')).toBe(true);
   });
 });
