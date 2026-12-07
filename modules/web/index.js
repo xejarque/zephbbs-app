@@ -172,7 +172,13 @@ async function connectBle() {
   }
 
   const dev = await navigator.bluetooth.requestDevice({
-    acceptAllDevices: true,
+    filters: [
+      { services: [BBS_SVC_UUID] },
+      { services: [NUS_SVC_UUID] },
+      { namePrefix: 'MeshCore' },
+      { namePrefix: 'ZephCore' },
+      { namePrefix: 'Zephta' },
+    ],
     optionalServices: [BBS_SVC_UUID, NUS_SVC_UUID],
   });
 

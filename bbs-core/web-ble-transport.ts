@@ -47,9 +47,15 @@ interface BluetoothDeviceLike {
   gatt?: GattServerLike;
 }
 
+interface BluetoothScanFilterLike {
+  services?: string[];
+  namePrefix?: string;
+}
+
 interface NavigatorBluetoothLike {
   requestDevice(options: {
     acceptAllDevices?: boolean;
+    filters?: BluetoothScanFilterLike[];
     optionalServices?: string[];
   }): Promise<BluetoothDeviceLike>;
 }
@@ -117,7 +123,13 @@ export class WebBleTransport implements BbsTransport {
 
     try {
       const dev = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
+        filters: [
+          { services: [BBS_SVC_UUID] },
+          { services: [NUS_SVC_UUID] },
+          { namePrefix: 'MeshCore' },
+          { namePrefix: 'ZephCore' },
+          { namePrefix: 'Zephta' },
+        ],
         optionalServices: [BBS_SVC_UUID, NUS_SVC_UUID],
       });
       if (!dev.gatt) throw new Error('Selected BLE device has no GATT server.');
