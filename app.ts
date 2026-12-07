@@ -20,6 +20,11 @@ const client = new BbsClient(mockTransport, { timeoutMs: 45000 });
 let lastDoorReply = 'Pick Wordle, Hangman, or Blackjack below.';
 let lastLinkError = '';
 let lastLinkInfo = '';
+let bleReadyForB1 = false;
+
+function isBleNotReady(): boolean {
+  return client.transport === nativeBleTransport && !bleReadyForB1;
+}
 
 interface NativeBleSnapshot {
   supported?: boolean;
@@ -27,7 +32,9 @@ interface NativeBleSnapshot {
   mode?: string;
   deviceName?: string;
   selectedContactPk?: string;
+  selectedContactName?: string;
   syncingContacts?: boolean;
+  syncProgressText?: string;
   bleTrace?: string;
   contacts?: { pkHex: string; name: string }[];
 }
@@ -103,7 +110,12 @@ const sources: Sources = {
 
     const isBle = client.transport === nativeBleTransport && bleConnected;
     const selectedContactPk = isBle ? String(bleSnap.selectedContactPk ?? '') : 'b0b0b0b0b001';
+    const selectedContactName = isBle
+      ? String(bleSnap.selectedContactName ?? '')
+      : 'V43-Repeater-BBS (Demo)';
     const hasBleTarget = isBle && selectedContactPk.length > 0;
+    bleReadyForB1 = isBle && !syncingContacts && hasBleTarget;
+    const syncProgressText = String(bleSnap.syncProgressText ?? '');
     const contacts = isBle
       ? (bleSnap.contacts ?? []).map((c) => ({ pkHex: String(c.pkHex), name: String(c.name) }))
       : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater-BBS (Demo)' }];
@@ -113,7 +125,7 @@ const sources: Sources = {
       return {
         nodeName: bleSnap.deviceName || 'BLE Companion',
         motd: syncingContacts
-          ? 'Syncing contact table from Companion...'
+          ? syncProgressText || 'Syncing contact table from Companion...'
           : 'Connected via BLE. Select a BBS contact to sync.',
         unreadMail: 0,
         pendingTurns: 0,
@@ -122,11 +134,13 @@ const sources: Sources = {
         isBle: true,
         bleSupported,
         syncingContacts,
+        syncProgressText,
         totalContactsCount: contacts.length,
         selectedContactPk,
+        selectedContactName,
         contacts,
         telemetryLine: syncingContacts
-          ? `Received ${contacts.length} contacts so far...`
+          ? syncProgressText || `Received ${contacts.length} contacts so far...`
           : 'Waiting for Repeater BBS contact selection',
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
@@ -166,8 +180,10 @@ const sources: Sources = {
         isBle,
         bleSupported,
         syncingContacts: false,
+        syncProgressText: '',
         totalContactsCount: contacts.length,
         selectedContactPk,
+        selectedContactName,
         contacts,
         telemetryLine,
         linkError: lastLinkError,
@@ -187,8 +203,10 @@ const sources: Sources = {
         isBle,
         bleSupported,
         syncingContacts: false,
+        syncProgressText: '',
         totalContactsCount: contacts.length,
         selectedContactPk,
+        selectedContactName,
         contacts,
         telemetryLine: 'No @B1: reply from selected contact',
         linkError: lastLinkError || errMsg,
@@ -209,6 +227,7 @@ const sources: Sources = {
       const res = (await native.later({ op: 'ble_connect' })) as NativeBleSnapshot;
       const connected = Boolean(res?.connected);
       nativeBleTransport.setConnected(connected);
+      bleReadyForB1 = Boolean(connected && !res?.syncingContacts && res?.selectedContactPk);
       if (connected) {
         client.setTransport(nativeBleTransport);
       }
@@ -223,6 +242,7 @@ const sources: Sources = {
   useDemoLink: async (_args, _store, _storage, native): Promise<Result<'useDemoLink'>> => {
     lastLinkError = '';
     lastLinkInfo = '';
+    bleReadyForB1 = false;
     if (native?.available) {
       try {
         await native.later({ op: 'ble_disconnect' });
@@ -240,7 +260,8 @@ const sources: Sources = {
     lastLinkError = '';
     lastLinkInfo = '';
     if (native?.available) {
-      await native.later({ op: 'ble_select_contact', pkHex });
+      const res = (await native.later({ op: 'ble_select_contact', pkHex })) as NativeBleSnapshot;
+      bleReadyForB1 = Boolean(res?.connected && !res?.syncingContacts && res?.selectedContactPk);
     }
     return { ok: true, error: '' };
   },
@@ -248,6 +269,7 @@ const sources: Sources = {
   refreshBleContacts: async (_args, _store, _storage, native): Promise<Result<'refreshBleContacts'>> => {
     lastLinkError = '';
     lastLinkInfo = '';
+    bleReadyForB1 = false;
     if (native?.available) {
       await native.later({ op: 'ble_refresh_contacts' });
     }
@@ -273,6 +295,7 @@ const sources: Sources = {
   },
 
   loadBoards: async (): Promise<Result<'loadBoards'>> => {
+    if (isBleNotReady()) return [];
     const boards = await client.listBoards();
     return boards.map((b) => ({
       id: String(b.id),
@@ -282,6 +305,7 @@ const sources: Sources = {
   },
 
   loadBulletins: async (): Promise<Result<'loadBulletins'>> => {
+    if (isBleNotReady()) return [];
     const items = await client.listBulletins();
     return items.map((b) => ({
       id: String(b.id),
@@ -291,7 +315,7 @@ const sources: Sources = {
   },
 
   loadBulletinDetail: async ([bulletinId]): Promise<Result<'loadBulletinDetail'>> => {
-    if (!bulletinId) return { id: '', title: '', body: '' };
+    if (!bulletinId || isBleNotReady()) return { id: '', title: '', body: '' };
     const detail = await client.readBulletin(Number(bulletinId));
     return {
       id: String(detail.id),
@@ -301,7 +325,7 @@ const sources: Sources = {
   },
 
   loadBoardPosts: async ([boardId]): Promise<Result<'loadBoardPosts'>> => {
-    if (!boardId) return [];
+    if (!boardId || isBleNotReady()) return [];
     const id = Number(boardId);
     const posts = await client.readBoard(id);
     return posts.map((p) => ({
@@ -324,6 +348,7 @@ const sources: Sources = {
   },
 
   loadMail: async (): Promise<Result<'loadMail'>> => {
+    if (isBleNotReady()) return [];
     const list = await client.listMail();
     return list.map((m) => ({
       id: String(m.id),
@@ -367,6 +392,7 @@ const sources: Sources = {
   },
 
   loadGames: async (): Promise<Result<'loadGames'>> => {
+    if (isBleNotReady()) return [];
     const list = await client.listGames();
     return list.map((g) => ({
       id: String(g.id),
@@ -441,6 +467,7 @@ const sources: Sources = {
   },
 
   loadDoorsPanel: async (): Promise<Result<'loadDoorsPanel'>> => {
+    if (isBleNotReady()) return { lastReply: lastDoorReply, hof: [] };
     const hof = await client.listHof();
     return {
       lastReply: lastDoorReply,
@@ -459,6 +486,17 @@ const sources: Sources = {
   },
 
   loadFeeds: async (): Promise<Result<'loadFeeds'>> => {
+    if (isBleNotReady()) {
+      return {
+        weatherLoc: '-',
+        tempText: '-',
+        windText: '-',
+        solarSummary: '-',
+        bandsSummary: '-',
+        newsSource: '-',
+        headlines: [],
+      };
+    }
     const snap = await client.feeds();
     const tempC = (snap.weather.tempTenthsC / 10).toFixed(1);
     const windKmh = (snap.weather.windTenthsKmh / 10).toFixed(1);
@@ -474,6 +512,7 @@ const sources: Sources = {
   },
 
   loadMediaList: async (): Promise<Result<'loadMediaList'>> => {
+    if (isBleNotReady()) return [];
     const items = await client.mediaList();
     return items.map((m) => ({
       id: String(m.id),
@@ -485,7 +524,7 @@ const sources: Sources = {
   },
 
   downloadMedia: async ([mediaId]): Promise<Result<'downloadMedia'>> => {
-    if (!mediaId) {
+    if (!mediaId || isBleNotReady()) {
       return {
         id: '',
         title: '',
@@ -495,6 +534,7 @@ const sources: Sources = {
         crcHex: '0000',
         crcOk: false,
         preview: '',
+        previewLines: [],
       };
     }
     const dl = await client.mediaDownload(Number(mediaId));
@@ -511,6 +551,10 @@ const sources: Sources = {
       crcHex: dl.actualCrcHex,
       crcOk: dl.crcOk,
       preview,
+      previewLines: preview.split('\n').map((text, idx) => ({
+        id: String(idx),
+        text: (text || ' ').replace(/ /g, '\u00a0'),
+      })),
     };
   },
 

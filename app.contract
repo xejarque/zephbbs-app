@@ -30,8 +30,10 @@ shape BbsStatus
   isBle: bool
   bleSupported: bool
   syncingContacts: bool
+  syncProgressText: string
   totalContactsCount: number
   selectedContactPk: string
+  selectedContactName: string
   contacts: BleContact[]
   telemetryLine: string
   linkError: string
@@ -128,6 +130,10 @@ shape MediaItem
   chunks: number
   title: string
 
+shape PreviewLine
+  id: string
+  text: string
+
 shape MediaDownloaded
   id: string
   title: string
@@ -137,6 +143,7 @@ shape MediaDownloaded
   crcHex: string
   crcOk: bool
   preview: string
+  previewLines: PreviewLine[]
 
 fn boardTitle(boards: Board[], id: string): string = match first(boards.filter(b => b.id == id)) { case some(b) => `#${b.name}`, case none => `Board #${id}` }
 
@@ -182,6 +189,7 @@ component App
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
 
   mutation linkChanged as shape OpReply refreshes status, boards, bulletins
+  mutation contactPicked as shape OpReply refreshes status, boards, bulletins then afterContactPicked
   mutation advertSent as shape OpReply refreshes status
   mutation sentPost as shape OpReply refreshes posts, boards then afterPost
   mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
@@ -236,7 +244,11 @@ component App
     send linkChanged = useDemoLink()
 
   action pickBleContact(pkHex: string)
-    send linkChanged = selectBleContact(pkHex)
+    send contactPicked = selectBleContact(pkHex)
+
+  action afterContactPicked
+    if top(nav).name == "link"
+      nav = back(nav)
 
   action resyncContacts
     send linkChanged = refreshBleContacts()
@@ -269,6 +281,12 @@ component App
 
   action openMailCompose
     mailTo = ""
+    mailBody = ""
+    mailError = ""
+    nav = push(nav, "/mail-compose")
+
+  action replyToMail(to: string)
+    mailTo = to
     mailBody = ""
     mailError = ""
     nav = push(nav, "/mail-compose")
@@ -403,9 +421,35 @@ component App
                     button press=refreshAll aria-label="Refresh BBS" testId="refresh-bbs"
                       image "symbol:refresh"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged)
+                    if status.isBle and status.syncingContacts
+                      section
+                        BusyBanner(label=(status.syncProgressText != "" ? status.syncProgressText : "Syncing contacts from Companion..."))
+                    else if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged) or pending(contactPicked)
                       section
                         BusyBanner(label="Contacting BBS over LoRa...")
+                    if not status.isBle
+                      section
+                        header
+                          text "Radio Link"
+                        button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="home-connect-ble"
+                          image "symbol:radio" aria-hidden=true
+                          column flex=1 min-width=0 gap=2
+                            text (status.bleSupported ? "Connect Companion" : "Web Bluetooth Unavailable")
+                            text "Pair MeshCore radio via Web Bluetooth" font="-exact-footnote" color="-exact-secondary-label"
+                          if status.bleSupported
+                            Badge(label="BLE", tint=some("-exact-system-blue"))
+                        footer
+                          text "Connect via Web Bluetooth, or explore the Offline Demo below."
+                    else if not status.syncingContacts and status.selectedContactPk == ""
+                      section
+                        header
+                          text "Repeater BBS Required"
+                        button press=openLinkSheet testId="home-pick-bbs"
+                          image "symbol:radio" aria-hidden=true
+                          column flex=1 min-width=0 gap=2
+                            text "Select Repeater BBS"
+                            text "Pick a BBS repeater from your synced contacts" font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron"
                     section
                       header
                         text "Node Status"
@@ -446,16 +490,16 @@ component App
                       image "symbol:close"
                     text "BBS Link" role="heading"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if status.syncingContacts or pending(linkChanged) or pending(status) or pending(advertSent)
+                    if status.syncingContacts or pending(linkChanged) or pending(contactPicked) or pending(status) or pending(advertSent)
                       section
-                        BusyBanner(label=(status.syncingContacts ? "Syncing contacts from Companion..." : pending(advertSent) ? "Sending zero-hop advert from Companion..." : "Connecting / talking to BBS over LoRa..."))
+                        BusyBanner(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Syncing contacts from Companion...") : pending(advertSent) ? "Sending zero-hop advert from Companion..." : "Connecting / talking to BBS over LoRa..."))
                     section
                       header
                         text "Transport"
-                      row
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Mode"
                         text status.transportLabel testId="link-mode"
-                      row
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Telemetry"
                         text status.telemetryLine font="-exact-footnote" color="-exact-secondary-label" testId="link-telemetry"
                       if status.linkInfo != ""
@@ -471,26 +515,32 @@ component App
                     section
                       header
                         text "Switch Link"
-                      button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
-                        image "symbol:radio" aria-hidden=true
-                        text (status.bleSupported ? "Connect Companion via Web Bluetooth" : "Web Bluetooth Unavailable")
                       if status.isBle
+                        button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
+                          image "symbol:radio" aria-hidden=true
+                          text "Switch / Reconnect Companion"
                         button press=triggerCompanionAdvert disabled=(pending(advertSent) or status.syncingContacts) testId="btn-send-advert"
                           image "symbol:radio" aria-hidden=true
                           text "Send Companion Advert (Zero-Hop)"
-                      button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
-                        image "symbol:refresh" aria-hidden=true
-                        text "Use Offline Demo Simulator"
+                        button press=switchDemo disabled=pending(linkChanged) testId="btn-demo-mode"
+                          image "symbol:refresh" aria-hidden=true
+                          text "Disconnect (Use Offline Demo)"
+                      else
+                        button press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) testId="btn-connect-ble"
+                          image "symbol:radio" aria-hidden=true
+                          text (status.bleSupported ? "Connect Companion via Web Bluetooth" : "Web Bluetooth Unavailable")
+                          if status.bleSupported
+                            Badge(label="BLE", tint=some("-exact-system-blue"))
                     section
                       header
                         text `Target Repeater Contacts (${filteredContacts.length} shown / ${status.totalContactsCount} total)`
                       if status.syncingContacts
                         row
-                          text "Syncing contacts from Companion..." color="-exact-secondary-label" testId="syncing-contacts"
+                          text (status.syncProgressText != "" ? status.syncProgressText : "Syncing contacts from Companion...") color="-exact-secondary-label" testId="syncing-contacts"
                       if status.isBle and not status.syncingContacts
                         button press=resyncContacts disabled=pending(linkChanged) testId="btn-resync-contacts"
                           image "symbol:refresh" aria-hidden=true
-                          text "Refresh Contacts from Companion"
+                          text "Full Resync Contacts (Clear Cache)"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Only BBS contacts"
                         input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Only BBS contacts" testId="filter-bbs-only"
@@ -607,6 +657,8 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text `From ${mailDetail.from}` role="heading" aria-level=2 flex=1 testId="mail-detail-from"
+                    button press=replyToMail(mailDetail.from) aria-label="Reply" testId="mail-reply"
+                      image "symbol:compose"
                     button press=removeMail(e.params.id) destructive=true aria-label="Delete Mail" testId="mail-delete"
                       image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -829,10 +881,10 @@ component App
                         text "Transfer Verification"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Integrity"
-                        Badge(label=(mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH"), tint=(mediaDetail.crcOk ? some("-exact-system-green") : some("-exact-system-red")))
-                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                        text "Status"
-                        text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") testId="media-crc"
+                        row gap=6 align-items="center"
+                          if mediaDetail.crcOk
+                            image "symbol:checkmark" color="-exact-system-green" aria-hidden=true
+                          text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") color=(mediaDetail.crcOk ? "-exact-label" : "-exact-system-red") testId="media-crc"
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
                         text "Author"
                         text mediaDetail.author testId="media-author"
@@ -843,7 +895,9 @@ component App
                       header
                         text "Preview"
                       row padding-top=10 padding-bottom=10
-                        text mediaDetail.preview font-family="monospace" flex=1 min-width=0 testId="media-preview"
+                        column gap=0 flex=1 min-width=0 testId="media-preview"
+                          for line in mediaDetail.previewLines key=line.id
+                            text line.text font-family="monospace"
 
               if e.name == "mediaUpload"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0

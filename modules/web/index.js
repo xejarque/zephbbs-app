@@ -24,6 +24,7 @@ const CMD_SEND_TXT_MSG = 0x02;
 const CMD_GET_CONTACTS = 0x04;
 const CMD_SEND_SELF_ADVERT = 0x07;
 const CMD_SYNC_NEXT_MSG = 0x0a;
+const PACKET_CONTACT_START = 0x02;
 const PACKET_CONTACT = 0x03;
 const PACKET_CONTACT_END = 0x04;
 const PACKET_SELF_INFO = 0x05;
@@ -47,14 +48,78 @@ const bleState = {
   mode: 'ble-modem', // 'ble-modem' | 'ble-nus'
   device: null,
   deviceName: '',
+  selfKeyHex: '',
   rxChar: null,
   contacts: [], // { pkHex, type, name }[]
   selectedContactPk: '',
+  lastMod: 0,
   syncingContacts: false,
+  syncExpected: 0,
+  syncReceived: 0,
+  incrementalSync: false,
   msgWaitingPending: false,
   trace: [], // last 6 non-contact TX/RX events
   pendingSeq: new Map(), // seqStr -> { resolve, reject, timer }
 };
+
+function readLe32(u8, off) {
+  return (
+    ((u8[off] | (u8[off + 1] << 8) | (u8[off + 2] << 16) | (u8[off + 3] << 24)) >>> 0)
+  );
+}
+
+function isBbsContact(c) {
+  return /\bBBS\b/i.test(c?.name || '');
+}
+
+function cacheKey(keyHex) {
+  return `zephbbs_ble_cache_${keyHex}`;
+}
+
+function loadCompanionCache(keyHex) {
+  if (!keyHex || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(cacheKey(keyHex));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.contacts)) return null;
+    return {
+      lastMod: typeof parsed.lastMod === 'number' ? parsed.lastMod : 0,
+      selectedContactPk: typeof parsed.selectedContactPk === 'string' ? parsed.selectedContactPk : '',
+      contacts: parsed.contacts.filter((c) => c && typeof c.pkHex === 'string' && typeof c.name === 'string'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveCompanionCache() {
+  if (!bleState.selfKeyHex || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      cacheKey(bleState.selfKeyHex),
+      JSON.stringify({
+        lastMod: bleState.lastMod,
+        selectedContactPk: bleState.selectedContactPk,
+        contacts: bleState.contacts,
+      }),
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function formatSyncProgress() {
+  if (!bleState.syncingContacts) return '';
+  const bbsFound = bleState.contacts.filter(isBbsContact).length;
+  if (bleState.incrementalSync) {
+    return `Checking new contacts (${bleState.contacts.length} cached · ${bbsFound} BBS)...`;
+  }
+  if (bleState.syncExpected > 0) {
+    return `Syncing contacts: ${bleState.syncReceived} / ${bleState.syncExpected} (${bbsFound} BBS found)...`;
+  }
+  return `Syncing contacts (${bleState.syncReceived} received · ${bbsFound} BBS found)...`;
+}
 
 function pushTrace(entry) {
   bleState.trace.push(entry);
@@ -96,9 +161,13 @@ function upsertContact(contact) {
 
 function finishContactSync() {
   bleState.syncingContacts = false;
+  bleState.incrementalSync = false;
   if (!bleState.selectedContactPk) {
-    const bbs = bleState.contacts.find((c) => /\bBBS\b/i.test(c.name || ''));
-    if (bbs) bleState.selectedContactPk = bbs.pkHex;
+    const bbs = bleState.contacts.find(isBbsContact);
+    if (bbs) {
+      bleState.selectedContactPk = bbs.pkHex;
+      saveCompanionCache();
+    }
   }
   notifyChanged('ble');
   bleState.msgWaitingPending = false;
@@ -159,9 +228,45 @@ function handleNusPacket(u8) {
   const code = u8[0];
   if (code === PACKET_SELF_INFO) {
     pushTrace(`RX SELF (${u8.length}B)`);
+    bleState.selfKeyHex = u8.length >= 12 ? bytesToHex(u8.subarray(4, 12)) : bleState.deviceName;
+    const cached = loadCompanionCache(bleState.selfKeyHex);
+    if (cached && cached.contacts.length > 0) {
+      bleState.contacts = cached.contacts.map((c) => ({ ...c }));
+      bleState.lastMod = cached.lastMod;
+      if (
+        cached.selectedContactPk &&
+        bleState.contacts.some((c) => c.pkHex === cached.selectedContactPk)
+      ) {
+        bleState.selectedContactPk = cached.selectedContactPk;
+      } else {
+        bleState.selectedContactPk = bleState.contacts.find(isBbsContact)?.pkHex || '';
+      }
+    }
     bleState.syncingContacts = true;
+    bleState.syncReceived = 0;
+    bleState.syncExpected = 0;
     bleState.msgWaitingPending = false;
-    void writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
+    if (bleState.lastMod > 0 && bleState.contacts.length > 0) {
+      bleState.incrementalSync = true;
+      const lm = bleState.lastMod >>> 0;
+      void writeGatt(
+        new Uint8Array([
+          CMD_GET_CONTACTS,
+          lm & 0xff,
+          (lm >> 8) & 0xff,
+          (lm >> 16) & 0xff,
+          (lm >> 24) & 0xff,
+        ]),
+      );
+      pushTrace(`TX GET_CONTACTS since=${lm}`);
+    } else {
+      bleState.incrementalSync = false;
+      void writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
+    }
+    notifyChanged('ble');
+  } else if (code === PACKET_CONTACT_START && u8.length >= 5) {
+    bleState.syncExpected = readLe32(u8, 1);
+    bleState.syncReceived = 0;
     notifyChanged('ble');
   } else if (code === PACKET_CONTACT && u8.length >= 132) {
     const pkHex = bytesToHex(u8.subarray(1, 7));
@@ -170,7 +275,19 @@ function handleNusPacket(u8) {
     while (end < 132 && u8[end] !== 0) end++;
     const name = decoder.decode(u8.subarray(100, end)) || pkHex;
     upsertContact({ pkHex, type, name });
+    bleState.syncReceived++;
+    if (isBbsContact({ name }) || bleState.syncReceived % 40 === 0) {
+      notifyChanged('ble');
+    }
   } else if (code === PACKET_CONTACT_END) {
+    if (u8.length >= 5) {
+      const endLm = readLe32(u8, 1);
+      if (endLm > bleState.lastMod) {
+        bleState.lastMod = endLm;
+      }
+    }
+    bleState.incrementalSync = false;
+    saveCompanionCache();
     pushTrace(`RX CONTACTS_END (${bleState.contacts.length})`);
     finishContactSync();
   } else if (code === PUSH_MSG_WAITING) {
@@ -213,13 +330,17 @@ function snapshotStatus() {
     if (aBbs !== bBbs) return aBbs - bBbs;
     return (a.name || '').localeCompare(b.name || '');
   });
+  const selectedContactName =
+    bleState.contacts.find((c) => c.pkHex === bleState.selectedContactPk)?.name ?? '';
   return {
     supported,
     connected: bleState.connected,
     mode: bleState.mode,
     deviceName: bleState.deviceName,
     selectedContactPk: bleState.selectedContactPk,
+    selectedContactName,
     syncingContacts: bleState.syncingContacts,
+    syncProgressText: formatSyncProgress(),
     bleTrace: bleState.trace.join(' | '),
     contacts: sorted.map((c) => ({ pkHex: c.pkHex, name: c.name })),
   };
@@ -235,9 +356,14 @@ function cleanupDisconnect() {
   bleState.rxChar = null;
   bleState.device = null;
   bleState.deviceName = '';
+  bleState.selfKeyHex = '';
   bleState.contacts = [];
   bleState.selectedContactPk = '';
+  bleState.lastMod = 0;
   bleState.syncingContacts = false;
+  bleState.syncExpected = 0;
+  bleState.syncReceived = 0;
+  bleState.incrementalSync = false;
   bleState.msgWaitingPending = false;
   bleState.trace = [];
   notifyChanged('ble');
@@ -266,9 +392,14 @@ async function connectBle() {
   const server = await dev.gatt.connect();
   bleState.device = dev;
   bleState.deviceName = dev.name || 'Companion';
+  bleState.selfKeyHex = '';
   bleState.contacts = [];
   bleState.selectedContactPk = '';
+  bleState.lastMod = 0;
   bleState.syncingContacts = true;
+  bleState.syncExpected = 0;
+  bleState.syncReceived = 0;
+  bleState.incrementalSync = false;
   bleState.msgWaitingPending = false;
   bleState.trace = ['CONNECT'];
 
@@ -400,14 +531,20 @@ export async function later(request) {
 
     case 'ble_select_contact':
       bleState.selectedContactPk = String(request?.pkHex ?? '');
+      saveCompanionCache();
       notifyChanged('ble');
       return snapshotStatus();
 
     case 'ble_refresh_contacts':
       if (bleState.connected && bleState.rxChar) {
         bleState.contacts = [];
+        bleState.lastMod = 0;
         bleState.syncingContacts = true;
+        bleState.syncReceived = 0;
+        bleState.syncExpected = 0;
+        bleState.incrementalSync = false;
         bleState.msgWaitingPending = false;
+        saveCompanionCache();
         notifyChanged('ble');
         if (bleState.mode === 'ble-modem') {
           await writeGatt(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
