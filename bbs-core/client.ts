@@ -436,8 +436,9 @@ export class BbsClient {
     return res.payload;
   }
 
-  async listHof(): Promise<BbsHofEntry[]> {
-    const res = await this.requireOk('LIST', 'hof:1');
+  async listHof(kind: 'doors' | 'chess' | 'checkers' = 'doors'): Promise<BbsHofEntry[]> {
+    const selector = kind === 'chess' ? 'chess' : kind === 'checkers' ? 'ck' : '1';
+    const res = await this.requireOk('LIST', `hof:${selector}`);
     if (!res.payload) return [];
     return res.payload.split('|').map((item) => {
       const colon = item.indexOf(':');
