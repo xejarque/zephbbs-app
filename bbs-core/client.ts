@@ -305,7 +305,7 @@ export class BbsClient {
     await this.transport.disconnect();
   }
 
-  async sendCommand(cmd: string, args?: string): Promise<B1Response> {
+  async sendCommand(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     if (!this.unsub || this.transport.status !== 'connected') {
       await this.connect();
     }
@@ -323,7 +323,7 @@ export class BbsClient {
         resolve(res);
       });
 
-      this.transport.sendLine(line).catch((err) => {
+      (sendLine ? sendLine(line) : this.transport.sendLine(line)).catch((err) => {
         clearTimeout(timer);
         this.pending.delete(seq);
         reject(err);
@@ -331,8 +331,8 @@ export class BbsClient {
     });
   }
 
-  private async requireOk(cmd: string, args?: string): Promise<B1Response> {
-    const res = await this.sendCommand(cmd, args);
+  private async requireOk(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
+    const res = await this.sendCommand(cmd, args, sendLine);
     if (!res.ok) {
       throw new Error(`${cmd} failed: ${res.payload || 'ERR'}`);
     }
@@ -460,9 +460,12 @@ export class BbsClient {
   }
 
   async listMail(page = 1): Promise<BbsMailItem[]> {
-    const res = await this.requireOk('LIST', `mail:${page}`);
-    if (!res.payload) return [];
-    return res.payload.split('|').map((item) => {
+    return (await this.listMailPage(page)).entries;
+  }
+
+  async listMailPage(page = 1, sendLine?: BbsTransport['sendLine']): Promise<{ page: number; totalPages: number; entries: BbsMailItem[] }> {
+    const res = await this.requireOk('LIST', `mail:${page}`, sendLine);
+    const entries = res.payload ? res.payload.split('|').map((item) => {
       const m = item.match(/^(\d+)([*_])(.*)$/);
       if (!m) return { id: 0, unread: false, from: 'unknown', preview: item };
       const id = Number(m[1]);
@@ -475,7 +478,8 @@ export class BbsClient {
         from: colon >= 0 ? rest.slice(0, colon) : 'anon',
         preview: colon >= 0 ? rest.slice(colon + 1) : rest,
       };
-    });
+    }) : [];
+    return { page: res.page, totalPages: res.totalPages, entries };
   }
 
   async readMail(id: number): Promise<BbsMailDetail> {
@@ -650,9 +654,14 @@ export class BbsClient {
   }
 
   async mediaList(page = 1): Promise<BbsMediaSummary[]> {
+    return (await this.mediaListPage(page)).items;
+  }
+
+  async mediaListPage(page = 1): Promise<{ page: number; totalPages: number; items: BbsMediaSummary[] }> {
     const res = await this.requireOk('MEDIA_LIST', String(page));
-    if (!res.payload) return [];
-    return res.payload.split('|').map((item) => {
+    const totalPages = Math.max(1, res.totalPages);
+    const served = Math.min(Math.max(1, res.page), totalPages);
+    const items = (res.payload ? res.payload.split('|') : []).map((item) => {
       const parts = item.split(':');
       return {
         id: Number(parts[0] ?? 0),
@@ -663,6 +672,7 @@ export class BbsClient {
         title: parts.slice(4).join(':'),
       };
     });
+    return { page: served, totalPages, items };
   }
 
   async mediaInfo(id: number): Promise<BbsMediaInfo> {

@@ -396,30 +396,12 @@ function cleanupDisconnect() {
   notifyChanged('ble-ready');
 }
 
-async function knownDevices() {
-  if (typeof navigator === 'undefined' || typeof navigator.bluetooth?.getDevices !== 'function') return [];
-  try {
-    return await navigator.bluetooth.getDevices();
-  } catch {
-    return [];
-  }
-}
-
-// A peripheral keeps one GATT link. A tab left open, or a link the page lost without
-// noticing, makes a fresh `gatt.connect()` fail with "Connection attempt failed".
+// A failed connection may recover on one retry, but only the selected
+// peripheral and the active attempt belong to this operation.
 async function connectGatt(dev, checkLink) {
-  if (!dev.gatt.connected) {
-    for (const other of await knownDevices()) {
-      if (other === dev || !other.gatt?.connected) continue;
-      try {
-        other.gatt.disconnect();
-      } catch {
-        // A device that refuses to close is still worth trying past.
-      }
-    }
-  }
   let lastError;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    checkLink();
     try {
       return await dev.gatt.connect();
     } catch (err) {
@@ -524,18 +506,25 @@ async function connectBle() {
   return snapshotStatus();
 }
 
-async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
+function checkContact(contactPk) {
+  if (contactPk !== bleState.selectedContactPk) {
+    throw new Error('El contacto del repetidor BBS cambió antes del envío.');
+  }
+}
+
+async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
   const checkLink = () => {
     if (connection !== connectionId) throw linkLost();
   };
   checkLink();
+  checkContact(contactPk);
   if (!bleState.connected || !bleState.rxChar) {
     throw new Error('El Companion no está conectado por Bluetooth.');
   }
   if (bleState.syncingContacts) {
     throw new Error('Esperá a que termine la sincronización de contactos y volvé a intentar.');
   }
-  if (!bleState.selectedContactPk) {
+  if (!contactPk) {
     throw new Error('Elegí primero el contacto del repetidor BBS.');
   }
 
@@ -551,10 +540,14 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
   void replyPromise.catch(() => {});
 
   try {
-    const pk = hexToBytes(bleState.selectedContactPk);
+    const pk = hexToBytes(contactPk);
     const txtBytes = encoder.encode(line);
     const tlen = bleState.mode === 'ble-modem' ? Math.min(255, txtBytes.length) : txtBytes.length;
-    pushTrace(`TX B1 (${tlen}B)`);
+    const beforeWrite = () => {
+      checkLink();
+      checkContact(contactPk);
+      pushTrace(`TX B1 (${tlen}B)`);
+    };
 
     if (bleState.mode === 'ble-modem') {
       const frame = new Uint8Array(8 + tlen);
@@ -562,7 +555,7 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
       frame.set(pk.subarray(0, 6), 1);
       frame[7] = tlen;
       frame.set(txtBytes.subarray(0, tlen), 8);
-      await writeGatt(frame, checkLink);
+      await writeGatt(frame, beforeWrite);
     } else {
       const frame = new Uint8Array(13 + txtBytes.length);
       const ts = Math.floor(Date.now() / 1000);
@@ -575,7 +568,7 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
       frame[6] = (ts >> 24) & 0xff;
       frame.set(pk.subarray(0, 6), 7);
       frame.set(txtBytes, 13);
-      await writeGatt(frame, checkLink);
+      await writeGatt(frame, beforeWrite);
     }
   } catch (err) {
     const pending = connection === connectionId && bleState.pendingSeq.get(seqKey);
@@ -591,8 +584,9 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection) {
   return { ok: true, line: replyLine };
 }
 
-function sendAndWait(line, seq, timeoutMs = 15000, connection = connectionId) {
-  const run = b1Queue.then(() => sendAndWaitOnce(line, seq, timeoutMs, connection));
+function sendAndWait(line, seq, timeoutMs = 15000, connection = connectionId, expectedContactPk = bleState.selectedContactPk) {
+  checkContact(expectedContactPk);
+  const run = b1Queue.then(() => sendAndWaitOnce(line, seq, timeoutMs, connection, expectedContactPk));
   b1Queue = run.catch(() => {});
   return run;
 }
@@ -661,6 +655,7 @@ export async function later(request) {
         request?.seq ?? 1,
         typeof request?.timeoutMs === 'number' ? request.timeoutMs : 12000,
         request?.connectionId,
+        request?.expectedContactPk,
       );
 
     default:

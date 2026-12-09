@@ -81,6 +81,9 @@ test "mail tab lists, reads, and sends private mail"
   tap "tab-mail"
   clock settle
   clock data
+  expect tree missing "mail-next"
+  expect tree missing "mail-prev"
+  expect tree missing "mail-page"
   tap "mail-1"
   clock settle
   clock data
@@ -97,6 +100,90 @@ test "mail tab lists, reads, and sends private mail"
   clock data
   clock settle
   expect tree has "mail-3"
+
+test "el correo pagina y conserva la página al leer y redactar" on web
+  clock data
+  tap "open-link"
+  clock settle
+  tap "btn-demo-mail"
+  clock data
+  clock settle
+  tap "link-close"
+  clock settle
+  tap "tab-mail"
+  clock settle
+  clock data
+  expect tree has "mail-8"
+  expect tree missing "mail-2"
+  expect state mailList.totalPages == 2
+  expect text "mail-page" == "Página 1 de 2"
+  expect name "mail-next" == "Página siguiente del correo"
+  expect tree missing "mail-prev"
+  tap "mail-next"
+  clock settle
+  clock data
+  expect text "mail-page" == "Página 2 de 2"
+  expect name "mail-prev" == "Página anterior del correo"
+  expect tree missing "mail-next"
+  expect tree missing "mail-8"
+  tap "mail-2"
+  clock settle
+  clock data
+  expect text "mail-detail-from" == "De EA3ZEP"
+  back
+  clock settle
+  clock data
+  expect text "mail-page" == "Página 2 de 2"
+  tap "open-mail-compose"
+  clock settle
+  tap "mail-compose-cancel"
+  clock settle
+  clock data
+  expect text "mail-page" == "Página 2 de 2"
+  tap "mail-prev"
+  clock settle
+  clock data
+  expect text "mail-page" == "Página 1 de 2"
+  expect tree has "mail-8"
+  tap "mail-next"
+  clock data
+  clock settle
+  tap "mail-2"
+  clock data
+  clock settle
+  tap "mail-delete"
+  clock data
+  clock settle
+  expect tree missing "mail-page"
+  expect tree has "mail-8"
+  tap "open-mail-compose"
+  clock settle
+  type "mail-to-input" "EA3ZEP"
+  type "mail-body-input" "Nuevo mensaje tras borrar"
+  tap "mail-compose-send"
+  clock data
+  clock settle
+  expect text "mail-page" == "Página 1 de 2"
+  expect tree has "mail-9"
+  expect tree missing "mail-prev"
+  tap "mail-next"
+  clock data
+  clock settle
+  tap "tab-boards"
+  clock settle
+  tap "open-link"
+  clock settle
+  tap "btn-demo-mail"
+  clock data
+  clock settle
+  tap "link-close"
+  clock settle
+  tap "tab-mail"
+  clock data
+  clock settle
+  expect tree has "mail-1"
+  expect tree missing "mail-8"
+  expect tree missing "mail-page"
 
 test "games tab creates chess match, plays e2e4, and runs doors"
   clock data
@@ -196,6 +283,35 @@ test "los juegos están en español y dejan intacto lo que llega del protocolo"
   expect text "game-title" == "Checkers #2"
   expect name "sq-a8" == "a8 vacía"
   expect name "sq-a1" == "a1 peón blanco"
+
+test "las opciones de partida conservan el lado tras un rival inválido"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "match-options"
+  tap "match-black"
+  type "match-opponent" "EA3:ZEP"
+  tap "match-checkers"
+  clock data
+  clock settle
+  expect text "match-error" == "Ingresá un indicativo o prefijo de clave pública válido."
+  expect text "match-side" == "Lado: Negras"
+  expect text "games-empty" == "Todavía no hay partidas activas."
+  tap "match-checkers"
+  clock data
+  clock settle
+  expect text "match-error" == "Ingresá un indicativo o prefijo de clave pública válido."
+  tap "match-user-EA3ZEP"
+  tap "match-checkers"
+  clock data
+  clock settle
+  clock data
+  expect text "game-title" == "Checkers #1"
+  back
+  clock settle
+  clock data
+  expect text "game-row-k-1" == "Checkers #1 contra EA3ZEP"
 
 test "feeds tab loads weather, solar, and news"
   clock data
@@ -459,3 +575,61 @@ test "ninguna pestaña muestra contenido de una BBS privada sin iniciar sesión"
   clock settle
   clock data
   expect tree has "new-chess"
+
+test "Archivos permite ir a la segunda página y volver"
+  clock data
+  tap "tab-media"
+  clock settle
+  clock data
+  tap "open-media-upload"
+  clock settle
+  type "media-title-input" "Paginación 1"
+  type "media-body-input" "ANSI 1"
+  tap "media-upload-send"
+  clock data
+  clock settle
+  tap "open-media-upload"
+  clock settle
+  type "media-title-input" "Paginación 2"
+  type "media-body-input" "ANSI 2"
+  tap "media-upload-send"
+  clock data
+  clock settle
+  tap "open-media-upload"
+  clock settle
+  type "media-title-input" "Paginación 3"
+  type "media-body-input" "ANSI 3"
+  tap "media-upload-send"
+  clock data
+  clock settle
+  expect text "media-page" == "Página 1 de 2"
+  expect tree has "media-4"
+  tap "media-next"
+  clock data
+  clock settle
+  expect text "media-page" == "Página 2 de 2"
+  expect tree has "media-1"
+  tap "media-prev"
+  clock data
+  clock settle
+  expect text "media-page" == "Página 1 de 2"
+  expect tree has "media-4"
+
+test "Archivos anuncia sus controles en español"
+  clock data
+  tap "tab-media"
+  clock data
+  expect name "open-media-upload" == "Subir arte ANSI"
+  expect name "refresh-media" == "Actualizar archivos"
+  tap "media-1"
+  clock settle
+  clock data
+  expect name "media-delete" == "Eliminar archivo"
+  back
+  clock settle
+  tap "open-media-upload"
+  clock settle
+  expect name "media-upload-cancel" == "Cancelar la subida"
+  expect name "media-title-input" == "Título del archivo"
+  expect name "media-body-input" == "Contenido ANSI"
+  expect name "media-upload-send" == "Enviar archivo"

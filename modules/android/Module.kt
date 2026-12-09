@@ -42,6 +42,7 @@ private val bbsName = Regex("\\bBBS\\b", RegexOption.IGNORE_CASE)
 private const val lost = "Se perdió la conexión Bluetooth con el Companion."
 private const val closed = "Se desconectó el Companion."
 private const val replaced = "Se reemplazó la conexión Bluetooth."
+private const val contactChanged = "El contacto del repetidor BBS cambió antes del envío."
 // A full modem B1 frame is 176 B and an NUS contact packet is 132 B before ATT overhead, so
 // the link asks for a payload that carries both and falls back to 23 B when nothing answers.
 private const val mtuRequest = 517
@@ -128,7 +129,11 @@ class Module : ExactModule() {
         val started: (() -> Unit)? = null,
         val send: Send? = null,
     )
-    private class Send(val seq: Int, val data: ByteArray, val timeout: Long, val reply: ExactReply) {
+    private class Send(
+        val seq: Int, val data: ByteArray, val timeout: Long, val reply: ExactReply,
+        val expectedContactPk: String?,
+    ) {
+        fun matchesContact(selected: String) = expectedContactPk == null || expectedContactPk == selected
         var armed = false
         var written = false
         var response: String? = null
@@ -463,7 +468,19 @@ class Module : ExactModule() {
         val rx = l.rx ?: return
         val w = l.writes.removeFirst()
         // A request that already timed out must not reach the wire after its successor.
-        if (w.send != null && l.sending !== w.send) { pump(l); return }
+        val s = w.send
+        if (s != null) {
+            if (l.sending !== s) { pump(l); return }
+            // A send may wait here behind a refresh, advert or other GATT write.
+            if (!s.matchesContact(l.selected)) {
+                cancel(s.timer)
+                l.sending = null
+                s.reply.fail(contactChanged)
+                sendNext(l)
+                pump(l)
+                return
+            }
+        }
         l.writing = w
         val type = writeType(rx)
         val accepted = try {
@@ -560,8 +577,14 @@ class Module : ExactModule() {
 
     private fun send(request: JSONObject, reply: ExactReply) {
         val l = readyLink(reply) ?: return
+        val recipient = l.selected
+        val expectedContactPk = if (request.has("expectedContactPk")) {
+            val expected = request.opt("expectedContactPk")
+            if (expected !is String || expected != recipient) { reply.fail(contactChanged); return }
+            expected
+        } else null
         if (l.syncing) { reply.fail("Esperá a que termine la sincronización de contactos."); return }
-        if (l.selected !in l.contacts) { reply.fail("Elegí primero el contacto del repetidor BBS."); return }
+        if (recipient !in l.contacts) { reply.fail("Elegí primero el contacto del repetidor BBS."); return }
         // The app names the session it built this request for; a request from a link that has
         // already ended must not reach this one. An absent id is not a claim about this link.
         val supplied = request.opt("connectionId")
@@ -579,7 +602,7 @@ class Module : ExactModule() {
         if (l.sending?.seq == seq || l.sends.any { it.seq == seq } || l.sends.size >= 16) {
             reply.fail("La secuencia está pendiente o la cola BBS está llena."); return
         }
-        val data = try { dmFrame(l.isNus, l.selected, line, System.currentTimeMillis() / 1000) }
+        val data = try { dmFrame(l.isNus, recipient, line, System.currentTimeMillis() / 1000) }
         catch (e: IllegalArgumentException) { reply.fail(e.message ?: "El mensaje no es válido."); return }
         // A B1 frame is written, not notified: Android turns a characteristic that takes write
         // requests into as many ATT prepared writes as the frame needs, so only a stack restricted
@@ -588,13 +611,18 @@ class Module : ExactModule() {
         val supportsWrite = (l.rx?.properties ?: 0) and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
         val limit = if (supportsWrite) 512 else l.mtu - 3
         if (data.size > limit) { reply.fail("El mensaje es demasiado largo para esta conexión Bluetooth."); return }
-        l.sends.addLast(Send(seq, data, request.optLong("timeoutMs", 12_000).coerceIn(1, 45_000), reply))
+        l.sends.addLast(Send(seq, data, request.optLong("timeoutMs", 12_000).coerceIn(1, 45_000), reply, expectedContactPk))
         sendNext(l)
     }
     // One B1 request at a time, as the app's serialized BBS queue expects.
     private fun sendNext(l: Link) {
         if (link !== l || l.sending != null || l.sends.isEmpty()) return
         val s = l.sends.removeFirst()
+        if (!s.matchesContact(l.selected)) {
+            s.reply.fail(contactChanged)
+            sendNext(l)
+            return
+        }
         l.sending = s
         // Only this request times out: every sequence is unique for the session, so a late
         // reply to an abandoned sequence can never answer the next one.

@@ -50,7 +50,7 @@ export class NativeBleTransport implements BbsTransport {
     };
   }
 
-  async sendLine(line: string): Promise<void> {
+  async sendLine(line: string, expectedContactPk?: string): Promise<void> {
     if (!this.invoker) {
       throw new Error('Native BLE bridge unavailable.');
     }
@@ -65,6 +65,7 @@ export class NativeBleTransport implements BbsTransport {
       line,
       seq,
       timeoutMs: this.timeoutMs,
+      ...(expectedContactPk === undefined ? {} : { expectedContactPk }),
     });
 
     const replyLine = typeof res?.line === 'string' ? res.line : '';

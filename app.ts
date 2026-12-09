@@ -28,10 +28,11 @@ let demoPrivateClient = new BbsClient(
   new MockTransport({ latencyMs: demoPrivateLatencyMs, access: 'private' }),
   { timeoutMs: 45000 },
 );
-let demoMode: 'open' | 'private' = 'open';
+let demoMode: 'open' | 'private' | 'mail' = 'open';
+let demoMailClient: BbsClient;
 
 function currentDemoClient(): BbsClient {
-  return demoMode === 'private' ? demoPrivateClient : demoClient;
+  return demoMode === 'private' ? demoPrivateClient : demoMode === 'mail' ? demoMailClient : demoClient;
 }
 
 const communityLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
@@ -81,6 +82,7 @@ type NativeBridgeArg = Parameters<Sources['bbsStatus']>[3];
 
 interface LiveLink {
   client: BbsClient;
+  transport: NativeBleTransport;
   connectionId: number | undefined;
   invalidate(): void;
 }
@@ -88,10 +90,26 @@ interface LiveLink {
 let link: LiveLink | 'disconnected' | null = null;
 let linkIntent = 0;
 let nextLiveSequence = 1;
+let mailSessionEpoch = 0;
+let mailSessionTarget = '';
+let contactSelection: object | undefined;
+let inboxIntent: { session: string; revision: number; page: number } | undefined;
+
+function mailSessionKey(contact: string): string {
+  const target = link === null ? demoMode : link === 'disconnected' ? 'disconnected' : `ble:${contact}`;
+  // Returning to a previously selected node is a fresh inbox visit, not a cached page.
+  if (mailSessionTarget !== target) {
+    mailSessionTarget = target;
+    ++mailSessionEpoch;
+  }
+  return String(mailSessionEpoch);
+}
 
 function replaceLink(next: typeof link): void {
   if (link && link !== 'disconnected') link.invalidate();
   link = next;
+  ++mailSessionEpoch;
+  contactSelection = undefined;
   // A private session belongs to one link: swapping or dropping it forgets the gate.
   resetLogin();
 }
@@ -126,6 +144,7 @@ function createLiveLink(native: NonNullable<NativeBridgeArg>, connectionId: numb
   });
   return {
     client,
+    transport,
     connectionId,
     invalidate() {
       transport.setConnected(false);
@@ -159,20 +178,32 @@ function guarded<T>(client: BbsClient, operation: () => Promise<T>, fallback: T)
   });
 }
 
-async function readyClient(native: NativeBridgeArg): Promise<BbsClient | null> {
+async function readyLink(native: NativeBridgeArg, expectedMailSession = ''): Promise<{
+  client: BbsClient;
+  target?: { transport: NativeBleTransport; contactPk: string };
+} | null> {
+  const matches = (contact: string) => !expectedMailSession ||
+    (!contactSelection && expectedMailSession === mailSessionKey(contact));
   const current = link;
   if (native?.available) native.watch('ble-ready');
-  if (current === null) return currentDemoClient();
+  if (current === null) return matches('') ? { client: currentDemoClient() } : null;
   if (current === 'disconnected' || !native?.available) return null;
   try {
     const snap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
-    if (isCurrentLiveLink(current, snap) && !snap.syncingContacts && snap.selectedContactPk) {
-      return current.client;
+    if (isCurrentLiveLink(current, snap) && !snap.syncingContacts) {
+      const contactPk = snap.selectedContactPk;
+      if (contactPk && matches(contactPk)) {
+        return { client: current.client, target: { transport: current.transport, contactPk } };
+      }
     }
   } catch {
     // A missing status is not proof of readiness or of a new Bluetooth session.
   }
   return null;
+}
+
+async function readyClient(native: NativeBridgeArg): Promise<BbsClient | null> {
+  return (await readyLink(native))?.client ?? null;
 }
 
 interface NativeBleSnapshot {
@@ -296,6 +327,8 @@ const sources: Sources = {
     const selectedContactName = liveSelected
       ? String(isBle ? bleSnap.selectedContactName ?? '' : '')
       : 'V43-Repeater-BBS (Demo)';
+    const inboxSession = mailSessionKey(selectedContactPk);
+    const demoMail = !liveSelected && demoMode === 'mail';
     const hasBleTarget = isBle && selectedContactPk.length > 0;
     const syncProgressText = String(bleSnap.syncProgressText ?? '');
     const contacts = isBle
@@ -312,6 +345,8 @@ const sources: Sources = {
         boardsCount: 0,
         transportLabel: 'BLE Disconnected',
         transportKey: LINK_DROPPED,
+        inboxSession,
+        demoMail,
         isBle: false,
         bleSupported,
         syncingContacts: false,
@@ -324,6 +359,7 @@ const sources: Sources = {
         linkError: lastLinkError || liveLinkError,
         linkInfo: '',
         bleTrace: String(bleSnap.bleTrace ?? ''),
+        helloFailed: false,
         loginGate: privateGate,
         loginAuthenticated: privateAuthenticated,
       };
@@ -340,6 +376,8 @@ const sources: Sources = {
         boardsCount: 0,
         transportLabel: bleLabel,
         transportKey: 'ble',
+        inboxSession,
+        demoMail,
         isBle: true,
         bleSupported,
         syncingContacts,
@@ -354,6 +392,7 @@ const sources: Sources = {
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
         bleTrace: String(bleSnap.bleTrace ?? ''),
+        helloFailed: false,
         loginGate: privateGate,
         loginAuthenticated: privateAuthenticated,
       };
@@ -392,6 +431,8 @@ const sources: Sources = {
         boardsCount: info.boardsCount,
         transportLabel: isBle ? bleLabel : 'Demo Offline',
         transportKey: isBle ? 'ble' : LINK_DEMO,
+        inboxSession,
+        demoMail,
         isBle,
         bleSupported,
         syncingContacts: false,
@@ -404,6 +445,7 @@ const sources: Sources = {
         linkError: lastLinkError,
         linkInfo: lastLinkInfo,
         bleTrace,
+        helloFailed: false,
         loginGate: privateGate,
         loginAuthenticated: privateAuthenticated,
       };
@@ -426,10 +468,13 @@ const sources: Sources = {
         selectedContactPk,
         selectedContactName,
         contacts,
+        inboxSession,
+        demoMail,
         telemetryLine: 'Sin respuesta @B1: del contacto elegido',
         linkError: lastLinkError || errMsg,
         linkInfo: lastLinkInfo,
         bleTrace,
+        helloFailed: isBle,
         loginGate: privateGate,
         loginAuthenticated: privateAuthenticated,
       };
@@ -459,7 +504,7 @@ const sources: Sources = {
     }
   },
 
-  useDemoLink: async (_args, _store, _storage, native): Promise<Result<'useDemoLink'>> => {
+  useDemoLink: async ([pagedMail], _store, _storage, native): Promise<Result<'useDemoLink'>> => {
     lastLinkError = '';
     lastLinkInfo = '';
     ++linkIntent;
@@ -472,8 +517,13 @@ const sources: Sources = {
       }
     }
     resetLogin();
-    demoMode = 'open';
-    await demoClient.connect();
+    if (pagedMail === true) {
+      demoMailClient = new BbsClient(new MockTransport({ mailPaging: true }), { timeoutMs: 45000 });
+      demoMode = 'mail';
+    } else {
+      demoMode = 'open';
+    }
+    await currentDemoClient().connect();
     return { ok: true, error: '' };
   },
 
@@ -481,7 +531,16 @@ const sources: Sources = {
     lastLinkError = '';
     lastLinkInfo = '';
     if (native?.available) {
-      await native.later({ op: 'ble_select_contact', pkHex });
+      // The native connection ID does not change when choosing another BBS.
+      // Invalidate before the bridge can change its destination, not on acknowledgement.
+      const selection = {};
+      ++mailSessionEpoch;
+      contactSelection = selection;
+      try {
+        await native.later({ op: 'ble_select_contact', pkHex });
+      } finally {
+        if (contactSelection === selection) contactSelection = undefined;
+      }
     }
     return { ok: true, error: '' };
   },
@@ -690,16 +749,43 @@ const sources: Sources = {
     }
   },
 
-  loadMail: async (_args, _store, _storage, native): Promise<Result<'loadMail'>> => {
-    const client = await readyClient(native);
-    if (!client) return [];
-    const list = await guarded(client, () => client.listMail(), []);
-    return list.map((m) => ({
-      id: String(m.id),
-      unread: m.unread,
-      from: m.from,
-      preview: m.preview,
-    }));
+  loadMail: async ([requestedPage = 1, inboxSession = '', revision], _store, _storage, native): Promise<Result<'loadMail'>> => {
+    const empty = { page: 0, totalPages: 0, entries: [] };
+    if (contactSelection) return empty;
+    const ready = await readyLink(native, inboxSession);
+    if (!ready || contactSelection || (inboxSession && inboxSession !== String(mailSessionEpoch))) return empty;
+    const { client, target } = ready;
+    // Pin both the requested page and any clamp to this operation's ready snapshot.
+    const sendLine = target ? (line: string) => target.transport.sendLine(line, target.contactPk) : undefined;
+    const epoch = mailSessionEpoch;
+    // Refreshes reuse the resolved page. An explicit navigation action supplies a new revision.
+    let intent: typeof inboxIntent;
+    if (inboxSession && revision !== undefined) {
+      if (inboxIntent?.session !== inboxSession || inboxIntent.revision !== revision) {
+        inboxIntent = { session: inboxSession, revision, page: Number(requestedPage) };
+      }
+      intent = inboxIntent;
+    }
+    const requestPage = intent?.page ?? Number(requestedPage);
+    const result = await guarded(client, async () => {
+      try {
+        const page = await client.listMailPage(requestPage, sendLine);
+        if (epoch !== mailSessionEpoch) return empty;
+        // A deletion can remove the last page while the requested number stays in the resource key.
+        if (page.totalPages > 0 && page.page > page.totalPages) {
+          return await client.listMailPage(page.totalPages, sendLine);
+        }
+        return page;
+      } catch (error) {
+        if (epoch !== mailSessionEpoch) return empty;
+        throw error;
+      }
+    }, empty);
+    if (epoch !== mailSessionEpoch) return empty;
+    if (intent && inboxIntent === intent && intent.page === requestPage && result.page >= 1 && result.page <= result.totalPages) {
+      intent.page = result.page;
+    }
+    return { ...result, entries: result.entries.map((entry) => ({ ...entry, id: String(entry.id) })) };
   },
 
   loadMailDetail: async ([mailId], _store, _storage, native): Promise<Result<'loadMailDetail'>> => {
@@ -774,15 +860,30 @@ const sources: Sources = {
     }));
   },
 
-  createGame: async ([kind], _store, _storage, native): Promise<Result<'createGame'>> => {
+  createGame: async ([kind, opponent = '', side = 'w'], _store, _storage, native): Promise<Result<'createGame'>> => {
+    // The node resolves the handle or key prefix. Only reject unsafe wire input here.
+    if (/[:\x00-\x1f\x7f]/.test(opponent)) {
+      return { ok: false, error: 'Ingresá un indicativo o prefijo de clave pública válido.' };
+    }
+    if (side !== 'w' && side !== 'b') return { ok: false, error: 'Elegí blancas o negras.' };
+    const opponentToken = opponent.trim() || 'bot';
+    // Firmware's opp_tok[24] reserves one byte for the C-string terminator.
+    let bytes = 0;
+    for (const char of opponentToken) {
+      const codePoint = char.codePointAt(0)!;
+      bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+      if (bytes > 23) {
+        return { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acortá el indicativo o el prefijo.' };
+      }
+    }
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
       const k = kind === 'k' ? 'k' : 'c';
-      const created = await client.newGame(k, 'bot', 'w');
+      const created = await client.newGame(k, opponentToken, side);
       return { ok: true, error: `${created.kind}:${created.id}` };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo crear la partida.' };
+    } catch {
+      return { ok: false, error: 'La BBS no pudo crear la partida. Revisá el rival y volvé a intentar.' };
     }
   },
 
@@ -899,17 +1000,12 @@ const sources: Sources = {
     };
   },
 
-  loadMediaList: async (_args, _store, _storage, native): Promise<Result<'loadMediaList'>> => {
+  loadMediaList: async ([page], _store, _storage, native): Promise<Result<'loadMediaList'>> => {
+    const empty = { page: 1, totalPages: 1, items: [] };
     const client = await readyClient(native);
-    if (!client) return [];
-    const items = await guarded(client, () => client.mediaList(), []);
-    return items.map((m) => ({
-      id: String(m.id),
-      kind: m.kind,
-      sizeBytes: m.sizeBytes,
-      chunks: m.chunks,
-      title: m.title,
-    }));
+    if (!client) return empty;
+    const result = await guarded(client, () => client.mediaListPage(page), empty);
+    return { ...result, items: result.items.map((m) => ({ ...m, id: String(m.id) })) };
   },
 
   downloadMedia: async ([mediaId], _store, _storage, native): Promise<Result<'downloadMedia'>> => {

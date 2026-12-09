@@ -150,6 +150,15 @@ describe('BbsClient + MockTransport', () => {
     expect(rules.title).toBe('BBS Rules');
   });
 
+  test('listMail still sends the requested page and returns an array', async () => {
+    const { transport } = scriptedTransport([
+      ['@B1:LIST:{seq}:mail:2', '@B1:OK:{seq}:2/3:6*Ana:Tercer: aviso'],
+    ]);
+    expect(await new BbsClient(transport).listMail(2)).toEqual([
+      { id: 6, unread: true, from: 'Ana', preview: 'Tercer: aviso' },
+    ]);
+  });
+
   test('mail list, read, send, and delete', async () => {
     const client = new BbsClient(new MockTransport());
     const users = await client.listUsers();

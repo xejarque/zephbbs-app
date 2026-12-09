@@ -9,12 +9,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fakeBle(handle: (request: { op: string; line?: string; seq?: number }) => unknown) {
+type FakeBleRequest = { op: string; line?: string; seq?: number; expectedContactPk?: string };
+
+function fakeBle(handle: (request: FakeBleRequest) => unknown) {
   const calls: string[] = [];
   const bridge = {
     available: true,
     watch() {},
-    async later(request: { op: string; line?: string; seq?: number }) {
+    async later(request: FakeBleRequest) {
       calls.push(request.op);
       return handle(request);
     },
@@ -189,6 +191,161 @@ test('board pages use the ready live link and surface only its wire replies', as
   }
 });
 
+test('inbox pages, detail and send use the live BBS wire grammar', async () => {
+  let live = { connected: true, selectedContactPk: 'aabbccddeeff', connectionId: 1 };
+  const requests: string[] = [];
+  const { call } = fakeBle(({ op, line, seq }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_disconnect') return { connected: false };
+    if (op !== 'ble_send_and_wait' || seq === undefined || !line) throw new Error(`Unexpected operation ${op}`);
+    const request = line.replace(`:${seq}:`, ':');
+    if (line.startsWith('@B1:HELLO:')) return { line: `@B1:OK:${seq}:1/1:acc=open;n=BBS` };
+    if (line.startsWith('@B1:NODE:')) return { line: `@B1:OK:${seq}:1/1:` };
+    requests.push(request);
+    switch (request) {
+      case '@B1:LIST:mail:1': return { line: `@B1:OK:${seq}:1/3:8*Eva:Primer|7_Luis:Segundo` };
+      case '@B1:LIST:mail:2': return { line: `@B1:OK:${seq}:2/3:6*Ana:Tercer: aviso|5_Paz:Cuarto` };
+      case '@B1:READ:mail:8': return { line: `@B1:OK:${seq}:1/1:8@Eva:Primer: completo` };
+      case '@B1:MAIL_SEND:Eva:Respuesta': return { line: `@B1:OK:${seq}:1/1:id=9` };
+      default: throw new Error(`Unexpected wire request ${line}`);
+    }
+  });
+
+  try {
+    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
+    const { inboxSession } = await call('bbsStatus') as { inboxSession: string };
+    expect(inboxSession).toBeTruthy();
+    const first = await call('loadMail', ['1', inboxSession]);
+    const second = await call('loadMail', ['2', inboxSession]);
+    const detail = await call('loadMailDetail', ['8']);
+    const sent = await call('sendMailMsg', ['Eva', 'Respuesta']);
+    expect({ first, second, detail, sent, requests }).toEqual({
+      first: { page: 1, totalPages: 3, entries: [
+        { id: '8', unread: true, from: 'Eva', preview: 'Primer' },
+        { id: '7', unread: false, from: 'Luis', preview: 'Segundo' },
+      ] },
+      second: { page: 2, totalPages: 3, entries: [
+        { id: '6', unread: true, from: 'Ana', preview: 'Tercer: aviso' },
+        { id: '5', unread: false, from: 'Paz', preview: 'Cuarto' },
+      ] },
+      detail: { id: '8', from: 'Eva', body: 'Primer: completo' },
+      sent: { ok: true, error: '' },
+      requests: ['@B1:LIST:mail:1', '@B1:LIST:mail:2', '@B1:READ:mail:8', '@B1:MAIL_SEND:Eva:Respuesta'],
+    });
+
+    live = { ...live, connectionId: 2 };
+    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
+    expect(await call('loadMail', ['2', inboxSession])).toEqual({ page: 0, totalPages: 0, entries: [] });
+    expect(requests).toHaveLength(4);
+    const successor = await call('bbsStatus') as { inboxSession: string };
+    expect(successor.inboxSession).not.toBe(inboxSession);
+    expect(await call('loadMail', ['1', successor.inboxSession])).toEqual(first);
+    expect(requests.slice(4)).toEqual(['@B1:LIST:mail:1']);
+  } finally {
+    await call('useDemoLink');
+  }
+});
+
+test('inbox requests pin the ready contact through dispatch and deletion clamping', async () => {
+  const a = 'aabbccddeeff';
+  const b = '112233445566';
+  let selected = a;
+  let switchAtDispatch = true;
+  const attempts: { contact?: string; page: string; seq: number }[] = [];
+  const accepted: string[] = [];
+  const { call } = fakeBle(({ op, line, seq, expectedContactPk }) => {
+    if (op === 'ble_connect' || op === 'ble_status') {
+      return { connected: true, connectionId: 1, selectedContactPk: selected };
+    }
+    if (op === 'ble_disconnect') return { connected: false };
+    if (op !== 'ble_send_and_wait' || seq === undefined) throw new Error(`Unexpected operation ${op}`);
+    if (line === `@B1:HELLO:${seq}:`) return { line: `@B1:OK:${seq}:1/1:acc=open` };
+    if (line === `@B1:NODE:${seq}:`) return { line: `@B1:OK:${seq}:1/1:` };
+    const page = line?.match(/^@B1:LIST:\d+:mail:(\d+)$/)?.[1];
+    if (!page) throw new Error(`Unexpected frame ${line}`);
+    attempts.push({ contact: expectedContactPk, page, seq });
+    if (switchAtDispatch) {
+      switchAtDispatch = false;
+      selected = b;
+    }
+    // Like a bridge with optional claims, an unclaimed request would write to the current target.
+    if (expectedContactPk !== undefined && expectedContactPk !== selected) throw new Error('Contact changed');
+    accepted.push(`${selected}:${page}`);
+    return { line: page === '2' ? `@B1:OK:${seq}:2/1:` : `@B1:OK:${seq}:1/1:9*Ana:Remaining` };
+  });
+
+  try {
+    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
+    const { inboxSession } = await call('bbsStatus') as { inboxSession: string };
+    await expect(call('loadMail', ['2', inboxSession])).rejects.toThrow('Contact changed');
+    expect(attempts.map(({ contact, page }) => ({ contact, page }))).toEqual([{ contact: a, page: '2' }]);
+    expect(accepted).toEqual([]);
+
+    const next = await call('bbsStatus') as { inboxSession: string };
+    expect(next.inboxSession).not.toBe(inboxSession);
+    expect(await call('loadMail', ['2', next.inboxSession])).toEqual({
+      page: 1, totalPages: 1, entries: [{ id: '9', unread: true, from: 'Ana', preview: 'Remaining' }],
+    });
+    expect(attempts.slice(1).map(({ contact, page }) => ({ contact, page }))).toEqual([
+      { contact: b, page: '2' }, { contact: b, page: '1' },
+    ]);
+    expect(accepted).toEqual([`${b}:2`, `${b}:1`]);
+    expect(attempts[1]!.seq).toBeGreaterThan(attempts[0]!.seq);
+    expect(attempts[2]!.seq).toBeGreaterThan(attempts[1]!.seq);
+  } finally {
+    await call('useDemoLink');
+  }
+});
+
+test('selecting another contact invalidates an in-flight inbox before bridge acknowledgement', async () => {
+  let live = { connected: true, selectedContactPk: 'aaaa', connectionId: 1 };
+  const pageStarted = deferred<number>();
+  const pageReply = deferred<{ line: string }>();
+  const picking = deferred<void>();
+  const requests: string[] = [];
+  const { call } = fakeBle(({ op, line, seq }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_disconnect') return { connected: false };
+    if (op === 'ble_select_contact') {
+      live = { ...live, selectedContactPk: 'bbbb' };
+      return picking.promise;
+    }
+    if (op !== 'ble_send_and_wait' || !line || seq === undefined) throw new Error(`Unexpected operation ${op}`);
+    if (line.startsWith('@B1:HELLO:')) return { line: `@B1:OK:${seq}:1/1:acc=open` };
+    if (line.startsWith('@B1:NODE:')) return { line: `@B1:OK:${seq}:1/1:` };
+    const request = line.replace(`:${seq}:`, ':');
+    requests.push(`${live.selectedContactPk} ${request}`);
+    if (request === '@B1:LIST:mail:2') {
+      pageStarted.resolve(seq);
+      return pageReply.promise;
+    }
+    return { line: `@B1:OK:${seq}:1/1:3_Bob:New inbox` };
+  });
+
+  try {
+    await call('connectBleLink');
+    const a = await call('bbsStatus') as { inboxSession: string };
+    const old = call('loadMail', ['2', a.inboxSession]);
+    const seq = await pageStarted.promise;
+    const selection = call('selectBleContact', ['bbbb']);
+    pageReply.resolve({ line: `@B1:OK:${seq}:2/1:9*Ana:Old inbox` });
+    const oldResult = await old;
+    picking.resolve();
+    await selection;
+    const b = await call('bbsStatus') as { inboxSession: string };
+    const newResult = await call('loadMail', ['1', b.inboxSession]);
+    expect({ oldResult, newResult, requests, sameSession: b.inboxSession === a.inboxSession }).toEqual({
+      oldResult: { page: 0, totalPages: 0, entries: [] },
+      newResult: { page: 1, totalPages: 1, entries: [{ id: '3', unread: false, from: 'Bob', preview: 'New inbox' }] },
+      requests: ['aaaa @B1:LIST:mail:2', 'bbbb @B1:LIST:mail:1'],
+      sameSession: false,
+    });
+  } finally {
+    picking.resolve();
+    await call('useDemoLink');
+  }
+});
+
 test('a live link drop does not confirm demo writes; demo requires explicit selection', async () => {
   let connected = true;
   const calls: string[] = [];
@@ -245,6 +402,54 @@ test('a live link drop does not confirm demo writes; demo requires explicit sele
       expect.objectContaining({ text: 'Explicit demo post' }),
     ]),
   });
+});
+
+test('new board games send the exact opponent and side, preserving both quick defaults', async () => {
+  const live = { connected: true, selectedContactPk: 'aabbccddeeff' };
+  const frames: string[] = [];
+  const { call, calls } = fakeBle(({ op, line, seq }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_disconnect') return { connected: false };
+    if (op !== 'ble_send_and_wait' || seq === undefined || !line) throw new Error(`Unexpected operation ${op}`);
+    if (line.startsWith('@B1:GAME_STATE:')) {
+      const [, , , kind, id] = line.split(':');
+      const state = kind === 'ck' ? `k;${id};0;w;w;-;` : `c;${id};0;w;-;`;
+      return { line: `@B1:OK:${seq}:1/1:${state}` };
+    }
+    frames.push(line.replace(`:${seq}:`, ':SEQ:'));
+    if (line.endsWith(':Missing:b')) return { line: `@B1:ERR:${seq}:0/0:NOT_FOUND` };
+    return { line: `@B1:OK:${seq}:1/1:id=${frames.length};side=${line.slice(-1)};turn=w` };
+  });
+
+  try {
+    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
+    const results = [];
+    for (const args of [['c'], ['k'], ['c', ' EA3ZEP ', 'b'], ['k', 'aabbcc', 'w'], ['c', 'Missing', 'b'], ['k', 'bad:handle', 'b'], ['c', 'bot', 'x'], ['k', '', 'b']]) {
+      results.push(await call('createGame', args));
+    }
+    const atLimit = `${'A'.repeat(21)}é`;
+    results.push(await call('createGame', ['c', ` ${atLimit} `, 'b']));
+    const bridgeCallsBeforeRejections = calls.length;
+    results.push(await call('createGame', ['c', ` ${'A'.repeat(22)}é `, 'b']));
+    results.push(await call('createGame', ['k', 'abcdef0123456789abcdef01', 'w']));
+    expect({ frames, results, rejectionBridgeCalls: calls.slice(bridgeCallsBeforeRejections) }).toEqual({
+      frames: ['@B1:GAME_NEW:SEQ:chess:bot:w', '@B1:GAME_NEW:SEQ:ck:bot:w', '@B1:GAME_NEW:SEQ:chess:EA3ZEP:b', '@B1:GAME_NEW:SEQ:ck:aabbcc:w', '@B1:GAME_NEW:SEQ:chess:Missing:b', '@B1:GAME_NEW:SEQ:ck:bot:b', `@B1:GAME_NEW:SEQ:chess:${atLimit}:b`],
+      rejectionBridgeCalls: [],
+      results: [
+        { ok: true, error: 'c:1' }, { ok: true, error: 'k:2' },
+        { ok: true, error: 'c:3' }, { ok: true, error: 'k:4' },
+        { ok: false, error: 'La BBS no pudo crear la partida. Revisá el rival y volvé a intentar.' },
+        { ok: false, error: 'Ingresá un indicativo o prefijo de clave pública válido.' },
+        { ok: false, error: 'Elegí blancas o negras.' },
+        { ok: true, error: 'k:6' },
+        { ok: true, error: 'c:7' },
+        { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acortá el indicativo o el prefijo.' },
+        { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acortá el indicativo o el prefijo.' },
+      ],
+    });
+  } finally {
+    await call('useDemoLink');
+  }
 });
 
 test('the private login sends one exact PASS frame through the ready live link and never retries', async () => {
@@ -330,4 +535,31 @@ test('a dropped link refuses the private login without writing to the demo', asy
     message: 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.',
   });
   expect(calls).not.toContain('ble_send_and_wait');
+});
+
+test('reports a failed live greeting without dropping BLE and clears the notice after a successful greeting', async () => {
+  const live = { supported: true, connected: true, connectionId: 1, selectedContactPk: 'aabbccddeeff', contacts: [] };
+  let silent = true;
+  const { call, calls } = fakeBle(({ op, line, seq }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_disconnect') return { connected: false };
+    if (op === 'ble_send_and_wait' && line) {
+      if (silent) throw new Error('El Companion no respondió a tiempo.');
+      const payload = line.startsWith('@B1:HELLO:') ? 'v=1;lang=en;acc=open;mail=1;turn=0;b=1;n=Nodo Vivo;m=Hola' : 'mv=4010;up=77;nb=2;snr=1.5;rssi=-81;h=1';
+      return { line: `@B1:OK:${seq}:1/1:${payload}` };
+    }
+    throw new Error(`Unexpected bridge operation ${op}`);
+  });
+  await call('useDemoLink');
+  try {
+    expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
+    const failed = await call('bbsStatus');
+    silent = false;
+    const recovered = await call('bbsStatus');
+    expect(failed).toMatchObject({ transportKey: 'ble', isBle: true, selectedContactPk: live.selectedContactPk,
+      helloFailed: true, linkError: 'El Companion no respondió a tiempo.' });
+    expect(recovered).toMatchObject({ transportKey: 'ble', isBle: true, selectedContactPk: live.selectedContactPk,
+      helloFailed: false, nodeName: 'Nodo Vivo', linkError: '' });
+    expect(calls.filter((op) => op === 'ble_connect')).toHaveLength(1);
+  } finally { await call('useDemoLink'); }
 });

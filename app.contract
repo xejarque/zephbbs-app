@@ -33,6 +33,8 @@ shape BbsStatus
   boardsCount: number
   transportLabel: string
   transportKey: string
+  inboxSession: string
+  demoMail: bool
   isBle: bool
   bleSupported: bool
   syncingContacts: bool
@@ -42,6 +44,7 @@ shape BbsStatus
   selectedContactName: string
   contacts: BleContact[]
   telemetryLine: string
+  helloFailed: bool
   linkError: string
   linkInfo: string
   bleTrace: string
@@ -116,6 +119,11 @@ shape MailItem
   from: string
   preview: string
 
+shape MailPage
+  page: number
+  totalPages: number
+  entries: MailItem[]
+
 shape MailDetail
   id: string
   from: string
@@ -173,6 +181,11 @@ shape FeedsView
   newsSource: string
   headlines: string[]
 
+shape MediaPage
+  page: number
+  totalPages: number
+  items: MediaItem[]
+
 shape MediaItem
   id: string
   kind: string
@@ -212,6 +225,7 @@ fn isDemoLink(key: string): bool = key == "demoOffline"
 fn loginTitle(key: string): string = isDemoLink(key) ? "BBS privada (demostración)" : "BBS privada"
 
 component App
+  state mediaPage = 1
   state wallPage = 1
   state wallDraft = ""
   state wallNotice = ""
@@ -224,6 +238,9 @@ component App
 
   state postPageBoardId = ""
   state postPageNumber = 1
+  state mailPageSession = ""
+  state mailPageNumber = 1
+  state mailPageRevision = 0
   state draftMessage = ""
   state postError = ""
 
@@ -234,6 +251,10 @@ component App
   state selectedSquare = ""
   state draftMove = ""
   state gameError = ""
+  state showMatchOptions = false
+  state matchOpponent = ""
+  state matchSide = "w"
+  state matchError = ""
   state rankingKind = "doors"
   state wordleDraft = ""
   state hangmanDraft = ""
@@ -258,14 +279,14 @@ component App
   resource bulletins = loadBulletins() as shape Bulletin[] else empty()
   resource bulletinDetail = loadBulletinDetail(activeBulletinId) as shape BulletinDetail
   resource posts = loadBoardPosts(activeBoardId, activeBoardId == postPageBoardId ? postPageNumber : 1) as shape BoardPostPage
-  resource mailList = loadMail() as shape MailItem[] else empty()
+  resource mailList = loadMail(status.inboxSession == mailPageSession ? mailPageNumber : 1, status.inboxSession, mailPageRevision) as shape MailPage
   resource mailDetail = loadMailDetail(activeMailId) as shape MailDetail
   resource bbsUsers = loadBbsUsers() as shape BbsUser[] else empty()
   resource gamesList = loadGames() as shape GameSummary[] else empty()
   resource gameDetail = loadGameDetail(activeGameKind, activeGameId) as shape GameDetail
   resource doorsPanel = loadDoorsPanel(rankingKind) as shape DoorsPanel
   resource feedsData = loadFeeds() as shape FeedsView
-  resource mediaItems = loadMediaList() as shape MediaItem[] else empty()
+  resource mediaItems = loadMediaList(mediaPage) as shape MediaPage else empty()
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
 
   resource communityWall = loadCommunityWall(top(nav).name == "communityWall", wallPage) as shape CommunityWallPage
@@ -295,6 +316,7 @@ component App
   derive moveErrMsg = match moveSent { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive mediaErrMsg = match uploadedMedia { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive createdGameTarget = match gameCreated { case some(r) => r.ok ? r.error : "", case none => "" }
+  derive matchRejection = match gameCreated { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive loginMessage = match loginChanged { case some(r) => r.message, case none => "" }
   derive loginAccepted = match loginChanged { case some(r) => r.authenticated, case none => false }
   derive filteredContacts = status.contacts.filter(c => (not onlyBbsContacts or c.name.toLowerCase().includes("bbs")) and (contactQuery.trim() == "" or c.name.toLowerCase().includes(contactQuery.trim().toLowerCase()) or c.pkHex.toLowerCase().includes(contactQuery.trim().toLowerCase())))
@@ -346,7 +368,12 @@ component App
   action switchDemo
     passwordDraft = ""
     loginNotice = ""
-    send linkChanged = useDemoLink()
+    send linkChanged = useDemoLink(false)
+
+  action switchDemoMail
+    passwordDraft = ""
+    loginNotice = ""
+    send linkChanged = useDemoLink(not status.demoMail)
 
   action switchDemoPrivate
     passwordDraft = ""
@@ -484,6 +511,12 @@ component App
     if postErrMsg == "" and top(nav).name == "compose"
       nav = back(nav)
 
+  action pageMail(page: number)
+    if top(nav).name == "mail" and not pending(mailList) and not pending(status) and page >= 1 and page <= mailList.totalPages
+      mailPageSession = status.inboxSession
+      mailPageNumber = page
+      mailPageRevision = mailPageRevision + 1
+
   action openMailCompose
     mailTo = ""
     mailBody = ""
@@ -522,23 +555,32 @@ component App
     if deletedMailOk and top(nav).name == "mailItem"
       nav = back(nav)
 
-  action startChess
+  action startMatch(kind: string, opponent: string, side: string)
     selectedSquare = ""
     draftMove = ""
     gameError = ""
-    send gameCreated = createGame("c")
+    matchError = ""
+    send gameCreated = createGame(kind, opponent, side)
 
-  action startCheckers
-    selectedSquare = ""
-    draftMove = ""
-    gameError = ""
-    send gameCreated = createGame("k")
+  action toggleMatchOptions
+    showMatchOptions = not showMatchOptions
+
+  action editMatchOpponent(value: string)
+    matchOpponent = value
+    matchError = ""
+
+  action chooseMatchSide(side: string)
+    matchSide = side
+    matchError = ""
 
   action afterGameCreated
     if createdGameTarget != ""
       let kind = createdGameTarget.startsWith("k:") ? "k" : "c"
       let id = createdGameTarget.slice(2)
+      showMatchOptions = false
       nav = push(nav, path("game", kind, id))
+    else
+      matchError = matchRejection
 
   action tapBoardSquare(kind: string, id: string, coord: string)
     if selectedSquare == ""
@@ -604,9 +646,14 @@ component App
     if mediaTitle.trim() != "" and mediaBody.trim() != "" and not pending(uploadedMedia)
       send uploadedMedia = uploadMediaAnsi(mediaTitle.trim(), mediaBody)
 
+  action pageMedia(page: number)
+    if not pending(mediaItems) and page >= 1 and page <= mediaItems.totalPages
+      mediaPage = page
+
   action afterMediaUpload
     mediaError = mediaErrMsg
     if mediaErrMsg == "" and top(nav).name == "mediaUpload"
+      mediaPage = 1
       nav = back(nav)
 
   action removeMedia(id: string)
@@ -639,9 +686,12 @@ component App
                       if status.isBle and status.syncingContacts
                         section
                           BusyBanner(label=(status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…"))
-                      else if pending(status) or pending(boards) or pending(bulletins) or pending(linkChanged) or pending(contactPicked)
+                      else if pending(linkChanged) or pending(contactPicked) or (not status.helloFailed and (pending(status) or pending(boards) or pending(bulletins)))
                         section
                           BusyBanner(label="Contactando la BBS por LoRa…")
+                      else if status.helloFailed
+                        section
+                          text "La BBS no respondió por LoRa. Podés volver a intentar con Actualizar." role="status" testId="bbs-greeting-failed"
                       if not status.isBle
                         section
                           header
@@ -848,7 +898,7 @@ component App
                       image "symbol:close"
                     text "Enlace con la BBS" role="heading"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    if status.syncingContacts or pending(linkChanged) or pending(contactPicked) or pending(status) or pending(advertSent)
+                    if status.syncingContacts or pending(linkChanged) or pending(contactPicked) or (not status.helloFailed and pending(status)) or pending(advertSent)
                       section
                         BusyBanner(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") : pending(advertSent) ? "Enviando un aviso de un salto desde el Companion…" : "Conectando y hablando con la BBS por LoRa…"))
                     section
@@ -915,6 +965,9 @@ component App
                           button press=switchDemoPrivate disabled=pending(linkChanged) testId="btn-demo-private"
                             image "symbol:lock" aria-hidden=true
                             text "Probar una BBS privada de demostración"
+                      button press=switchDemoMail disabled=pending(linkChanged) testId="btn-demo-mail"
+                        image "symbol:mail" aria-hidden=true
+                        text (status.demoMail ? "Volver a la demostración abierta" : "Probar un buzón de demostración con varias páginas")
                     section
                       header
                         text `Contactos del repetidor BBS (${filteredContacts.length} de ${status.totalContactsCount})` testId="link-contacts-heading"
@@ -1071,25 +1124,35 @@ component App
                       image "symbol:compose"
                   if status.loginGate and not status.loginAuthenticated
                     LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para leer y enviar correo privado.")
-                  else if mailList.length == 0 and not pending(mailList)
-                    EmptyState(symbol="symbol:mail", title="Bandeja de entrada vacía", message="Aquí aparecen los mensajes privados de la BBS.")
-                      button press=openMailCompose testId="empty-mail-compose"
-                        text "Redactar mensaje"
                   else
-                    list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                      if pending(mailList)
+                    if pending(mailList) or pending(status) or pending(contactPicked) or pending(linkChanged)
+                      row padding="8px 16px"
+                        BusyBanner(label="Sincronizando el correo privado por LoRa…")
+                    else if mailList.totalPages > 1
+                      row flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
+                        text `Página ${mailList.page} de ${mailList.totalPages}` role="status" testId="mail-page"
+                        if mailList.page > 1
+                          button press=pageMail(mailList.page - 1) aria-label="Página anterior del correo" min-width=44 min-height=44 testId="mail-prev"
+                            text "Anterior"
+                        if mailList.page < mailList.totalPages
+                          button press=pageMail(mailList.page + 1) aria-label="Página siguiente del correo" min-width=44 min-height=44 testId="mail-next"
+                            text "Siguiente"
+                    if not pending(mailList) and not pending(status) and not pending(contactPicked) and not pending(linkChanged) and mailList.entries.length == 0
+                      EmptyState(symbol="symbol:mail", title="Bandeja de entrada vacía", message="Aquí aparecen los mensajes privados de la BBS.")
+                        button press=openMailCompose testId="empty-mail-compose"
+                          text "Redactar mensaje"
+                    else if not pending(mailList) and not pending(status) and not pending(contactPicked) and not pending(linkChanged)
+                      list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                         section
-                          BusyBanner(label="Sincronizando el correo privado por LoRa…")
-                      section
-                        for m in mailList key=m.id
-                          link href=path("mailItem", m.id) testId=`mail-${m.id}`
-                            column flex=1 min-width=0 gap=2
-                              row align-items="center" gap=6
-                                text m.from
-                                if m.unread
-                                  Badge(label="Sin leer", tint=some("-exact-system-blue"))
-                              text m.preview line-clamp=1 font="-exact-footnote" color="-exact-secondary-label"
-                            image "symbol:forward-chevron"
+                          for m in mailList.entries key=m.id
+                            link href=path("mailItem", m.id) testId=`mail-${m.id}`
+                              column flex=1 min-width=0 gap=2
+                                row align-items="center" gap=6
+                                  text m.from
+                                  if m.unread
+                                    Badge(label="Sin leer", tint=some("-exact-system-blue"))
+                                text m.preview line-clamp=1 font="-exact-footnote" color="-exact-secondary-label"
+                              image "symbol:forward-chevron"
 
               if e.name == "mailItem"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -1159,7 +1222,10 @@ component App
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text "Juegos y minijuegos" role="heading" aria-level=1 flex=1 testId="games-heading"
+                    text "Juegos y minijuegos" role="heading" aria-level=1 flex=1 min-width=0 testId="games-heading"
+                    if not status.loginGate or status.loginAuthenticated
+                      button press=toggleMatchOptions disabled=pending(gameCreated) aria-pressed=showMatchOptions min-height=44 testId="match-options"
+                        text "Rival y lado"
                   if status.loginGate and not status.loginAuthenticated
                     LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para jugar y ver las clasificaciones.")
                   else
@@ -1170,12 +1236,40 @@ component App
                         section
                           header
                             text "Empezar partida de tablero" testId="games-start-heading"
-                          button press=startChess disabled=pending(gameCreated) testId="new-chess"
+                          button press=startMatch("c", "bot", "w") disabled=pending(gameCreated) testId="new-chess"
                             image "symbol:add" aria-hidden=true
                             text "Nueva partida de ajedrez contra el bot"
-                          button press=startCheckers disabled=pending(gameCreated) testId="new-checkers"
+                          button press=startMatch("k", "bot", "w") disabled=pending(gameCreated) testId="new-checkers"
                             image "symbol:add" aria-hidden=true
                             text "Nueva partida de damas contra el bot"
+                          if matchError != ""
+                            row
+                              text matchError role="status" color="-exact-system-red" testId="match-error"
+                        if showMatchOptions
+                          section
+                            header
+                              text "Rival y lado"
+                            row
+                              input value=matchOpponent input=editMatchOpponent disabled=pending(gameCreated) aria-label="Rival" placeholder="Indicativo o prefijo de clave pública" flex=1 min-width=0 testId="match-opponent"
+                            row
+                              text "Dejá el rival vacío para jugar contra el bot." color="-exact-secondary-label"
+                            row
+                              text (matchSide == "w" ? "Lado: Blancas" : "Lado: Negras") role="status" testId="match-side"
+                            button press=chooseMatchSide("w") disabled=pending(gameCreated) aria-pressed=(matchSide == "w") testId="match-white"
+                              text "Jugar con blancas"
+                            button press=chooseMatchSide("b") disabled=pending(gameCreated) aria-pressed=(matchSide == "b") testId="match-black"
+                              text "Jugar con negras"
+                            button press=startMatch("c", matchOpponent, matchSide) disabled=pending(gameCreated) testId="match-chess"
+                              text "Crear partida de ajedrez"
+                            button press=startMatch("k", matchOpponent, matchSide) disabled=pending(gameCreated) testId="match-checkers"
+                              text "Crear partida de damas"
+                          if bbsUsers.length > 0
+                            section
+                              header
+                                text "Usuarios registrados en la BBS"
+                              for u in bbsUsers key=u.handle
+                                button press=editMatchOpponent(u.handle) disabled=pending(gameCreated) testId=`match-user-${u.handle}`
+                                  text u.handle
                         section
                           header
                             text "Partidas activas" testId="games-active-heading"
@@ -1320,28 +1414,36 @@ component App
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text "Media" role="heading" aria-level=1 flex=1
-                    button press=openMediaUpload aria-label="Upload ANSI Media" testId="open-media-upload"
+                    text "Archivos" role="heading" aria-level=1 flex=1
+                    button press=openMediaUpload aria-label="Subir arte ANSI" testId="open-media-upload"
                       image "symbol:add"
-                    button press=refreshAll aria-label="Refresh Media" testId="refresh-media"
+                    button press=refreshAll aria-label="Actualizar archivos" testId="refresh-media"
                       image "symbol:refresh"
                   if status.loginGate and not status.loginAuthenticated
                     LoginGate(signIn=openLogin, hint="Esta BBS pide contraseña. Iniciá sesión para ver y subir archivos.")
-                  else if mediaItems.length == 0 and not pending(mediaItems)
-                    EmptyState(symbol="symbol:photo", title="No Media", message="ANSI art, images, and audio stored on /bbs/media appear here.")
+                  else if mediaItems.items.length == 0 and mediaItems.totalPages <= 1 and not pending(mediaItems)
+                    EmptyState(symbol="symbol:photo", title="No hay archivos", message="Acá aparecen el arte ANSI, las imágenes y el audio de la BBS.")
                       button press=openMediaUpload testId="empty-media-upload"
-                        text "Upload ANSI"
+                        text "Subir arte ANSI"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if pending(mediaItems)
                         section
-                          BusyBanner(label="Listing /bbs/media over LoRa...")
+                          BusyBanner(label="Consultando los archivos por LoRa…")
+                      if mediaItems.totalPages > 1
+                        section
+                          row gap=8 align-items="center"
+                            button press=pageMedia(mediaItems.page - 1) disabled=(pending(mediaItems) or mediaItems.page <= 1) min-height=44 testId="media-prev"
+                              text "Anterior"
+                            text `Página ${mediaItems.page} de ${mediaItems.totalPages}` role="status" testId="media-page"
+                            button press=pageMedia(mediaItems.page + 1) disabled=(pending(mediaItems) or mediaItems.page >= mediaItems.totalPages) min-height=44 testId="media-next"
+                              text "Siguiente"
                       section
-                        for m in mediaItems key=m.id
+                        for m in mediaItems.items key=m.id
                           link href=path("mediaItem", m.id) testId=`media-${m.id}`
                             column flex=1 min-width=0 gap=2
                               text m.title
-                              text `${m.kind} · ${m.sizeBytes} B · ${m.chunks} ${m.chunks == 1 ? "chunk" : "chunks"}` font="-exact-footnote" color="-exact-secondary-label"
+                              text `${m.kind} · ${m.sizeBytes} B · ${m.chunks} ${m.chunks == 1 ? "fragmento" : "fragmentos"}` font="-exact-footnote" color="-exact-secondary-label"
                             image "symbol:forward-chevron"
 
               if e.name == "mediaItem"
@@ -1350,12 +1452,12 @@ component App
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text (mediaDetail.id == "" ? "Archivo" : mediaDetail.title) role="heading" aria-level=2 flex=1 testId="media-detail-title"
                     if mediaDetail.id != ""
-                      button press=removeMedia(e.params.id) destructive=true aria-label="Delete Media" testId="media-delete"
+                      button press=removeMedia(e.params.id) destructive=true aria-label="Eliminar archivo" testId="media-delete"
                         image "symbol:delete"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(mediaDetail) or pending(deletedMedia)
                       section
-                        BusyBanner(label=(pending(deletedMedia) ? "Deleting media..." : "Downloading media chunks & checking CRC-16..."))
+                        BusyBanner(label=(pending(deletedMedia) ? "Eliminando el archivo…" : "Descargando el archivo y verificando el CRC-16…"))
                     else if mediaDetail.id == ""
                       section
                         row
@@ -1365,22 +1467,22 @@ component App
                     else
                       section
                         header
-                          text "Transfer Verification"
+                          text "Verificación de transferencia"
                         row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                          text "Integrity"
+                          text "Integridad"
                           row gap=6 align-items="center"
                             if mediaDetail.crcOk
                               image "symbol:checkmark" color="-exact-system-green" aria-hidden=true
-                            text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC MISMATCH") color=(mediaDetail.crcOk ? "-exact-label" : "-exact-system-red") testId="media-crc"
+                            text (mediaDetail.crcOk ? "CRC-16 OK" : "CRC no coincide") color=(mediaDetail.crcOk ? "-exact-label" : "-exact-system-red") testId="media-crc"
                         row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                          text "Author"
+                          text "Autor"
                           text mediaDetail.author testId="media-author"
                         row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between"
-                          text "Metadata"
+                          text "Metadatos"
                           text `${mediaDetail.sizeBytes} B · CRC 0x${mediaDetail.crcHex}` font="-exact-footnote" color="-exact-secondary-label" testId="media-meta"
                       section
                         header
-                          text "Preview"
+                          text "Vista previa"
                         row padding-top=10 padding-bottom=10
                           column gap=0 flex=1 min-width=0 testId="media-preview"
                             for line in mediaDetail.previewLines key=line.id
@@ -1390,28 +1492,28 @@ component App
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
-                    button id="back" press=goBack aria-label="Cancel Media Upload" testId="media-upload-cancel"
+                    button id="back" press=goBack aria-label="Cancelar la subida" testId="media-upload-cancel"
                       image "symbol:close"
-                    text "Upload ANSI" role="heading"
-                    button press=submitMediaUpload buttonStyle="bordered-prominent" aria-label="Send Media" testId="media-upload-send"
+                    text "Subir arte ANSI" role="heading"
+                    button press=submitMediaUpload buttonStyle="bordered-prominent" aria-label="Enviar archivo" testId="media-upload-send"
                       disabled=(mediaTitle.trim() == "" or mediaBody.trim() == "" or pending(uploadedMedia))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     if pending(uploadedMedia)
                       section
-                        BusyBanner(label="Uploading chunked media (64 B + CRC-16)...")
+                        BusyBanner(label="Subiendo el archivo en fragmentos de 64 B con CRC-16…")
                     section
                       header
-                        text "Title"
+                        text "Título"
                       row
-                        input value=mediaTitle input=editMediaTitle placeholder="Art title (max 23 chars)" aria-label="Media Title"
+                        input value=mediaTitle input=editMediaTitle placeholder="Título del arte (máximo 23 bytes)" aria-label="Título del archivo"
                           autofocus=true testId="media-title-input" flex=1 min-width=0
                     section
                       header
-                        text "ANSI / ASCII Art (chunked 64 B + CRC-16)"
+                        text "Arte ANSI o ASCII"
                       row padding-top=8 padding-bottom=8
                         column flex=1 min-width=0 gap=6
-                          textarea value=mediaBody input=editMediaBody placeholder="Paste ASCII or ANSI block..." aria-label="ANSI Content"
+                          textarea value=mediaBody input=editMediaBody placeholder="Pegá un bloque ASCII o ANSI…" aria-label="Contenido ANSI"
                             rows=5 testId="media-body-input" flex=1 min-width=0
                           if mediaError != ""
                             text mediaError font="-exact-footnote" color="-exact-system-red" testId="media-upload-error"

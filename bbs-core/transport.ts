@@ -344,7 +344,14 @@ export class MockTransport implements BbsTransport {
   private motd = 'Bienvenidos a ZephCore BBS!';
   private nodeName = 'V43-Repeater';
 
-  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean } = {}) {
+  private readonly mailPaging: boolean;
+
+  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean; mailPaging?: boolean } = {}) {
+    this.mailPaging = options.mailPaging ?? false;
+    if (this.mailPaging) {
+      this.mail.unshift({ id: 8, unread: false, from: 'EA5RCA', text: 'Primera página, fixture' });
+      this.nextMailId = 9;
+    }
     this.latencyMs = options.latencyMs ?? 0;
     this.access = options.access ?? 'open';
     if (options.mediaFixtures) {
@@ -451,11 +458,14 @@ export class MockTransport implements BbsTransport {
             this.bulletins.map((b) => `${b.id}:${b.key}:${b.title}`).join('|'),
           );
         } else if (what === 'mail') {
+          const page = this.mailPaging ? Math.max(1, Number(parts[3]) || 1) : 1;
+          const total = this.mailPaging ? Math.max(1, Math.ceil(this.mail.length / 2)) : 1;
+          const items = this.mailPaging ? this.mail.slice((page - 1) * 2, page * 2) : this.mail;
           this.emitReply(
             true,
             seq,
-            '1/1',
-            this.mail.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${m.text}`).join('|'),
+            `${page}/${total}`,
+            items.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${m.text}`).join('|'),
           );
         } else if (what === 'games') {
           const items = [...this.games.values()].map(
@@ -780,10 +790,14 @@ export class MockTransport implements BbsTransport {
       }
 
       case 'MEDIA_LIST': {
-        const list = this.media
+        const pageSize = 3;
+        const totalPages = Math.max(1, Math.ceil(this.media.length / pageSize));
+        const requested = Number(parts[2] ?? 1);
+        const page = Math.min(totalPages, Math.max(1, Number.isSafeInteger(requested) ? requested : 1));
+        const list = this.media.slice((page - 1) * pageSize, page * pageSize)
           .map((m) => `${m.id}:${m.kind}:${m.bytes.length}:${Math.ceil(m.bytes.length / MEDIA_CHUNK_BYTES)}:${m.title}`)
           .join('|');
-        this.emitReply(true, seq, '1/1', list);
+        this.emitReply(true, seq, `${page}/${totalPages}`, list);
         break;
       }
 

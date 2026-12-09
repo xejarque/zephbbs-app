@@ -120,11 +120,15 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         let bytes: Data
         var done: (() -> Void)? = nil
         var fail: Fail? = nil
+        var prepare: (() -> String?)? = nil
     }
+
+    private static let contactChanged = "El contacto del repetidor BBS cambió antes del envío."
 
     private struct Line {
         let token = UUID()
         let seq: Int
+        let expectedContactPk: String?
         let frame: Data
         let timeout: Double
         let send: Send
@@ -514,14 +518,20 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     }
 
     private func pump(_ peer: CBPeripheral, _ rx: CBCharacteristic) {
-        guard writing == nil, !writes.isEmpty else { return }
-        let write = writes.removeFirst()
-        writing = write
-        peer.writeValue(write.bytes, for: rx, type: .withResponse)
-        let id = write.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.writing?.id == id else { return }
-            self.down("La escritura Bluetooth no terminó a tiempo.")
+        while self.peer === peer, self.rx === rx, writing == nil, !writes.isEmpty {
+            let write = writes.removeFirst()
+            if let reason = write.prepare?() {
+                write.fail?(reason)
+                continue
+            }
+            writing = write
+            peer.writeValue(write.bytes, for: rx, type: .withResponse)
+            let id = write.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                guard let self, self.writing?.id == id else { return }
+                self.down("La escritura Bluetooth no terminó a tiempo.")
+            }
+            return
         }
     }
 
@@ -676,6 +686,15 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         guard !syncing else {
             fail("Esperá a que termine la sincronización de contactos y volvé a intentar."); return
         }
+        var expectedContactPk: String?
+        #if os(iOS)
+        if let claim = request["expectedContactPk"] {
+            guard let key = claim as? String, key.utf8.elementsEqual(selected.utf8) else {
+                fail(Self.contactChanged); return
+            }
+            expectedContactPk = key
+        }
+        #endif
         guard !selected.isEmpty else {
             fail("Elegí primero el contacto del repetidor BBS."); return
         }
@@ -696,7 +715,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         guard lines.count < 32 else {
             fail("Hay demasiadas consultas BBS en cola."); return
         }
-        guard let key = contactKey(selected) else { fail("Contacto BBS no válido."); return }
+        guard let key = contactKey(expectedContactPk ?? selected) else { fail("Contacto BBS no válido."); return }
         var contact: [UInt8] = []
         var cursor = key.startIndex
         while cursor < key.endIndex {
@@ -719,7 +738,8 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             frame = [0x02, 0, 0] + timestamp + contact + payload
         }
         let timeout = Double(min(60_000, max(1, request["timeoutMs"] as? Int ?? 12_000))) / 1_000
-        lines.append(Line(seq: seq, frame: Data(frame), timeout: timeout, send: send, fail: fail))
+        lines.append(Line(seq: seq, expectedContactPk: expectedContactPk, frame: Data(frame),
+                          timeout: timeout, send: send, fail: fail))
         pumpLine()
     }
 
@@ -728,16 +748,38 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     private func pumpLine() {
         guard lineInFlight == nil, !lines.isEmpty else { return }
         let line = lines.removeFirst()
+        if let expected = line.expectedContactPk, !expected.utf8.elementsEqual(selected.utf8) {
+            line.fail(Self.contactChanged)
+            pumpLine()
+            return
+        }
         lineInFlight = line
-        awaitingSeq = line.seq
         let token = line.token
-        // Only this request times out; the link itself is CoreBluetooth's to report.
-        DispatchQueue.main.asyncAfter(deadline: .now() + line.timeout) { [weak self] in
-            guard let self, let current = self.lineInFlight, current.token == token else { return }
-            self.lineInFlight = nil
-            self.awaitingSeq = nil
-            current.fail("El Companion no respondió a tiempo (secuencia \(line.seq)).")
-            self.pumpLine()
+        let beginWaiting = { [weak self] in
+            guard let self else { return }
+            self.awaitingSeq = line.seq
+            // Only this request times out; the link itself is CoreBluetooth's to report.
+            DispatchQueue.main.asyncAfter(deadline: .now() + line.timeout) { [weak self] in
+                guard let self, let current = self.lineInFlight, current.token == token else { return }
+                self.lineInFlight = nil
+                self.awaitingSeq = nil
+                current.fail("El Companion no respondió a tiempo (secuencia \(line.seq)).")
+                self.pumpLine()
+            }
+        }
+        var prepare: (() -> String?)?
+        if let expected = line.expectedContactPk {
+            // A line can wait again behind a contact sync or another GATT write.
+            // Do not await its reply or start its timeout until it can actually send.
+            prepare = { [weak self] in
+                guard let self, expected.utf8.elementsEqual(self.selected.utf8) else {
+                    return Self.contactChanged
+                }
+                beginWaiting()
+                return nil
+            }
+        } else {
+            beginWaiting()
         }
         enqueue(Write(bytes: line.frame, fail: { [weak self] reason in
             guard let self, let current = self.lineInFlight, current.token == token else { return }
@@ -745,7 +787,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             self.awaitingSeq = nil
             current.fail(reason)
             self.pumpLine()
-        }))
+        }, prepare: prepare))
     }
 
     private func deliver(_ message: String) {
