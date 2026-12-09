@@ -3,11 +3,13 @@ import {
   BbsAuthError,
   BbsClient,
   type BbsGameState,
+  MEDIA_MAX_BYTES,
   MockTransport,
   NativeBleTransport,
   utf8Decode,
   utf8Encode,
 } from './bbs-core/index.ts';
+import { mediaPreviewSource } from './bbs-core/media-preview.ts';
 import { buildGameView } from './bbs-core/game-view.ts';
 import {
   applyBlackjackReply,
@@ -23,7 +25,7 @@ import {
 
 import { BbsCommunity, BbsCommunityError, type ProfileField } from './bbs-core/community.ts';
 
-export const grants = 'device.bluetooth purpose.bluetooth';
+export const grants = 'device.bluetooth purpose.bluetooth\nfs.read app:/tmp/picked';
 
 const mockTransport = new MockTransport({ latencyMs: 0 });
 const demoClient = new BbsClient(mockTransport, { timeoutMs: 45000 });
@@ -991,55 +993,85 @@ const sources: Sources = {
     return { ...result, items: result.items.map((m) => ({ ...m, id: String(m.id) })) };
   },
 
-  downloadMedia: async ([mediaId], _store, _storage, native): Promise<Result<'downloadMedia'>> => {
-    const client = mediaId ? await readyClient(native) : null;
-    if (!client) {
-      return {
-        id: '',
-        title: '',
-        author: '',
-        kind: 'ansi',
-        sizeBytes: 0,
-        crcHex: '0000',
-        crcOk: false,
-        preview: '',
-        previewLines: [],
-      };
-    }
-    const dl = await client.mediaDownload(Number(mediaId));
-    const preview =
-      dl.info.kind === 'ansi'
-        ? utf8Decode(dl.bytes)
-        : `[${dl.info.kind.toUpperCase()} binary ${dl.info.sizeBytes} B]`;
-    return {
-      id: String(dl.info.id),
-      title: dl.info.title,
-      author: dl.info.author,
-      kind: dl.info.kind,
-      sizeBytes: dl.info.sizeBytes,
-      crcHex: dl.actualCrcHex,
-      crcOk: dl.crcOk,
-      preview,
-      previewLines: preview.split('\n').map((text, idx) => ({
-        id: String(idx),
-        text: (text || ' ').replace(/ /g, '\u00a0'),
-      })),
+  downloadMedia: async ([mediaId, session], _store, _storage, native): Promise<Result<'downloadMedia'>> => {
+    const empty = {
+      id: '', title: '', author: '', kind: '', sizeBytes: 0, crcHex: '', crcOk: false,
+      previewSrc: '', previewLines: [], error: '',
     };
+    if (!mediaId) return empty;
+    const ready = await readyLink(native, session);
+    if (!ready) return empty;
+    const { client, target } = ready;
+    const epoch = mailSessionEpoch;
+    const sendLine = target ? (line: string) => target.transport.sendLine(line, target.contactPk) : undefined;
+    try {
+      const dl = await client.mediaDownload(Number(mediaId), sendLine);
+      if (epoch !== mailSessionEpoch) return empty;
+      return {
+        id: String(dl.info.id),
+        title: dl.info.title,
+        author: dl.info.author,
+        kind: dl.info.kind,
+        sizeBytes: dl.info.sizeBytes,
+        crcHex: dl.actualCrcHex,
+        crcOk: dl.crcOk,
+        previewSrc: dl.crcOk ? mediaPreviewSource(dl.info.kind, dl.bytes) : '',
+        previewLines: dl.crcOk && dl.info.kind === 'ansi' ? utf8Decode(dl.bytes).split('\n').map((text, idx) => ({
+          id: String(idx),
+          text: (text || ' ').replace(/ /g, '\u00a0'),
+        })) : [],
+        error: '',
+      };
+    } catch (error) {
+      if (epoch !== mailSessionEpoch) return empty;
+      if (isAuthReq(error)) noteAuthRefusal(error);
+      return { ...empty, error: error instanceof Error ? error.message : 'No se pudo descargar el archivo.' };
+    }
   },
 
-  uploadMediaAnsi: async ([title, content], _store, _storage, native): Promise<Result<'uploadMediaAnsi'>> => {
+  uploadMedia: async ([kind, title, content, path, pickedSize, session], _store, storage, native): Promise<Result<'uploadMedia'>> => {
     const cleanTitle = title.trim();
-    if (!cleanTitle || !content.trim()) {
-      return { ok: false, error: 'Title and ANSI text are required.' };
+    if (!cleanTitle) return { ok: false, error: 'Escribí un título.' };
+    if (kind !== 'ansi' && kind !== 'img' && kind !== 'aud') {
+      return { ok: false, error: 'Elegí texto ANSI, imagen BMP o audio WAV.' };
     }
-    const client = await readyClient(native);
-    if (!client) return { ok: false, error: liveLinkError };
+    if (kind !== 'ansi' && link !== null) return { ok: false, error: 'La subida de BMP y WAV está disponible en la demostración.' };
+    const sizeError = `El archivo debe tener entre 1 y ${MEDIA_MAX_BYTES} bytes.`;
+    const intent = linkIntent;
+    const ready = await readyLink(native, session);
+    if (!ready || intent !== linkIntent) return { ok: false, error: liveLinkError };
+    const { client, target } = ready;
+    const epoch = mailSessionEpoch;
+    const sendLine = target ? async (line: string) => {
+      if (epoch !== mailSessionEpoch || intent !== linkIntent) throw new Error(liveLinkError);
+      return target.transport.sendLine(line, target.contactPk);
+    } : undefined;
     try {
-      const bytes = utf8Encode(content);
-      const id = await client.mediaUpload('ansi', cleanTitle, bytes);
+      let bytes: Uint8Array;
+      if (kind === 'ansi') {
+        if (!content.trim()) return { ok: false, error: 'Escribí el contenido ANSI.' };
+        bytes = utf8Encode(content);
+      } else {
+        const leaf = path.slice('app:/tmp/picked/'.length);
+        if (!path.startsWith('app:/tmp/picked/') || !/^[A-Za-z0-9._-]+$/.test(leaf) || leaf === '.' || leaf === '..') {
+          return { ok: false, error: 'Elegí el archivo con el selector.' };
+        }
+        if (!Number.isInteger(pickedSize) || pickedSize < 1 || pickedSize > MEDIA_MAX_BYTES) {
+          return { ok: false, error: sizeError };
+        }
+        bytes = new Uint8Array(await storage.fs.readRange(path, 0, MEDIA_MAX_BYTES + 1));
+        if (intent !== linkIntent || epoch !== mailSessionEpoch || contactSelection) {
+          return { ok: false, error: liveLinkError };
+        }
+        if (bytes.length < 1 || bytes.length > MEDIA_MAX_BYTES) return { ok: false, error: sizeError };
+        if (!mediaPreviewSource(kind, bytes)) {
+          return { ok: false, error: kind === 'img' ? 'Elegí un BMP de 24 bits sin compresión.' : 'Elegí un WAV con audio PCM.' };
+        }
+      }
+      const id = await client.mediaUpload(kind, cleanTitle, bytes, undefined, sendLine);
       return { ok: true, error: String(id) };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Media upload failed.' };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'No se pudo subir el archivo.' };
     }
   },
 

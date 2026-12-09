@@ -655,6 +655,16 @@ describe('BbsClient · medios img y aud (protocolo verificado)', () => {
     expect((error as BbsMediaError).detail.actualCrcHex).toBe(crc16Hex(bytes));
   });
 
+  test('un CRC ausente o mal formado aborta antes de pedir fragmentos', async () => {
+    for (const announcedCrcHex of ['', 'zzzz']) {
+      const { transport, wires } = firmwareNode({
+        items: [{ id: 2, kind: 'img', title: 'Mapa', author: 'EA3ZEP', bytes: sampleImage(), announcedCrcHex }],
+      });
+      await expect(new BbsClient(transport).mediaDownload(2)).rejects.toThrow('BAD_CRC');
+      expect(wires.map((line) => line.split(':')[1])).toEqual(['MEDIA_INFO']);
+    }
+  });
+
   test('un trozo corto se rechaza en vez de rellenar el hueco en silencio', async () => {
     const bytes = sampleImage();
     const { transport } = firmwareNode({

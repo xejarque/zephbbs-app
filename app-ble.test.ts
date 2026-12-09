@@ -120,7 +120,7 @@ test('an in-flight upload cannot continue on a successor link or open another pi
   try {
     expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
     let uploadResult: unknown;
-    const upload = call('uploadMediaAnsi', ['Draft', 'a'.repeat(65)]).then((result) => {
+    const upload = call('uploadMedia', ['ansi', 'Draft', 'a'.repeat(65), '', 0, '']).then((result) => {
       uploadResult = result;
     });
     const oldSeq = await Promise.race([
@@ -385,7 +385,7 @@ test('a live link drop does not confirm demo writes; demo requires explicit sele
     ['submitGameMove', ['c', '1', 'e2e4']],
     ['resignGame', ['c', '1']],
     ['playDoor', ['wordle', 'test']],
-    ['uploadMediaAnsi', ['title', 'test']],
+    ['uploadMedia', ['ansi', 'title', 'test', '', 0, '']],
     ['deleteMediaItem', ['1']],
   ] as const) {
     expect(await call(source, [...args])).toEqual(result);

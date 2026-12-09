@@ -303,8 +303,9 @@ shape MediaDownloaded
   sizeBytes: number
   crcHex: string
   crcOk: bool
-  preview: string
+  previewSrc: string
   previewLines: PreviewLine[]
+  error: string
 
 fn boardTitle(boards: Board[], id: string): string = match first(boards.filter(b => b.id == id)) { case some(b) => `#${b.name}`, case none => `Tablero n.º ${id}` }
 
@@ -395,6 +396,10 @@ component App
   state rankingKind = "doors"
   state wordleDraft = ""
 
+  state mediaKind = "ansi"
+  state mediaPickedPath = ""
+  state mediaPickedName = ""
+  state mediaPickedSize = 0
   state mediaTitle = ""
   state mediaBody = ""
   state mediaError = ""
@@ -427,7 +432,7 @@ component App
   resource blackjackGame = loadBlackjack() as shape BlackjackView
   resource feedsData = loadFeeds() as shape FeedsView
   resource mediaItems = loadMediaList(mediaPage) as shape MediaPage else empty()
-  resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
+  resource mediaDetail = downloadMedia(activeMediaId, status.inboxSession) as shape MediaDownloaded
 
   resource communityWall = loadCommunityWall(top(nav).name == "communityWall", wallPage) as shape CommunityWallPage
   resource communityPoll = loadCommunityPoll(top(nav).name == "communityPoll") as shape CommunityPoll
@@ -792,6 +797,10 @@ component App
       wordleDraft = ""
 
   action openMediaUpload
+    mediaKind = "ansi"
+    mediaPickedPath = ""
+    mediaPickedName = ""
+    mediaPickedSize = 0
     mediaTitle = ""
     mediaBody = ""
     mediaError = ""
@@ -803,9 +812,28 @@ component App
   action editMediaBody(v: string)
     mediaBody = v
 
+  action chooseMediaKind(kind: string)
+    if kind != mediaKind and not pending(uploadedMedia)
+      mediaKind = kind
+      mediaPickedPath = ""
+      mediaPickedName = ""
+      mediaPickedSize = 0
+      mediaError = ""
+
+  action pickMedia(files: Picked[])
+    if mediaKind != "ansi" and not pending(uploadedMedia)
+      match files.at(0)
+        case some(file)
+          mediaPickedPath = file.path
+          mediaPickedName = file.name
+          mediaPickedSize = file.size
+          mediaError = ""
+        case none
+          mediaError = mediaError
+
   action submitMediaUpload
-    if mediaTitle.trim() != "" and mediaBody.trim() != "" and not pending(uploadedMedia)
-      send uploadedMedia = uploadMediaAnsi(mediaTitle.trim(), mediaBody)
+    if mediaTitle.trim() != "" and (mediaKind == "ansi" ? mediaBody.trim() != "" : isDemoLink(status.transportKey) and mediaPickedPath != "") and not pending(uploadedMedia)
+      send uploadedMedia = uploadMedia(mediaKind, mediaTitle.trim(), mediaBody, mediaPickedPath, mediaPickedSize, status.inboxSession)
 
   action pageMedia(page: number)
     if not pending(mediaItems) and page >= 1 and page <= mediaItems.totalPages
@@ -1714,7 +1742,7 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px" class=(retro ? CrtHeader : none)
                     text "Archivos" role="heading" aria-level=1 flex=1
-                    button press=openMediaUpload aria-label="Subir arte ANSI" testId="open-media-upload"
+                    button press=openMediaUpload aria-label="Subir archivo" testId="open-media-upload"
                       image "symbol:add"
                     button press=refreshAll aria-label="Actualizar archivos" testId="refresh-media"
                       image "symbol:refresh"
@@ -1723,7 +1751,7 @@ component App
                   else if mediaItems.items.length == 0 and mediaItems.totalPages <= 1 and not pending(mediaItems)
                     EmptyState(symbol="symbol:photo", title="No hay archivos", message="Acá aparecen el arte ANSI, las imágenes y el audio de la BBS.")
                       button press=openMediaUpload testId="empty-media-upload"
-                        text "Subir arte ANSI"
+                        text "Subir archivo"
                   else
                     list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" class=(retro ? CrtList : none) flex=1 min-height=0
                       if pending(mediaItems)
@@ -1762,7 +1790,7 @@ component App
                         row class=(retro ? CrtListRow : none)
                           column gap=4
                             text "Archivo no disponible" testId="media-unavailable"
-                            text "Volvé a la lista de archivos e intentá abrirlo de nuevo." font="-exact-footnote" color="ink.secondary"
+                            text (mediaDetail.error == "" ? "Volvé a la lista de archivos e intentá abrirlo de nuevo." : mediaDetail.error) font="-exact-footnote" color="ink.secondary"
                     else
                       section
                         header
@@ -1784,8 +1812,15 @@ component App
                           text "Vista previa" class=(retro ? CrtSectionTitle : none)
                         row padding-top=10 padding-bottom=10 class=(retro ? CrtListRow : none)
                           column gap=0 flex=1 min-width=0 testId="media-preview"
-                            for line in mediaDetail.previewLines key=line.id
-                              text line.text font-family="monospace"
+                            if mediaDetail.kind == "ansi"
+                              for line in mediaDetail.previewLines key=line.id
+                                text line.text font-family="monospace"
+                            else if mediaDetail.kind == "img" and mediaDetail.previewSrc != ""
+                              image mediaDetail.previewSrc alt="Imagen descargada de la BBS" width="100%" height=160 object-fit="contain" testId="media-image-preview"
+                            else if mediaDetail.kind == "aud" and mediaDetail.previewSrc != ""
+                              audio src=mediaDetail.previewSrc controls=true aria-label="Audio descargado de la BBS" testId="media-audio-preview"
+                            else
+                              text "No hay vista previa para este formato." testId="media-preview-unavailable"
 
               if e.name == "mediaUpload"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -1793,9 +1828,9 @@ component App
                   header display="flex" align-items="center" justify-content="space-between" padding="8px 16px" class=(retro ? CrtHeader : none)
                     button id="back" press=goBack aria-label="Cancelar la subida" testId="media-upload-cancel"
                       image "symbol:close"
-                    text "Subir arte ANSI" role="heading"
+                    text "Subir archivo" role="heading"
                     button press=submitMediaUpload buttonStyle="bordered-prominent" aria-label="Enviar archivo" testId="media-upload-send"
-                      disabled=(mediaTitle.trim() == "" or mediaBody.trim() == "" or pending(uploadedMedia))
+                      disabled=(mediaTitle.trim() == "" or (mediaKind == "ansi" ? mediaBody.trim() == "" : not isDemoLink(status.transportKey) or mediaPickedPath == "") or pending(uploadedMedia))
                       image "symbol:send"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" class=(retro ? CrtList : none) flex=1 min-height=0
                     if pending(uploadedMedia)
@@ -1805,17 +1840,35 @@ component App
                       header
                         text "Título" class=(retro ? CrtSectionTitle : none)
                       row class=(retro ? CrtListRow : none)
-                        input value=mediaTitle input=editMediaTitle placeholder="Título del arte (máximo 23 bytes)" aria-label="Título del archivo" class=(retro ? CrtEditor : none)
+                        input value=mediaTitle input=editMediaTitle placeholder="Título (máximo 23 bytes)" aria-label="Título del archivo" class=(retro ? CrtEditor : none)
                           autofocus=true testId="media-title-input" flex=1 min-width=0
                     section
                       header
-                        text "Arte ANSI o ASCII" class=(retro ? CrtSectionTitle : none)
+                        text "Contenido" class=(retro ? CrtSectionTitle : none)
+                      if isDemoLink(status.transportKey)
+                        row flex-wrap="wrap" gap=8 class=(retro ? CrtListRow : none)
+                          button press=chooseMediaKind("ansi") aria-pressed=(mediaKind == "ansi") disabled=pending(uploadedMedia)
+                            text "Texto ANSI"
+                          button press=chooseMediaKind("img") aria-pressed=(mediaKind == "img") disabled=pending(uploadedMedia) testId="media-pick-image"
+                            text "Imagen BMP"
+                          button press=chooseMediaKind("aud") aria-pressed=(mediaKind == "aud") disabled=pending(uploadedMedia) testId="media-pick-audio"
+                            text "Audio WAV"
                       row padding-top=8 padding-bottom=8 class=(retro ? CrtListRow : none)
-                        column flex=1 min-width=0 gap=6
+                        if mediaKind == "ansi"
                           textarea value=mediaBody input=editMediaBody placeholder="Pegá un bloque ASCII o ANSI…" aria-label="Contenido ANSI" class=(retro ? CrtEditor : none)
                             rows=5 testId="media-body-input" flex=1 min-width=0
-                          if mediaError != ""
-                            text mediaError font="-exact-footnote" color="-exact-system-red" testId="media-upload-error"
+                        else
+                          column flex=1 min-width=0 gap=6
+                            text (mediaKind == "img" ? "BMP de 24 bits sin compresión, hasta 4096 B." : "WAV con audio PCM, hasta 4096 B.")
+                            if mediaKind == "img"
+                              input type="file" change=pickMedia aria-label="Elegir imagen" disabled=pending(uploadedMedia) testId="media-picked-file"
+                            else
+                              input type="file" change=pickMedia aria-label="Elegir audio" disabled=pending(uploadedMedia) testId="media-picked-file"
+                            if mediaPickedName != ""
+                              text mediaPickedName testId="media-picked-name"
+                      if mediaError != ""
+                        row class=(retro ? CrtListRow : none)
+                          text mediaError font="-exact-footnote" color="-exact-system-red" role="status" testId="media-upload-error"
 
       row role="tablist" testId="tabs" class=(retro ? CrtTabs : none)
         button role="tab" aria-controls="panel-boards" aria-selected=(nav.tab == "boards") press=pickTab("boards")

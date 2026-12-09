@@ -718,7 +718,7 @@ test "Archivos anuncia sus controles en español"
   clock data
   tap "tab-media"
   clock data
-  expect name "open-media-upload" == "Subir arte ANSI"
+  expect name "open-media-upload" == "Subir archivo"
   expect name "refresh-media" == "Actualizar archivos"
   tap "media-1"
   clock settle
@@ -821,3 +821,51 @@ test "Se puede volver al tema del sistema"
   clock data
   expect state selectedTheme == "system"
   expect tree missing "node-crt"
+
+test "la demo permite elegir y enviar una imagen y un audio"
+  clock data
+  tap "tab-media"
+  clock settle
+  clock data
+  tap "open-media-upload"
+  clock settle
+  tap "media-pick-image"
+  type "media-title-input" "Imagen demo"
+  tap "media-picked-file"
+  pick "media-picked-file" "fixtures/media-demo.bmp"
+  expect text "media-picked-name" == "media-demo.bmp"
+  tap "media-picked-file"
+  pick "media-picked-file" cancel
+  expect text "media-picked-name" == "media-demo.bmp"
+  tap "media-upload-send"
+  clock data
+  clock settle
+  tap "media-2"
+  clock settle
+  clock data
+  expect text "media-detail-title" == "Imagen demo"
+  expect tree has "media-image-preview"
+  expect text "media-crc" == "CRC-16 OK"
+  back
+  clock settle
+  tap "open-media-upload"
+  clock settle
+  tap "media-pick-audio"
+  type "media-title-input" "Audio demo"
+  tap "media-picked-file"
+  pick "media-picked-file" "fixtures/media-demo.bmp"
+  tap "media-upload-send"
+  clock data
+  expect text "media-upload-error" == "Elegí un WAV con audio PCM."
+  tap "media-picked-file"
+  pick "media-picked-file" "fixtures/media-demo.wav"
+  expect text "media-picked-name" == "media-demo.wav"
+  tap "media-upload-send"
+  clock data
+  clock settle
+  tap "media-3"
+  clock settle
+  clock data
+  expect text "media-detail-title" == "Audio demo"
+  expect tree has "media-audio-preview"
+  expect text "media-crc" == "CRC-16 OK"

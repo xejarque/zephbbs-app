@@ -763,22 +763,26 @@ export class BbsClient {
     return { page: served, totalPages, items };
   }
 
-  async mediaInfo(id: number): Promise<BbsMediaInfo> {
-    const res = await this.sendMediaCommand('MEDIA_INFO', String(id));
+  async mediaInfo(id: number, sendLine?: BbsTransport['sendLine']): Promise<BbsMediaInfo> {
+    const res = await this.sendMediaCommand('MEDIA_INFO', String(id), sendLine);
     if (!res.ok) throw new Error(`MEDIA_INFO failed: ${res.payload || 'ERR'}`);
     const kv = parseKv(res.payload);
+    const crcHex = (kv.crc ?? '').toLowerCase();
+    if (!/^[0-9a-f]{4}$/.test(crcHex)) {
+      throw new BbsMediaError('BAD_CRC', 'La BBS no anunció un CRC-16 válido para este archivo. (BAD_CRC)', { id });
+    }
     return {
       id: Number(kv.id ?? id),
       kind: (mediaKindFromName(kv.k ?? '') ?? 'unknown') as MediaKindName,
       sizeBytes: Number(kv.sz ?? 0),
       chunks: Number(kv.ch ?? 0),
-      crcHex: (kv.crc ?? '0000').toLowerCase(),
+      crcHex,
       author: kv.by ?? 'unknown',
       title: kv.t ?? '',
     };
   }
 
-  private async sendMediaCommand(cmd: string, args: string): Promise<B1Response> {
+  private async sendMediaCommand(cmd: string, args: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     const transport = this.transport;
     if (transport.mode.startsWith('ble-')) {
       // The radio BBS's shared reply bucket replenishes one token every four seconds.
@@ -788,7 +792,7 @@ export class BbsClient {
       if (scheduled > now) await new Promise<void>((resolve) => setTimeout(resolve, scheduled - now));
       if (transport !== this.transport) throw new Error('BBS transport changed during transfer');
     }
-    return this.sendCommand(cmd, args);
+    return this.sendCommand(cmd, args, sendLine);
   }
 
   /**
@@ -796,15 +800,15 @@ export class BbsClient {
    * Every chunk must arrive whole and the CRC-16 must match: a mismatch is a `BbsMediaError` with
    * code `BAD_CRC`, never a partial or unverified result.
    */
-  async mediaDownload(id: number): Promise<BbsMediaDownload> {
-    const info = await this.mediaInfo(id);
+  async mediaDownload(id: number, sendLine?: BbsTransport['sendLine']): Promise<BbsMediaDownload> {
+    const info = await this.mediaInfo(id, sendLine);
     this.assertDownloadable(id, info);
 
     const out = new Uint8Array(info.sizeBytes);
     let offset = 0;
 
     for (let ch = 1; ch <= info.chunks; ch++) {
-      const res = await this.sendMediaCommand('MEDIA_GET', `${id}:${ch}`);
+      const res = await this.sendMediaCommand('MEDIA_GET', `${id}:${ch}`, sendLine);
       if (!res.ok) throw mediaRefusal(res.payload || 'IO_ERR', res.payload, id);
       const slice = base64Decode(res.payload);
       const expected = Math.min(MEDIA_CHUNK_BYTES, info.sizeBytes - offset);
@@ -841,6 +845,7 @@ export class BbsClient {
     title: string,
     bytes: Uint8Array,
     overrideCrcHex?: string,
+    sendLine?: BbsTransport['sendLine'],
   ): Promise<number> {
     this.assertUploadable(kind, bytes);
 
@@ -849,6 +854,7 @@ export class BbsClient {
     const startRes = await this.sendMediaCommand(
       'MEDIA_PUT_START',
       `${kind}:${bytes.length}:${crc}:${sanitizeMediaTitle(title)}`,
+      sendLine,
     );
     if (!startRes.ok) throw mediaRefusal(startRes.payload || 'OTHER', startRes.payload);
 
@@ -862,7 +868,7 @@ export class BbsClient {
       );
     }
 
-      for (const [index, chunk] of chunks.entries()) {
+    for (const [index, chunk] of chunks.entries()) {
       const b64 = base64Encode(chunk);
       if (b64.length > MEDIA_CHUNK_FIELD_MAX_CHARS) {
         throw new BbsMediaError(
@@ -873,11 +879,12 @@ export class BbsClient {
       const res = await this.sendMediaCommand(
         'MEDIA_PUT_CHUNK',
         formatMediaChunkArgs(slot, index + 1, chunk),
+        sendLine,
       );
       if (!res.ok) throw mediaRefusal(res.payload || 'CHUNK_ERR', res.payload);
     }
 
-    const endRes = await this.sendMediaCommand('MEDIA_PUT_END', String(slot));
+    const endRes = await this.sendMediaCommand('MEDIA_PUT_END', String(slot), sendLine);
     if (!endRes.ok) throw mediaRefusal(endRes.payload || 'IO_ERR', endRes.payload);
     const endKv = parseKv(endRes.payload);
     return Number(endKv.id ?? 0);
