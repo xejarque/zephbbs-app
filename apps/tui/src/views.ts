@@ -1,0 +1,392 @@
+import { type BbsClient, utf8Decode } from 'bbs-core';
+import { type Locale, getLocale, t } from './i18n.ts';
+import { type LanguageChoice, chooseLanguage, isLanguageOverridden, languageChoice, systemLocale } from './settings.ts';
+import { type Column, stripAnsi } from './text.ts';
+
+/** One message in a detail view: a header (who, which one, marks) above its text. */
+export interface Message {
+  /** Short reversed badge, e.g. "#3". */
+  badge?: string;
+  /** Dim word before the author, e.g. "from". */
+  authorLabel?: string;
+  author: string;
+  /** Extra marks after the author, e.g. "★ pinned". */
+  flags?: string[];
+  /** Draws the message in amber (pinned, unread...). */
+  accent?: boolean;
+  text: string;
+}
+
+/** Either a list of structured `messages` or a plain `body`. */
+export interface Detail {
+  title: string;
+  body?: string;
+  messages?: Message[];
+}
+
+export interface Row {
+  id: number | string;
+  cells: string[];
+  /** Highlights the row in amber (unread mail, your turn...). */
+  accent?: boolean;
+  /** Pre-built detail; when present, opening the row needs no network round trip. */
+  detail?: Detail;
+  /** Name of the view that opening this row navigates to (home menu). */
+  target?: string;
+  /** Single key that opens this row directly. */
+  hotkey?: string;
+  /** Runs when the row is chosen (settings); returns the status message. */
+  onSelect?: () => string;
+}
+
+/**
+ * A keyboard action on a view (post, send mail, delete...).
+ * `label` and `prompts` are i18n keys: the app translates them when it renders.
+ */
+export interface ViewAction {
+  key: string;
+  label: string;
+  needsRow: boolean;
+  /** One prompt per answer collected before `run`; empty means run immediately. */
+  prompts: string[];
+  /** Returns the (already translated) status message, or null when the user cancelled. */
+  run(client: BbsClient, row: Row | undefined, answers: string[]): Promise<string | null>;
+}
+
+/** `name`, `description` and column titles are i18n keys; `aliases` are accepted commands. */
+export interface ResourceView {
+  name: string;
+  description: string;
+  aliases: string[];
+  columns: Column[];
+  actions?: ViewAction[];
+  load(client: BbsClient): Promise<Row[]>;
+  open?(client: BbsClient, row: Row): Promise<Detail>;
+}
+
+const isYes = (answer: string | undefined): boolean => /^(y|yes|s|si|sí)$/i.test(answer?.trim() ?? '');
+
+const boards: ResourceView = {
+  name: 'boards',
+  description: 'Message boards: read and post',
+  aliases: ['b', 'board', 'tablones', 'tablón', 'tablon', 'foros'],
+  columns: [
+    { title: 'ID', width: 4 },
+    { title: 'NAME', width: 0 },
+    { title: 'POSTS', width: 6 },
+  ],
+  actions: [
+    {
+      key: 'p',
+      label: 'post',
+      needsRow: true,
+      prompts: ['post> '],
+      async run(client, row, [message]) {
+        if (!message?.trim()) return null;
+        const seq = await client.postBoard(Number(row!.id), message.trim());
+        return t('posted #{seq} to {board}', { seq, board: row!.cells[1]! });
+      },
+    },
+  ],
+  async load(client) {
+    const items = await client.listBoards();
+    return items.map((b) => ({ id: b.id, cells: [String(b.id), b.name, String(b.postCount)] }));
+  },
+  async open(client, row) {
+    const posts = await client.readBoard(Number(row.id));
+    const title = t('board / {name}', { name: row.cells[1]! });
+    if (posts.length === 0) return { title, body: t('(empty board)') };
+    const messages = posts.map((p) => ({
+      badge: `#${p.seq}`,
+      author: `@${p.author}`,
+      flags: p.pinned ? [`★ ${t('pinned')}`] : [],
+      accent: p.pinned,
+      text: p.text,
+    }));
+    return { title, messages };
+  },
+};
+
+const bulletins: ResourceView = {
+  name: 'bulletins',
+  description: 'Official notices and BBS rules',
+  aliases: ['bul', 'news', 'boletines', 'boletin', 'boletín'],
+  columns: [
+    { title: 'ID', width: 4 },
+    { title: 'KEY', width: 12 },
+    { title: 'TITLE', width: 0 },
+  ],
+  async load(client) {
+    const items = await client.listBulletins();
+    return items.map((b) => ({ id: b.id, cells: [String(b.id), b.key, b.title] }));
+  },
+  async open(client, row) {
+    const b = await client.readBulletin(Number(row.id));
+    const messages = [{ badge: `#${b.id}`, author: b.title, text: b.body }];
+    return { title: t('bulletin / {title}', { title: b.title }), messages };
+  },
+};
+
+const mail: ResourceView = {
+  name: 'mail',
+  description: 'Private mail: read, send, delete',
+  aliases: ['m', 'inbox', 'correo', 'buzon', 'buzón'],
+  columns: [
+    { title: 'ID', width: 4 },
+    { title: '', width: 1 },
+    { title: 'FROM', width: 14 },
+    { title: 'PREVIEW', width: 0 },
+  ],
+  actions: [
+    {
+      key: 'n',
+      label: 'new',
+      needsRow: false,
+      prompts: ['to> ', 'message> '],
+      async run(client, _row, [target, message]) {
+        if (!target?.trim() || !message?.trim()) return null;
+        const id = await client.sendMail(target.trim(), message.trim());
+        return t('mail #{id} sent to {target}', { id, target: target.trim() });
+      },
+    },
+    {
+      key: 'd',
+      label: 'delete',
+      needsRow: true,
+      prompts: ['delete this mail? (y/N) '],
+      async run(client, row, [answer]) {
+        if (!isYes(answer)) return null;
+        await client.deleteMail(Number(row!.id));
+        return t('mail #{id} deleted', { id: String(row!.id) });
+      },
+    },
+  ],
+  async load(client) {
+    const items = await client.listMail();
+    return items.map((m) => ({
+      id: m.id,
+      accent: m.unread,
+      cells: [String(m.id), m.unread ? '*' : '', m.from, m.preview],
+    }));
+  },
+  async open(client, row) {
+    const m = await client.readMail(Number(row.id));
+    const messages = [{ badge: `#${m.id}`, authorLabel: t('from'), author: m.from, text: m.body }];
+    return { title: t('mail / {from}', { from: m.from }), messages };
+  },
+};
+
+const users: ResourceView = {
+  name: 'users',
+  description: 'Registered BBS users',
+  aliases: ['u', 'who', 'usuarios'],
+  columns: [
+    { title: 'HANDLE', width: 0 },
+    { title: 'ROLE', width: 8 },
+  ],
+  async load(client) {
+    const items = await client.listUsers();
+    return items.map((u) => ({ id: u.handle, cells: [u.handle, u.isSysOp ? t('SYSOP') : t('user')] }));
+  },
+};
+
+const media: ResourceView = {
+  name: 'media',
+  description: 'ANSI art and media gallery',
+  aliases: ['ansi', 'art', 'medios', 'arte'],
+  columns: [
+    { title: 'ID', width: 4 },
+    { title: 'KIND', width: 5 },
+    { title: 'SIZE', width: 8 },
+    { title: 'TITLE', width: 0 },
+  ],
+  actions: [
+    {
+      key: 'd',
+      label: 'delete',
+      needsRow: true,
+      prompts: ['delete this item? (y/N) '],
+      async run(client, row, [answer]) {
+        if (!isYes(answer)) return null;
+        await client.mediaDelete(Number(row!.id));
+        return t('media #{id} deleted', { id: String(row!.id) });
+      },
+    },
+  ],
+  async load(client) {
+    const items = await client.mediaList();
+    return items.map((m) => ({
+      id: m.id,
+      cells: [String(m.id), m.kind, `${m.sizeBytes} B`, m.title],
+    }));
+  },
+  async open(client, row) {
+    const dl = await client.mediaDownload(Number(row.id));
+    const crc = dl.crcOk
+      ? t('crc ok')
+      : t('crc MISMATCH ({actual} != {expected})', { actual: dl.actualCrcHex, expected: dl.info.crcHex });
+    const title = t('media / {title} · {author} · {crc}', { title: dl.info.title, author: dl.info.author, crc });
+    if (dl.info.kind !== 'ansi') {
+      return { title, body: t('{kind} item, {size} bytes. Preview is only available for ANSI art.', { kind: dl.info.kind, size: dl.bytes.length }) };
+    }
+    return { title, body: stripAnsi(utf8Decode(dl.bytes)) };
+  },
+};
+
+const feeds: ResourceView = {
+  name: 'feeds',
+  description: 'Weather, solar and news feeds',
+  aliases: ['f', 'wx', 'datos', 'tiempo'],
+  columns: [
+    { title: 'FEED', width: 8 },
+    { title: 'SUMMARY', width: 0 },
+  ],
+  async load(client) {
+    const f = await client.feeds();
+    const rows: Row[] = [];
+    const w = f.weather;
+    if (w.valid) {
+      const parts = [
+        `${(w.tempTenthsC / 10).toFixed(1)}°C`,
+        t('hum {value}%', { value: w.humidity }),
+        t('wind {value} km/h', { value: (w.windTenthsKmh / 10).toFixed(1) }),
+        t('rain {value}%', { value: w.precipPct }),
+      ];
+      rows.push({
+        id: 'weather',
+        cells: [t('weather'), `${w.location}: ${parts.join('  ')}`],
+        detail: { title: t('feeds / weather @ {location}', { location: w.location }), body: parts.join('\n') },
+      });
+    }
+    const s = f.solar;
+    if (s.valid) {
+      const parts = [`SFI ${s.sfi}`, `SN ${s.sunspots}`, `A ${s.aIndex}`, `K ${s.kIndex}`, `X-ray ${s.xray}`];
+      rows.push({
+        id: 'solar',
+        cells: [t('solar'), parts.join('  ')],
+        detail: {
+          title: t('feeds / solar'),
+          body: `${parts.join('\n')}\n\n${t('Bands')}\n80m ${s.band80m}\n20m ${s.band20m}\n15m ${s.band15m}`,
+        },
+      });
+    }
+    for (const h of f.news.headlines) {
+      rows.push({
+        id: `news-${h.id}`,
+        cells: [t('news'), h.title],
+        detail: { title: t('feeds / news ({source})', { source: f.news.source }), body: h.title },
+      });
+    }
+    return rows;
+  },
+};
+
+const GAME_STATES = ['active', 'white', 'black', 'draw'];
+
+const games: ResourceView = {
+  name: 'games',
+  description: 'Chess and checkers matches',
+  aliases: ['g', 'juegos'],
+  columns: [
+    { title: 'ID', width: 4 },
+    { title: 'GAME', width: 9 },
+    { title: 'OPPONENT', width: 0 },
+    { title: 'TURN', width: 6 },
+    { title: 'STATE', width: 8 },
+  ],
+  async load(client) {
+    const items = await client.listGames();
+    return items.map((g) => ({
+      id: `${g.kind}${g.id}`,
+      accent: g.myTurn,
+      cells: [
+        String(g.id),
+        t(g.kind === 'c' ? 'chess' : 'checkers'),
+        g.opponent,
+        g.myTurn ? t('YOU') : '-',
+        t(GAME_STATES[g.status] ?? '?'),
+      ],
+    }));
+  },
+};
+
+const hof: ResourceView = {
+  name: 'hof',
+  description: 'Hall of fame: top scores',
+  aliases: ['scores', 'records', 'récords'],
+  columns: [
+    { title: '#', width: 3 },
+    { title: 'HANDLE', width: 0 },
+    { title: 'SCORE', width: 7 },
+  ],
+  async load(client) {
+    const items = await client.listHof();
+    return items.map((e, i) => ({ id: e.handle, cells: [String(i + 1), e.handle, String(e.score)] }));
+  },
+};
+
+const LANGUAGE_NAMES: Record<Locale, string> = { es: 'Español', en: 'English' };
+const LANGUAGE_CHOICES: LanguageChoice[] = ['auto', 'es', 'en'];
+
+function selectLanguage(choice: LanguageChoice): string {
+  try {
+    chooseLanguage(choice);
+  } catch (err) {
+    return t('could not save settings: {message}', { message: err instanceof Error ? err.message : String(err) });
+  }
+  const message = t('language set to {language}', { language: LANGUAGE_NAMES[getLocale()] });
+  return isLanguageOverridden() ? `${message} · ${t('--lang / ZEPHBBS_LANG still override it on startup')}` : message;
+}
+
+const settings: ResourceView = {
+  name: 'settings',
+  description: 'Settings: language and preferences',
+  aliases: ['config', 'prefs', 'ajustes', 'configuración', 'configuracion', 'idioma', 'language', 'lang'],
+  columns: [
+    { title: '', width: 1 },
+    { title: 'SETTING', width: 12 },
+    { title: 'VALUE', width: 0 },
+  ],
+  async load() {
+    const current = languageChoice();
+    return LANGUAGE_CHOICES.map((choice) => ({
+      id: choice,
+      accent: choice === current,
+      onSelect: () => selectLanguage(choice),
+      cells: [
+        choice === current ? '●' : '',
+        t('Language'),
+        choice === 'auto'
+          ? t('Auto (system: {language})', { language: LANGUAGE_NAMES[systemLocale()] })
+          : LANGUAGE_NAMES[choice],
+      ],
+    }));
+  },
+};
+
+export const VIEWS: ResourceView[] = [boards, bulletins, mail, media, feeds, games, hof, users, settings];
+
+/** Home screen: one row per destination; Enter or its number key jumps there. */
+export const MENU_VIEW: ResourceView = {
+  name: 'menu',
+  description: 'Home: choose where to go',
+  aliases: ['home', 'inicio'],
+  columns: [
+    { title: 'KEY', width: 6 },
+    { title: 'GO TO', width: 12 },
+    { title: 'DESCRIPTION', width: 0 },
+  ],
+  async load() {
+    return VIEWS.map((v, i) => ({
+      id: v.name,
+      target: v.name,
+      hotkey: String(i + 1),
+      cells: [`${i + 1}`, t(v.name), t(v.description)],
+    }));
+  },
+};
+
+export function findView(word: string): ResourceView | undefined {
+  const key = word.toLowerCase();
+  return [...VIEWS, MENU_VIEW].find((v) => v.name === key || v.aliases.includes(key) || t(v.name) === key);
+}

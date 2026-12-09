@@ -1,0 +1,111 @@
+import { describe, expect, test } from 'bun:test';
+import { GattBbsTransport } from './gatt-bbs-transport.ts';
+import {
+  CMD_APP_START,
+  CMD_SEND_TXT_MSG,
+  MODEM_CMD_LIST_CONTACTS,
+  MODEM_CMD_SELF_INFO,
+  MODEM_CMD_SEND_DM,
+  PACKET_CONTACT,
+  PACKET_CONTACT_MSG_V3,
+  utf8Encode,
+} from './protocol.ts';
+
+/** Exposes the protected session hooks the real transports call from their BLE callbacks. */
+class FakeGattTransport extends GattBbsTransport {
+  readonly written: Uint8Array[] = [];
+
+  async connect(): Promise<void> {}
+  async disconnect(): Promise<void> {
+    this.clearLink();
+  }
+
+  private readonly record = async (bytes: Uint8Array): Promise<void> => {
+    this.written.push(bytes);
+  };
+
+  openModem(): Promise<void> {
+    return this.startModemSession(this.record);
+  }
+  openNus(): Promise<void> {
+    return this.startNusSession(this.record);
+  }
+  feedNus(u8: Uint8Array): void {
+    this.handleNusPacket(u8);
+  }
+}
+
+function nusContactPacket(pk: number[], name: string): Uint8Array {
+  const packet = new Uint8Array(132);
+  packet[0] = PACKET_CONTACT;
+  packet.set(pk, 1);
+  packet[33] = 2;
+  packet.set(utf8Encode(name), 100);
+  return packet;
+}
+
+describe('GattBbsTransport', () => {
+  test('modem session announces itself and requests contacts', async () => {
+    const t = new FakeGattTransport();
+    await t.openModem();
+    expect(t.mode).toBe('ble-modem');
+    expect(t.status).toBe('connected');
+    expect(t.written.map((w) => w[0])).toEqual([MODEM_CMD_SELF_INFO, MODEM_CMD_LIST_CONTACTS]);
+  });
+
+  test('modem sendLine wraps the text in a DM frame to the target', async () => {
+    const t = new FakeGattTransport();
+    await t.openModem();
+    t.setTargetContact('010203040506');
+    await t.sendLine('@B1:HELLO:1');
+    const frame = t.written.at(-1)!;
+    expect(frame[0]).toBe(MODEM_CMD_SEND_DM);
+    expect([...frame.subarray(1, 7)]).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(new TextDecoder().decode(frame.subarray(8))).toBe('@B1:HELLO:1');
+  });
+
+  test('NUS session learns contacts, selects the first as target and notifies', async () => {
+    const t = new FakeGattTransport();
+    await t.openNus();
+    expect(t.mode).toBe('ble-nus');
+    expect(t.written[0]![0]).toBe(CMD_APP_START);
+
+    const seen: number[] = [];
+    t.onContacts((c) => seen.push(c.length));
+    t.feedNus(nusContactPacket([1, 2, 3, 4, 5, 6], 'Repeater'));
+    t.feedNus(nusContactPacket([9, 9, 9, 9, 9, 9], 'Other'));
+    t.feedNus(nusContactPacket([1, 2, 3, 4, 5, 6], 'Repeater renamed'));
+
+    expect(t.getContacts().map((c) => c.name)).toEqual(['Repeater renamed', 'Other']);
+    expect(t.getTargetContact()).toBe('010203040506');
+    expect(seen).toEqual([1, 2, 2]);
+  });
+
+  test('NUS sendLine builds a text-message frame and incoming messages become lines', async () => {
+    const t = new FakeGattTransport();
+    await t.openNus();
+    t.setTargetContact('0a0b0c0d0e0f');
+    await t.sendLine('@B1:NODE:2');
+    const frame = t.written.at(-1)!;
+    expect(frame[0]).toBe(CMD_SEND_TXT_MSG);
+    expect([...frame.subarray(7, 13)]).toEqual([10, 11, 12, 13, 14, 15]);
+    expect(new TextDecoder().decode(frame.subarray(13))).toBe('@B1:NODE:2');
+
+    const lines: string[] = [];
+    t.onLine((l) => lines.push(l));
+    const incoming = new Uint8Array(16 + 5);
+    incoming[0] = PACKET_CONTACT_MSG_V3;
+    incoming.set(utf8Encode('hello'), 16);
+    t.feedNus(incoming);
+    expect(lines).toEqual(['hello']);
+  });
+
+  test('sendLine rejects when disconnected or without a target', async () => {
+    const t = new FakeGattTransport();
+    await expect(t.sendLine('x')).rejects.toThrow('not connected');
+    await t.openModem();
+    await expect(t.sendLine('x')).rejects.toThrow('target');
+    await t.disconnect();
+    expect(t.status).toBe('disconnected');
+  });
+});

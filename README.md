@@ -94,6 +94,16 @@ bun exact.mjs test web
 bun exact.mjs verify web
 ```
 
+## Cliente de terminal
+
+El cliente de [terminal](apps/tui/README.md) comparte el protocolo con la app. Funciona con un Companion BLE y tiene un modo de demostración sin hardware.
+
+```sh
+cd apps/tui
+bun install --frozen-lockfile
+bun run start:mock
+```
+
 ## Qué falta para la beta
 
 El enlace inicial en **Arc en macOS** se observó con un T1K en modo BLE NUS y una respuesta real `@B1:OK`. Los tests web automatizados corren en demo; no prueban escritura, reconexión ni permisos en hardware.

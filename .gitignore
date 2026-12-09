@@ -6,3 +6,5 @@
 /app.contract.d.ts
 /.exact/
 /.env.local
+
+/apps/tui/node_modules/
