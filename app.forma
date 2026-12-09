@@ -1,0 +1,48 @@
+forma zephbbs
+
+axes
+  appearance = system | phosphor
+
+theme
+  surface.card = -exact-secondary-grouped-background
+    when appearance=phosphor: crt.row
+  surface.fill = -exact-fill
+    when appearance=phosphor: crt.fill
+  ink.secondary = -exact-secondary-label
+    when appearance=phosphor: crt.muted
+
+  crt.page = #080f0b  scheme=fixed
+  crt.bar = #102017  scheme=fixed
+  crt.row = #14281b  scheme=fixed
+  crt.fill = #223b2a  scheme=fixed
+  crt.ink = #cdf6d7  scheme=fixed pair=crt.row
+  crt.muted = #98ba9f  scheme=fixed pair=crt.row
+  crt.line = #31593d  scheme=fixed
+  crt.surface = #0b1810  scheme=fixed
+  crt.border = #537f5d  scheme=fixed
+  crt.grid = #152c1c  scheme=fixed
+  crt.glow = #173323  scheme=fixed
+  crt.signal = #a2ffb7  scheme=fixed pair=crt.surface
+  crt.channel = #ffd28b  scheme=fixed pair=crt.surface
+
+  // Game content has its own palette, including warmer wood and felt.
+  woodLight = light-dark(#f0d9b5, #cdb68f)
+  woodDark = light-dark(#a77a58, #9a7250)
+  squareInk = light-dark(#3b2a18, #2e2012)
+  woodFrame = light-dark(#6b4a2b, #4a3220)
+  lastMoveTint = light-dark(rgba(255, 221, 51, 0.42), rgba(255, 221, 51, 0.34))
+  pickedTint = light-dark(rgba(46, 160, 67, 0.55), rgba(46, 160, 67, 0.55))
+  moveDot = light-dark(rgba(20, 20, 20, 0.28), rgba(20, 20, 20, 0.34))
+  checkGlow = light-dark(rgba(220, 38, 38, 0.95), rgba(239, 68, 68, 0.95))
+  onTone = light-dark(#ffffff, #ffffff)
+  toneTurn = light-dark(#0b57d0, #0b57d0)
+  toneWin = light-dark(#1a7f37, #1a7f37)
+  toneLose = light-dark(#cf222e, #cf222e)
+  toneCheck = light-dark(#a34200, #a34200)
+  toneWait = light-dark(#57606a, #57606a)
+  tileHit = light-dark(#4a7d45, #4a7d45)
+  tileNear = light-dark(#8f7508, #8f7508)
+  tileMiss = light-dark(#6b6f71, #3a3a3c)
+  feltGreen = light-dark(#1f6b45, #174f34)
+  feltEdge = light-dark(#134a30, #0f3523)
+  chalk = light-dark(#f5f1e6, #f5f1e6)

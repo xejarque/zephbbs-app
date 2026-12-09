@@ -782,3 +782,42 @@ test "al elegir una pieza solo se pueden tocar sus destinos legales"
   clock data
   expect name "sq-f3" == "f3 caballo blanco"
   expect name "sq-g1" == "g1 vacía"
+
+test "Fósforo CRT se aplica a la BBS y se guarda al recargar"
+  clock data
+  expect state selectedTheme == "system"
+  expect tree missing "node-crt"
+  tap "open-appearance"
+  clock settle
+  expect tree has "theme-preview"
+  tap "theme-phosphor"
+  clock settle
+  expect state selectedTheme == "phosphor"
+  tap "appearance-close"
+  clock settle
+  expect tree has "node-crt"
+  reload
+  clock data
+  expect state selectedTheme == "phosphor"
+  expect tree has "node-crt"
+  tap "tab-mail"
+  clock settle
+  clock data
+  expect tree has "mail-inbox-title"
+
+test "Se puede volver al tema del sistema"
+  stored selectedTheme "phosphor"
+  clock data
+  expect tree has "node-crt"
+  tap "open-appearance"
+  clock settle
+  tap "theme-system"
+  clock settle
+  expect state selectedTheme == "system"
+  tap "appearance-close"
+  clock settle
+  expect tree missing "node-crt"
+  reload
+  clock data
+  expect state selectedTheme == "system"
+  expect tree missing "node-crt"
