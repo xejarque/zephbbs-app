@@ -202,7 +202,7 @@ test "games tab creates chess match, plays e2e4, and runs doors"
   tap "sq-e2"
   tap "sq-e4"
   clock data
-  expect text "game-meta" == "Active · Turn Black · Last e2e4"
+  expect text "game-meta" == "Active · Turn White · Last a7a6"
 
 test "Juegos permite elegir clasificaciones distintas sin perder el resultado de los minijuegos"
   clock data
@@ -270,7 +270,7 @@ test "los juegos están en español y dejan intacto lo que llega del protocolo"
   tap "sq-e2"
   tap "sq-e4"
   clock data
-  expect text "game-meta" == "Active · Turn Black · Last e2e4"
+  expect text "game-meta" == "Active · Turn White · Last a7a6"
   back
   clock settle
   clock data
@@ -633,3 +633,23 @@ test "Archivos anuncia sus controles en español"
   expect name "media-title-input" == "Título del archivo"
   expect name "media-body-input" == "Contenido ANSI"
   expect name "media-upload-send" == "Enviar archivo"
+
+test "una jugada ilegal no se envía a la radio y se explica en español"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "new-chess"
+  clock data
+  clock settle
+  clock data
+  tap "sq-e2"
+  tap "sq-e5"
+  clock data
+  expect text "game-error" == "Jugada ilegal. No se envió para no gastar aire de la radio."
+  expect text "game-meta" == "Active · Turn White · Last -"
+  type "move-input" "d7d5"
+  tap "move-send"
+  clock data
+  expect text "game-error" == "Jugada ilegal. No se envió para no gastar aire de la radio."
+  expect text "game-meta" == "Active · Turn White · Last -"

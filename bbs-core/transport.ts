@@ -6,13 +6,23 @@ import {
   base64Encode,
   crc16Ccitt,
   crc16Hex,
-  expandCheckersBoard,
-  expandChessFen,
   type MediaKindName,
   mediaKindFromName,
   sanitizeMediaTitle,
   utf8Encode,
 } from './protocol.ts';
+import {
+  checkersApplyMove,
+  checkersToBoard,
+  chessApplyMove,
+  chessLegalMoves,
+  chessToFen,
+  checkersLegalMoves,
+  parseCheckersBoard,
+  parseChessFen,
+  type CheckersPosition,
+  type ChessPosition,
+} from './game-rules.ts';
 
 export type BbsTransportStatus = 'disconnected' | 'connecting' | 'connected';
 
@@ -189,82 +199,17 @@ const DEMO_AUDIO: MockMediaItem = {
   bytes: demoAudioBytes(),
 };
 
-function encodeFenGrid(grid: string[][], turn: 'w' | 'b'): string {
-  const ranks: string[] = [];
-  for (let vr = 0; vr < 8; vr++) {
-    let row = '';
-    let empty = 0;
-    for (let f = 0; f < 8; f++) {
-      const p = grid[vr]![f]!;
-      if (!p) {
-        empty++;
-      } else {
-        if (empty > 0) {
-          row += String(empty);
-          empty = 0;
-        }
-        row += p;
-      }
-    }
-    if (empty > 0) row += String(empty);
-    ranks.push(row);
-  }
-  return `${ranks.join('/')} ${turn} KQkq - 0 1`;
+/** Demo bot: the first legal reply, deterministic so tests and screenshots do not drift. */
+function firstChessReply(pos: ChessPosition): { move: string; position: ChessPosition } | null {
+  const move = chessLegalMoves(pos)[0];
+  const position = move ? chessApplyMove(pos, move) : null;
+  return move && position ? { move, position } : null;
 }
 
-function applySimpleChessMove(fen: string, mv: string): string {
-  if (mv.length < 4) return fen;
-  const f1 = mv.charCodeAt(0) - 97;
-  const r1 = mv.charCodeAt(1) - 49;
-  const f2 = mv.charCodeAt(2) - 97;
-  const r2 = mv.charCodeAt(3) - 49;
-  if (f1 < 0 || f1 > 7 || r1 < 0 || r1 > 7 || f2 < 0 || f2 > 7 || r2 < 0 || r2 > 7) return fen;
-
-  const cells = expandChessFen(fen);
-  const grid: string[][] = Array.from({ length: 8 }, () => Array(8).fill(''));
-  for (const c of cells) {
-    grid[7 - c.rank]![c.file] = c.piece;
-  }
-  const piece = grid[7 - r1]![f1]!;
-  if (!piece) return fen;
-  grid[7 - r1]![f1] = '';
-  grid[7 - r2]![f2] = mv.length >= 5 ? mv[4]! : piece;
-  const curTurn = fen.split(' ')[1] === 'b' ? 'w' : 'b';
-  return encodeFenGrid(grid, curTurn);
-}
-
-function parseSq(sq: string): { r: number; f: number } | null {
-  if (sq.length < 2) return null;
-  const f = sq.charCodeAt(0) - 97;
-  const r = sq.charCodeAt(1) - 49;
-  if (f < 0 || f > 7 || r < 0 || r > 7) return null;
-  return { r, f };
-}
-
-function applySimpleCheckersMove(board32: string, mv: string): string {
-  const parts = mv.split(/[-x]/);
-  if (parts.length < 2) return board32;
-  const from = parseSq(parts[0]!);
-  const to = parseSq(parts[parts.length - 1]!);
-  if (!from || !to) return board32;
-
-  const cells = expandCheckersBoard(board32);
-  const grid: string[][] = Array.from({ length: 8 }, () => Array(8).fill(''));
-  for (const c of cells) {
-    grid[7 - c.rank]![c.file] = c.piece;
-  }
-  const piece = grid[7 - from.r]![from.f]!;
-  if (!piece) return board32;
-  grid[7 - from.r]![from.f] = '';
-  grid[7 - to.r]![to.f] = piece;
-  let out = '';
-  for (let rank = 0; rank < 8; rank++) {
-    for (let k = 0; k < 4; k++) {
-      const file = k * 2 + (rank & 1);
-      out += grid[7 - rank]![file] || '.';
-    }
-  }
-  return out;
+function firstCheckersReply(pos: CheckersPosition): { move: string; position: CheckersPosition } | null {
+  const move = checkersLegalMoves(pos)[0];
+  const position = move ? checkersApplyMove(pos, move) : null;
+  return move && position ? { move, position } : null;
 }
 
 export class MockTransport implements BbsTransport {
@@ -679,15 +624,43 @@ export class MockTransport implements BbsTransport {
         } else if (g.status !== 0) {
           this.emitReply(false, seq, '0/0', 'GAME_OVER');
         } else if (kind === 'c') {
-          g.fenOrBoard = applySimpleChessMove(g.fenOrBoard, mv);
-          g.lastMove = mv;
-          g.turn = g.opponent === 'bot' ? 'w' : (g.turn === 'w' ? 'b' : 'w');
-          this.emitReply(true, seq, '1/1', `c;${g.id};${g.status};${g.turn};${g.lastMove};${g.fenOrBoard}`);
+          // Same rules as the firmware: an illegal move is refused and the position is untouched.
+          const pos = parseChessFen(g.fenOrBoard);
+          const next = pos ? chessApplyMove(pos, mv) : null;
+          if (!next) {
+            this.emitReply(false, seq, '0/0', 'ILLEGAL_MOVE');
+          } else {
+            g.lastMove = mv.toLowerCase();
+            this.emitReply(
+              true,
+              seq,
+              '1/1',
+              `c;${g.id};${g.status};${next.turn === 0 ? 'w' : 'b'};${g.lastMove};${chessToFen(next)}`,
+            );
+            // The firmware's bot answers after the reply; the demo's answers right away.
+            const bot = g.opponent === 'bot' ? firstChessReply(next) : null;
+            g.fenOrBoard = chessToFen(bot?.position ?? next);
+            if (bot) g.lastMove = bot.move;
+            g.turn = (bot?.position ?? next).turn === 0 ? 'w' : 'b';
+          }
         } else {
-          g.fenOrBoard = applySimpleCheckersMove(g.fenOrBoard, mv);
-          g.lastMove = mv;
-          g.turn = g.opponent === 'bot' ? 'w' : (g.turn === 'w' ? 'b' : 'w');
-          this.emitReply(true, seq, '1/1', `k;${g.id};${g.status};${g.turn};${g.lastMove};${g.fenOrBoard}`);
+          const pos = parseCheckersBoard(g.fenOrBoard, g.turn);
+          const next = pos ? checkersApplyMove(pos, mv) : null;
+          if (!next) {
+            this.emitReply(false, seq, '0/0', 'ILLEGAL_MOVE');
+          } else {
+            g.lastMove = mv.toLowerCase();
+            this.emitReply(
+              true,
+              seq,
+              '1/1',
+              `k;${g.id};${g.status};${next.turn === 0 ? 'w' : 'b'};${g.lastMove};${checkersToBoard(next)}`,
+            );
+            const bot = g.opponent === 'bot' ? firstCheckersReply(next) : null;
+            g.fenOrBoard = checkersToBoard(bot?.position ?? next);
+            if (bot) g.lastMove = bot.move;
+            g.turn = (bot?.position ?? next).turn === 0 ? 'w' : 'b';
+          }
         }
         break;
       }

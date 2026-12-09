@@ -17,6 +17,7 @@ import {
   sanitizeMediaTitle,
   splitMediaChunks,
 } from './protocol.ts';
+import { checkMove, parseCheckersBoard, parseChessFen } from './game-rules.ts';
 import type { BbsTransport } from './transport.ts';
 
 export const PASS_MAX_LENGTH = 16;
@@ -35,6 +36,23 @@ export class BbsAuthError extends Error {
     this.name = 'BbsAuthError';
   }
 }
+
+/** Jugada rechazada por la app antes de enviarla: no gasta ningún paquete LoRa. */
+export type BbsMoveRefusal = 'illegal' | 'not-your-turn' | 'game-over' | 'incomplete' | 'ambiguous';
+
+export class BbsMoveError extends Error {
+  constructor(public readonly reason: BbsMoveRefusal, message: string) {
+    super(message);
+    this.name = 'BbsMoveError';
+  }
+}
+
+/** Firmware refusals of GAME_MOVE, in Spanish for the player. */
+const MOVE_ERRORS: Record<string, string> = {
+  ILLEGAL_MOVE: 'La BBS rechazó la jugada por ilegal.',
+  NOT_YOUR_TURN: 'No es tu turno.',
+  GAME_OVER: 'La partida ya terminó.',
+};
 
 /**
  * Every media refusal the firmware names (BbsMedia.cpp `mediaErrorName`, plus the generic
@@ -251,7 +269,18 @@ export interface BbsMediaUploadRequest {
   expectedCrcHex?: string;
 }
 
+const gameKey = (kind: 'c' | 'k', id: number): string => `${kind}:${id}`;
+
+/** Checkers paths travel without separators (`b6c5`, `a1c3e5`); chess moves are sent as typed. */
+function unvalidatedMove(kind: 'c' | 'k', move: string): string {
+  const typed = move.trim();
+  return kind === 'k' ? typed.toLowerCase().replace(/[-x\s]/g, '') : typed;
+}
+
 export class BbsClient {
+  /** Last state read or answered per game on this link; stale after the rival moves until refreshed. */
+  private readonly knownGames = new Map<string, BbsGameState>();
+
   private seq = 1;
   private readonly nextSequence: () => number;
   private pending = new Map<number, (res: B1Response) => void>();
@@ -534,7 +563,15 @@ export class BbsClient {
     });
   }
 
-  private parseGamePayload(payload: string, fallbackMySide: 'w' | 'b' = 'w'): BbsGameState {
+  /**
+   * `fourth` is the chess payload's 4th field: GAME_STATE answers the player's own side,
+   * GAME_MOVE answers the side to move. Checkers always carries both explicitly.
+   */
+  private parseGamePayload(
+    payload: string,
+    fallbackMySide: 'w' | 'b' = 'w',
+    chessFourth: 'side' | 'turn' = 'turn',
+  ): BbsGameState {
     const p = payload.split(';');
     if (p[0] === 'c' && p.length >= 6) {
       const id = Number(p[1] ?? 0);
@@ -542,13 +579,13 @@ export class BbsClient {
       const fourth = p[3] === 'b' ? 'b' : 'w';
       const fen = p.slice(5).join(';');
       const fenTurn = fen.split(' ')[1];
-      const turn: 'w' | 'b' = fenTurn === 'b' ? 'b' : fenTurn === 'w' ? 'w' : fourth;
+      const turn: 'w' | 'b' = fenTurn === 'b' ? 'b' : fenTurn === 'w' ? 'w' : chessFourth === 'turn' ? fourth : 'w';
       return {
         id,
         kind: 'c',
         status,
         turn,
-        mySide: fallbackMySide,
+        mySide: chessFourth === 'side' ? fourth : fallbackMySide,
         lastMove: p[4] ?? '-',
         fenOrBoard: fen,
       };
@@ -572,12 +609,59 @@ export class BbsClient {
 
   async gameState(kind: 'c' | 'k', id: number): Promise<BbsGameState> {
     const res = await this.requireOk('GAME_STATE', `${kind === 'k' ? 'ck' : 'c'}:${id}`);
-    return this.parseGamePayload(res.payload);
+    const state = this.parseGamePayload(res.payload, 'w', 'side');
+    this.knownGames.set(gameKey(kind, id), state);
+    return state;
   }
 
+  /**
+   * Sends a move only if the firmware will accept it: every attempt crosses LoRa, so an illegal,
+   * out-of-turn or unfinished move is refused here with a BbsMoveError and nothing is sent.
+   * The rules mirror BbsChess.cpp / BbsCheckers.cpp; the node still has the last word. Without a
+   * known state of the game (never fetched on this link) the move is sent as typed, only
+   * normalised to the wire format.
+   */
   async gameMove(kind: 'c' | 'k', id: number, move: string, mySide: 'w' | 'b' = 'w'): Promise<BbsGameState> {
-    const res = await this.requireOk('GAME_MOVE', `${kind === 'k' ? 'ck' : 'c'}:${id}:${move}`);
-    return this.parseGamePayload(res.payload, mySide);
+    const key = gameKey(kind, id);
+    const known = this.knownGames.get(key);
+    const wireMove = known ? this.validatedMove(kind, known, move) : unvalidatedMove(kind, move);
+    let res: B1Response;
+    try {
+      res = await this.requireOk('GAME_MOVE', `${kind === 'k' ? 'ck' : 'c'}:${id}:${wireMove}`);
+    } catch (err) {
+      this.knownGames.delete(key); // the node disagreed: re-read the game before trying again
+      const code = err instanceof Error ? /failed: (\w+)$/.exec(err.message)?.[1] : undefined;
+      if (code && MOVE_ERRORS[code]) throw new Error(MOVE_ERRORS[code]);
+      throw err;
+    }
+    const state = this.parseGamePayload(res.payload, known?.mySide ?? mySide);
+    this.knownGames.set(key, state);
+    return state;
+  }
+
+  private validatedMove(kind: 'c' | 'k', known: BbsGameState, move: string): string {
+    if (known.status !== 0) throw new BbsMoveError('game-over', 'La partida ya terminó.');
+    if (known.turn !== known.mySide) {
+      throw new BbsMoveError('not-your-turn', 'No es tu turno. Actualizá la partida por si el rival ya movió.');
+    }
+    const position =
+      kind === 'c' ? parseChessFen(known.fenOrBoard) : parseCheckersBoard(known.fenOrBoard, known.turn);
+    if (!position) return unvalidatedMove(kind, move); // unreadable state: the node decides
+    const checked = checkMove(kind, position, move);
+    if (checked.ok) return checked.move;
+    if (checked.reason === 'incomplete') {
+      throw new BbsMoveError(
+        'incomplete',
+        `Es una captura múltiple. Tocá la casilla final o escribí el camino completo: ${checked.options.join(' o ')}.`,
+      );
+    }
+    if (checked.reason === 'ambiguous') {
+      throw new BbsMoveError(
+        'ambiguous',
+        `Hay varias capturas con ese origen y destino. Escribí el camino completo: ${checked.options.join(' o ')}.`,
+      );
+    }
+    throw new BbsMoveError('illegal', 'Jugada ilegal. No se envió para no gastar aire de la radio.');
   }
 
   async gameResign(kind: 'c' | 'k', id: number): Promise<void> {

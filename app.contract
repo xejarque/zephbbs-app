@@ -1366,7 +1366,7 @@ component App
                       header
                         text "Movimiento manual"
                       row gap=8 align-items="center" flex-wrap="wrap"
-                        input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "Ej.: e2e4" : "Ej.: a3-b4") aria-label="Notación del movimiento"
+                        input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "Ej.: e2e4 (corona: e7e8q)" : "Ej.: a3-b4 (captura múltiple: a1c3e5)") aria-label="Notación del movimiento"
                           testId="move-input" flex="1 1 9rem" min-width=0
                         button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="gray" disabled=(not gameDetail.active or pending(moveSent)) testId="move-send"
                           text "Mover"
