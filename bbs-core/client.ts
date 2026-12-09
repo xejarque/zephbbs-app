@@ -287,6 +287,7 @@ export class BbsClient {
   private unsub: (() => void) | null = null;
   private readonly timeoutMs: number;
   private authenticatedSession = false;
+  private nextMediaRequestAt = 0;
 
   constructor(
     public transport: BbsTransport,
@@ -426,17 +427,19 @@ export class BbsClient {
     this.authenticatedSession = true;
   }
 
-  async listBoards(page = 1): Promise<BbsBoardSummary[]> {
-    const res = await this.requireOk('LIST', `boards:${page}`);
-    if (!res.payload) return [];
-    return res.payload.split('|').map((item) => {
-      const [idStr, name, cntStr] = item.split(':');
-      return {
-        id: Number(idStr ?? 0),
-        name: name ?? '',
-        postCount: Number(cntStr ?? 0),
-      };
-    });
+  async listBoards(page?: number): Promise<BbsBoardSummary[]> {
+    const boards: BbsBoardSummary[] = [];
+    let pages = page ?? 1;
+    for (let current = page ?? 1; current <= pages; current++) {
+      const res = await this.requireOk('LIST', `boards:${current}`);
+      if (page === undefined) pages = res.totalPages;
+      if (!res.payload) continue;
+      for (const item of res.payload.split('|')) {
+        const [id, name, count] = item.split(':');
+        boards.push({ id: Number(id ?? 0), name: name ?? '', postCount: Number(count ?? 0) });
+      }
+    }
+    return boards;
   }
 
   async readBoard(boardId: number, page = 1): Promise<BbsPostItem[]> {
@@ -742,7 +745,8 @@ export class BbsClient {
   }
 
   async mediaListPage(page = 1): Promise<{ page: number; totalPages: number; items: BbsMediaSummary[] }> {
-    const res = await this.requireOk('MEDIA_LIST', String(page));
+    const res = await this.sendMediaCommand('MEDIA_LIST', String(page));
+    if (!res.ok) throw new Error(`MEDIA_LIST failed: ${res.payload || 'ERR'}`);
     const totalPages = Math.max(1, res.totalPages);
     const served = Math.min(Math.max(1, res.page), totalPages);
     const items = (res.payload ? res.payload.split('|') : []).map((item) => {
@@ -760,7 +764,8 @@ export class BbsClient {
   }
 
   async mediaInfo(id: number): Promise<BbsMediaInfo> {
-    const res = await this.requireOk('MEDIA_INFO', String(id));
+    const res = await this.sendMediaCommand('MEDIA_INFO', String(id));
+    if (!res.ok) throw new Error(`MEDIA_INFO failed: ${res.payload || 'ERR'}`);
     const kv = parseKv(res.payload);
     return {
       id: Number(kv.id ?? id),
@@ -771,6 +776,19 @@ export class BbsClient {
       author: kv.by ?? 'unknown',
       title: kv.t ?? '',
     };
+  }
+
+  private async sendMediaCommand(cmd: string, args: string): Promise<B1Response> {
+    const transport = this.transport;
+    if (transport.mode.startsWith('ble-')) {
+      // The radio BBS's shared reply bucket replenishes one token every four seconds.
+      const now = performance.now();
+      const scheduled = Math.max(now, this.nextMediaRequestAt);
+      this.nextMediaRequestAt = scheduled + 4000;
+      if (scheduled > now) await new Promise<void>((resolve) => setTimeout(resolve, scheduled - now));
+      if (transport !== this.transport) throw new Error('BBS transport changed during transfer');
+    }
+    return this.sendCommand(cmd, args);
   }
 
   /**
@@ -786,7 +804,7 @@ export class BbsClient {
     let offset = 0;
 
     for (let ch = 1; ch <= info.chunks; ch++) {
-      const res = await this.sendCommand('MEDIA_GET', `${id}:${ch}`);
+      const res = await this.sendMediaCommand('MEDIA_GET', `${id}:${ch}`);
       if (!res.ok) throw mediaRefusal(res.payload || 'IO_ERR', res.payload, id);
       const slice = base64Decode(res.payload);
       const expected = Math.min(MEDIA_CHUNK_BYTES, info.sizeBytes - offset);
@@ -828,7 +846,7 @@ export class BbsClient {
 
     const crc = overrideCrcHex ?? crc16Hex(bytes);
     const chunks = splitMediaChunks(bytes);
-    const startRes = await this.sendCommand(
+    const startRes = await this.sendMediaCommand(
       'MEDIA_PUT_START',
       `${kind}:${bytes.length}:${crc}:${sanitizeMediaTitle(title)}`,
     );
@@ -852,14 +870,14 @@ export class BbsClient {
           `El trozo ${index + 1} codificado ocupa ${b64.length} caracteres y el campo admite ${MEDIA_CHUNK_FIELD_MAX_CHARS}. (CHUNK_ERR)`,
         );
       }
-      const res = await this.sendCommand(
+      const res = await this.sendMediaCommand(
         'MEDIA_PUT_CHUNK',
         formatMediaChunkArgs(slot, index + 1, chunk),
       );
       if (!res.ok) throw mediaRefusal(res.payload || 'CHUNK_ERR', res.payload);
     }
 
-    const endRes = await this.sendCommand('MEDIA_PUT_END', String(slot));
+    const endRes = await this.sendMediaCommand('MEDIA_PUT_END', String(slot));
     if (!endRes.ok) throw mediaRefusal(endRes.payload || 'IO_ERR', endRes.payload);
     const endKv = parseKv(endRes.payload);
     return Number(endKv.id ?? 0);

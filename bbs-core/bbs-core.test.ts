@@ -858,3 +858,28 @@ describe('BbsClient · medios img y aud (protocolo verificado)', () => {
     ]);
   });
 });
+
+test('listBoards follows the catalogue pages while an explicit page stays single', async () => {
+  const commands: string[] = [];
+  let onLine: (line: string) => void = () => {};
+  const transport: BbsTransport = {
+    mode: 'mock',
+    status: 'connected',
+    async connect() {},
+    async disconnect() {},
+    onLine(callback) {
+      onLine = callback;
+      return () => {};
+    },
+    async sendLine(line) {
+      commands.push(line);
+      const [, , seq, , page] = line.split(':');
+      const payload = page === '1' ? '1:General:2' : '128:Shared*:1';
+      onLine(`@B1:OK:${seq}:${page}/2:${payload}`);
+    },
+  };
+  const bbs = new BbsClient(transport);
+  expect((await bbs.listBoards()).map(({ id }) => id)).toEqual([1, 128]);
+  expect((await bbs.listBoards(2)).map(({ id }) => id)).toEqual([128]);
+  expect(commands).toEqual(['@B1:LIST:1:boards:1', '@B1:LIST:2:boards:2', '@B1:LIST:3:boards:2']);
+});
