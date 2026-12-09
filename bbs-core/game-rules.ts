@@ -150,7 +150,7 @@ function isSquareAttacked(pos: ChessPosition, sq: number, bySide: Side): boolean
   return slide(DIAG, B) || slide(ORTH, R);
 }
 
-function inCheck(pos: ChessPosition, side: Side): boolean {
+export function chessInCheck(pos: ChessPosition, side: Side): boolean {
   const king = side === 0 ? K : -K;
   const sq = pos.board.indexOf(king);
   return sq >= 0 && isSquareAttacked(pos, sq, (side ^ 1) as Side);
@@ -303,7 +303,7 @@ function applyChessUnchecked(pos: ChessPosition, mv: ChessMove): ChessPosition {
 }
 
 function legalChessMoves(pos: ChessPosition): ChessMove[] {
-  return pseudoMoves(pos).filter((mv) => !inCheck(applyChessUnchecked(pos, mv), pos.turn));
+  return pseudoMoves(pos).filter((mv) => !chessInCheck(applyChessUnchecked(pos, mv), pos.turn));
 }
 
 const PROMO_CHARS = ['', '', 'n', 'b', 'r', 'q'];

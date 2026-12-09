@@ -185,24 +185,113 @@ test "el correo pagina y conserva la página al leer y redactar" on web
   expect tree missing "mail-8"
   expect tree missing "mail-page"
 
-test "games tab creates chess match, plays e2e4, and runs doors"
+test "games tab creates chess match and plays e2e4 against the bot"
   clock data
   tap "tab-games"
   clock settle
   clock data
-  type "wordle-input" "RADIO"
-  tap "wordle-send"
-  clock data
-  expect text "door-output" == "SOLVED [R][A][D][I][O] in 1! +15 pts"
   tap "new-chess"
   clock data
   clock settle
   clock data
-  expect text "game-title" == "Chess #1"
+  expect text "game-title" == "Ajedrez #1"
+  expect text "game-banner-text" == "Es tu turno"
   tap "sq-e2"
+  expect text "game-hint" == "Tocá una casilla marcada para mover."
   tap "sq-e4"
   clock data
-  expect text "game-meta" == "Active · Turn White · Last a7a6"
+  clock settle
+  clock data
+  expect name "sq-e4" == "e4 peón blanco"
+  expect name "sq-a7" == "a7 vacía"
+  expect name "sq-a6" == "a6 peón negro"
+  expect text "game-banner-text" == "Es tu turno"
+
+test "Wordle se juega con el teclado de la pantalla y suma puntos"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "door-wordle"
+  clock settle
+  expect text "door-title" == "Wordle"
+  expect text "wordle-message" == "Adivina la palabra de 5 letras en 6 intentos."
+  tap "wordle-start"
+  clock data
+  clock settle
+  expect text "wordle-message" == "Intento 1 de 6"
+  tap "wordle-key-R"
+  tap "wordle-key-A"
+  tap "wordle-key-T"
+  tap "wordle-key-I"
+  tap "wordle-key-O"
+  expect text "wordle-tile-0-0" == "R"
+  expect text "wordle-tile-0-2" == "T"
+  tap "wordle-key-ENTER"
+  clock data
+  clock settle
+  expect text "wordle-message" == "Intento 2 de 6"
+  expect text "door-output" == "Wordle 1/6: [R][A]_[I][O]"
+  expect text "wordle-tile-0-2" == "T"
+  tap "wordle-key-R"
+  tap "wordle-key-BORRAR"
+  tap "wordle-key-R"
+  tap "wordle-key-A"
+  tap "wordle-key-D"
+  tap "wordle-key-I"
+  tap "wordle-key-O"
+  tap "wordle-key-ENTER"
+  clock data
+  clock settle
+  expect text "wordle-message" == "¡Acertaste en 2 intentos! +15 puntos"
+  expect text "door-output" == "[R][A][D][I][O] GANAS (2/6) +15pts!"
+  expect text "wordle-start" == "Jugar otra vez"
+
+test "el Ahorcado muestra la horca, la palabra y las letras ya probadas"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "door-hangman"
+  clock settle
+  expect text "door-title" == "Ahorcado"
+  tap "hangman-start"
+  clock data
+  clock settle
+  expect text "hangman-message" == "6 vidas"
+  tap "hangman-key-Z"
+  clock data
+  clock settle
+  expect text "hangman-message" == "6 vidas"
+  tap "hangman-key-Q"
+  clock data
+  clock settle
+  expect text "hangman-message" == "5 vidas"
+  expect text "door-output" == "Z_______ (5) /hangman <L>"
+
+test "el Blackjack enseña los totales y la mano ganada"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "door-bj"
+  clock settle
+  expect text "door-title" == "Blackjack"
+  tap "bj-deal"
+  clock data
+  clock settle
+  expect text "bj-you" == "14"
+  expect text "bj-dealer" == "9+"
+  expect text "bj-message" == "Pide otra carta o plántate."
+  tap "bj-hit"
+  clock data
+  clock settle
+  expect text "bj-you" == "20"
+  tap "bj-stand"
+  clock data
+  clock settle
+  expect text "bj-message" == "¡Ganaste la mano! +10 puntos"
+  expect text "bj-dealer" == "17"
 
 test "Juegos permite elegir clasificaciones distintas sin perder el resultado de los minijuegos"
   clock data
@@ -223,37 +312,45 @@ test "Juegos permite elegir clasificaciones distintas sin perder el resultado de
   expect text "ranking-selected" == "Clasificación: Damas"
   expect text "ranking-score-EA3ZEP" == "1310 pts"
   expect text "ranking-score-SysOp" == "1230 pts"
-  type "wordle-input" "RADIO"
-  tap "wordle-send"
+  tap "door-wordle"
+  clock settle
+  tap "wordle-start"
   clock data
   clock settle
+  tap "wordle-key-R"
+  tap "wordle-key-A"
+  tap "wordle-key-D"
+  tap "wordle-key-I"
+  tap "wordle-key-O"
+  tap "wordle-key-ENTER"
+  clock data
+  clock settle
+  expect text "door-output" == "[R][A][D][I][O] GANAS (1/6) +15pts!"
+  back
+  clock settle
+  clock data
   expect text "ranking-selected" == "Clasificación: Damas"
-  expect text "door-output" == "SOLVED [R][A][D][I][O] in 1! +15 pts"
   tap "ranking-doors"
   clock data
   clock settle
   expect text "ranking-selected" == "Clasificación: Minijuegos"
   expect text "ranking-score-DemoUser" == "60 pts"
-  expect text "door-output" == "SOLVED [R][A][D][I][O] in 1! +15 pts"
 
 test "los juegos están en español y dejan intacto lo que llega del protocolo"
   clock data
   tap "tab-games"
   clock settle
   clock data
-  expect text "games-heading" == "Juegos y minijuegos"
+  expect text "games-heading" == "Juegos"
   expect text "games-start-heading" == "Empezar partida de tablero"
-  expect text "new-chess" == "Nueva partida de ajedrez contra el bot"
-  expect text "new-checkers" == "Nueva partida de damas contra el bot"
+  expect name "new-chess" == "Nueva partida de ajedrez contra el bot"
+  expect name "new-checkers" == "Nueva partida de damas contra el bot"
   expect text "games-active-heading" == "Partidas activas"
   expect text "games-empty" == "Todavía no hay partidas activas."
   expect text "games-doors-heading" == "Minijuegos de la BBS"
-  expect name "wordle-input" == "Intento de Wordle"
-  expect name "hangman-input" == "Letra del ahorcado"
-  expect text "hangman-send" == "Ahorcado"
-  expect text "bj-deal" == "Repartir"
-  expect text "bj-hit" == "Pedir carta"
-  expect text "bj-stand" == "Plantarse"
+  expect name "door-wordle" == "Wordle"
+  expect name "door-hangman" == "Ahorcado"
+  expect name "door-bj" == "Blackjack"
   expect text "ranking-doors" == "Minijuegos"
   expect text "ranking-chess" == "Ajedrez"
   expect text "ranking-checkers" == "Damas"
@@ -261,28 +358,30 @@ test "los juegos están en español y dejan intacto lo que llega del protocolo"
   clock data
   clock settle
   clock data
-  expect text "game-title" == "Chess #1"
+  expect text "game-title" == "Ajedrez #1"
   expect text "game-resign" == "Rendirse"
-  expect text "game-state-heading" == "Estado de la partida"
-  expect text "game-status-label" == "Estado"
+  expect name "game-refresh" == "Actualizar la partida"
   expect name "sq-a3" == "a3 vacía"
   expect name "sq-a1" == "a1 torre blanco"
+  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
   tap "sq-e2"
   tap "sq-e4"
   clock data
-  expect text "game-meta" == "Active · Turn White · Last a7a6"
+  clock settle
+  clock data
+  expect text "game-banner-text" == "Es tu turno"
   back
   clock settle
   clock data
-  expect text "game-row-c-1" == "Chess #1 contra bot"
+  expect text "game-row-c-1" == "Ajedrez #1 contra bot"
   expect text "turn-c-1" == "Tu turno"
   tap "new-checkers"
   clock data
   clock settle
   clock data
-  expect text "game-title" == "Checkers #2"
+  expect text "game-title" == "Damas #2"
   expect name "sq-a8" == "a8 vacía"
-  expect name "sq-a1" == "a1 peón blanco"
+  expect name "sq-a1" == "a1 ficha blanca"
 
 test "las opciones de partida conservan el lado tras un rival inválido"
   clock data
@@ -307,11 +406,11 @@ test "las opciones de partida conservan el lado tras un rival inválido"
   clock data
   clock settle
   clock data
-  expect text "game-title" == "Checkers #1"
+  expect text "game-title" == "Damas #1"
   back
   clock settle
   clock data
-  expect text "game-row-k-1" == "Checkers #1 contra EA3ZEP"
+  expect text "game-row-k-1" == "Damas #1 contra EA3ZEP"
 
 test "feeds tab loads weather, solar, and news"
   clock data
@@ -645,11 +744,41 @@ test "una jugada ilegal no se envía a la radio y se explica en español"
   clock data
   tap "sq-e2"
   tap "sq-e5"
+  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  expect tree missing "game-error"
+  tap "manual-move-toggle"
+  type "move-input" "e2e5"
+  tap "move-send"
   clock data
   expect text "game-error" == "Jugada ilegal. No se envió para no gastar aire de la radio."
-  expect text "game-meta" == "Active · Turn White · Last -"
+  expect text "game-banner-text" == "Es tu turno"
   type "move-input" "d7d5"
   tap "move-send"
   clock data
   expect text "game-error" == "Jugada ilegal. No se envió para no gastar aire de la radio."
-  expect text "game-meta" == "Active · Turn White · Last -"
+  expect name "sq-e2" == "e2 peón blanco"
+
+test "al elegir una pieza solo se pueden tocar sus destinos legales"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "new-chess"
+  clock data
+  clock settle
+  clock data
+  tap "sq-e7"
+  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  tap "sq-e1"
+  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  tap "sq-g1"
+  expect text "game-hint" == "Tocá una casilla marcada para mover."
+  tap "sq-g1"
+  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  tap "sq-g1"
+  tap "sq-f3"
+  clock data
+  clock settle
+  clock data
+  expect name "sq-f3" == "f3 caballo blanco"
+  expect name "sq-g1" == "g1 vacía"

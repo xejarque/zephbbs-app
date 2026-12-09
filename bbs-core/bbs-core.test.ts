@@ -200,8 +200,10 @@ describe('BbsClient + MockTransport', () => {
     const games = await client.listGames();
     expect(games.length).toBe(1);
 
-    const wordle = await client.doorAction('wordle', 'RADIO');
-    expect(wordle).toContain('SOLVED');
+    // The node starts a game on an empty argument and only then judges guesses.
+    expect(await client.doorAction('wordle', '')).toBe('Wordle 5L (6 intentos). Envia: /wordle RADIO');
+    expect(await client.doorAction('wordle', 'RATIO')).toBe('Wordle 1/6: [R][A]_[I][O]');
+    expect(await client.doorAction('wordle', 'RADIO')).toBe('[R][A][D][I][O] GANAS (2/6) +15pts!');
 
     const hof = await client.listHof();
     expect(hof.length).toBe(3);

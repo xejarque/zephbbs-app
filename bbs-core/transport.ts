@@ -277,8 +277,16 @@ export class MockTransport implements BbsTransport {
   private games = new Map<string, MockGame>();
   private nextGameId = 1;
   private doorsScore = 45;
-  private wordleAttempts = 0;
-  private bjTotal = 0;
+  // Door sessions mirror BbsDoors.cpp: an empty argument (or no active game) starts a new one.
+  private wordleActive = false;
+  private wordleTries = 0;
+  private hangActive = false;
+  private hangLives = 6;
+  private hangGuessed = new Set<string>();
+  private bjActive = false;
+  private bjPlayer = 0;
+  private bjDealer = 0;
+  private bjDeal = 0;
 
   private media: MockMediaItem[] = [DEMO_BANNER];
 
@@ -325,6 +333,116 @@ export class MockTransport implements BbsTransport {
     return () => {
       this.listeners.delete(cb);
     };
+  }
+
+  private doorWordle(arg: string): string {
+    const target = 'RADIO';
+    if (!this.wordleActive || !arg) {
+      this.wordleActive = true;
+      this.wordleTries = 0;
+      return 'Wordle 5L (6 intentos). Envia: /wordle RADIO';
+    }
+    if (arg.length !== 5) return 'Necesito 5 letras (/wordle ABCDE)';
+    const guess = arg.toUpperCase();
+    const used = [false, false, false, false, false];
+    const mark = ['_', '_', '_', '_', '_'];
+    for (let i = 0; i < 5; i++) {
+      if (guess[i] === target[i]) {
+        mark[i] = '=';
+        used[i] = true;
+      }
+    }
+    for (let i = 0; i < 5; i++) {
+      if (mark[i] === '=') continue;
+      for (let j = 0; j < 5; j++) {
+        if (!used[j] && guess[i] === target[j]) {
+          mark[i] = '?';
+          used[j] = true;
+          break;
+        }
+      }
+    }
+    const feedback = mark.map((m, i) => (m === '=' ? `[${guess[i]}]` : m === '?' ? `(${guess[i]})` : '_')).join('');
+    this.wordleTries++;
+    if (guess === target) {
+      this.wordleActive = false;
+      this.doorsScore += 15;
+      return `${feedback} GANAS (${this.wordleTries}/6) +15pts!`;
+    }
+    if (this.wordleTries >= 6) {
+      this.wordleActive = false;
+      return `${feedback} Era: ${target}`;
+    }
+    return `Wordle ${this.wordleTries}/6: ${feedback}`;
+  }
+
+  private doorHangman(arg: string): string {
+    const word = 'ZEPHCORE';
+    if (!this.hangActive || !arg) {
+      this.hangActive = true;
+      this.hangLives = 6;
+      this.hangGuessed = new Set();
+    } else {
+      const ch = arg[0]!.toUpperCase();
+      if (ch >= 'A' && ch <= 'Z' && !this.hangGuessed.has(ch)) {
+        this.hangGuessed.add(ch);
+        if (!word.includes(ch) && this.hangLives > 0) this.hangLives--;
+      }
+    }
+    const mask = [...word].map((ch) => (this.hangGuessed.has(ch) ? ch : '_')).join('');
+    if (!mask.includes('_')) {
+      this.hangActive = false;
+      this.doorsScore += 10;
+      return `GANAS: ${word} +10pts!`;
+    }
+    if (this.hangLives === 0) {
+      this.hangActive = false;
+      return `FIN: ${word}`;
+    }
+    return `${mask} (${this.hangLives}) /hangman <L>`;
+  }
+
+  /** Fixed card values so the demo and its screenshots do not drift. */
+  private nextBjCard(): number {
+    const deck = [10, 4, 9, 6, 8, 10, 5, 2, 7, 3, 10, 8];
+    return deck[this.bjDeal++ % deck.length]!;
+  }
+
+  private doorBlackjack(arg: string): string {
+    const act = arg.toLowerCase();
+    if (!this.bjActive || !act || act === 'new') {
+      this.bjActive = true;
+      this.bjPlayer = this.nextBjCard() + this.nextBjCard();
+      this.bjDealer = this.nextBjCard();
+      if (this.bjPlayer === 21) {
+        this.bjActive = false;
+        this.doorsScore += 15;
+        return 'BJ 21! +15pts!';
+      }
+      return `BJ You:${this.bjPlayer} D:${this.bjDealer}+ (/bj hit|stand)`;
+    }
+    if (act === 'hit' || act === 'h') {
+      this.bjPlayer += this.nextBjCard();
+      if (this.bjPlayer > 21) {
+        this.bjActive = false;
+        return `BJ You:${this.bjPlayer} PASAS`;
+      }
+      return `BJ You:${this.bjPlayer} D:${this.bjDealer}+ (/bj hit|stand)`;
+    }
+    if (act === 'stand' || act === 's') {
+      while (this.bjDealer < 17) this.bjDealer += this.nextBjCard();
+      this.bjActive = false;
+      if (this.bjDealer > 21 || this.bjPlayer > this.bjDealer) {
+        this.doorsScore += 10;
+        return `BJ You:${this.bjPlayer} D:${this.bjDealer} GANAS +10pts!`;
+      }
+      if (this.bjPlayer === this.bjDealer) {
+        this.doorsScore += 5;
+        return `BJ You:${this.bjPlayer} D:${this.bjDealer} PUSH +5pts`;
+      }
+      return `BJ You:${this.bjPlayer} D:${this.bjDealer} PIERDES`;
+    }
+    return 'BJ /bj hit|stand';
   }
 
   private emitReply(ok: boolean, seq: string, page: string, payload: string): void {
@@ -681,55 +799,10 @@ export class MockTransport implements BbsTransport {
 
       case 'DOOR': {
         const game = (parts[2] ?? '').toLowerCase();
-        const arg = (parts[3] ?? '').trim().toUpperCase();
-        if (game === 'wordle') {
-          const target = 'RADIO';
-          const guess = arg.slice(0, 5);
-          if (guess.length !== 5) {
-            this.emitReply(true, seq, '1/1', 'WORDLE: enter a 5-letter word (e.g. RADIO)');
-          } else {
-            this.wordleAttempts++;
-            let pattern = '';
-            for (let i = 0; i < 5; i++) {
-              const ch = guess[i]!;
-              if (ch === target[i]) pattern += `[${ch}]`;
-              else if (target.includes(ch)) pattern += `(${ch})`;
-              else pattern += `.${ch}.`;
-            }
-            if (guess === target) {
-              this.doorsScore += 15;
-              this.emitReply(true, seq, '1/1', `SOLVED ${pattern} in ${this.wordleAttempts}! +15 pts`);
-            } else {
-              this.emitReply(true, seq, '1/1', `Try #${this.wordleAttempts}: ${pattern}`);
-            }
-          }
-        } else if (game === 'hangman') {
-          const ch = arg[0] ?? '?';
-          const word = 'ZEPHCORE';
-          const hit = ch !== '?' && word.includes(ch);
-          if (hit) this.doorsScore += 5;
-          this.emitReply(
-            true,
-            seq,
-            '1/1',
-            hit ? `HIT '${ch}' in Z_PHC_RE (+5 pts)` : `MISS '${ch}' — Z_PHC_RE (6 lives left)`,
-          );
-        } else if (game === 'bj') {
-          const act = arg.toLowerCase();
-          if (act === 'hit') {
-            this.bjTotal = (this.bjTotal || 12) + 6;
-            if (this.bjTotal <= 21) this.doorsScore += 5;
-            this.emitReply(true, seq, '1/1', `BJ HIT: hand=${this.bjTotal} (${this.bjTotal > 21 ? 'BUST' : 'SAFE'})`);
-          } else if (act === 'stand') {
-            this.doorsScore += 10;
-            this.emitReply(true, seq, '1/1', `BJ STAND at ${this.bjTotal || 18} vs Dealer 17 — WIN +10 pts!`);
-          } else {
-            this.bjTotal = 14;
-            this.emitReply(true, seq, '1/1', 'BJ DEAL: Your hand 14 (10+4) vs Dealer [9]. Hit or Stand?');
-          }
-        } else {
-          this.emitReply(false, seq, '0/0', 'BAD_DOOR');
-        }
+        const arg = (parts[3] ?? '').trim();
+        const reply = game === 'wordle' ? this.doorWordle(arg) : game === 'hangman' ? this.doorHangman(arg) : game === 'bj' ? this.doorBlackjack(arg) : null;
+        if (reply === null) this.emitReply(false, seq, '0/0', 'BAD_DOOR');
+        else this.emitReply(true, seq, '1/1', reply);
         break;
       }
 

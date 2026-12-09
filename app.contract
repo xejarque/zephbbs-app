@@ -1,5 +1,29 @@
 use Badge, EmptyState from "exact:content"
 
+// Colours of the game boards: the wood is an object, so it keeps its warmth in dark mode
+// but dims a little there.
+theme
+  woodLight="light-dark(#f0d9b5, #cdb68f)"
+  woodDark="light-dark(#a77a58, #9a7250)"
+  squareInk="light-dark(#3b2a18, #2e2012)"
+  woodFrame="light-dark(#6b4a2b, #4a3220)"
+  lastMoveTint="light-dark(rgba(255, 221, 51, 0.42), rgba(255, 221, 51, 0.34))"
+  pickedTint="light-dark(rgba(46, 160, 67, 0.55), rgba(46, 160, 67, 0.55))"
+  moveDot="light-dark(rgba(20, 20, 20, 0.28), rgba(20, 20, 20, 0.34))"
+  checkGlow="light-dark(rgba(220, 38, 38, 0.95), rgba(239, 68, 68, 0.95))"
+  onTone="light-dark(#ffffff, #ffffff)"
+  toneTurn="light-dark(#0b57d0, #0b57d0)"
+  toneWin="light-dark(#1a7f37, #1a7f37)"
+  toneLose="light-dark(#cf222e, #cf222e)"
+  toneCheck="light-dark(#a34200, #a34200)"
+  toneWait="light-dark(#57606a, #57606a)"
+  tileHit="light-dark(#4a7d45, #4a7d45)"
+  tileNear="light-dark(#8f7508, #8f7508)"
+  tileMiss="light-dark(#6b6f71, #3a3a3c)"
+  feltGreen="light-dark(#1f6b45, #174f34)"
+  feltEdge="light-dark(#134a30, #0f3523)"
+  chalk="light-dark(#f5f1e6, #f5f1e6)"
+
 routes nav
   tab boards "/"
     login "/login"
@@ -16,6 +40,7 @@ routes nav
     mailCompose "/mail-compose"
   tab games "/games"
     game "/game/:kind/:id"
+    door "/door/:game"
   tab feeds "/feeds"
   tab media "/media"
     mediaItem "/media/:id"
@@ -145,9 +170,14 @@ shape GameSummary
 shape BoardCellView
   coord: string
   dark: bool
-  glyph: string
-  isWhitePiece: bool
+  piece: string
   ariaLabel: string
+  isLast: bool
+  isCheck: bool
+  reach: string
+  selectable: bool
+  fileLabel: string
+  rankLabel: string
 
 shape BoardRowView
   rankLabel: string
@@ -163,6 +193,16 @@ shape GameDetail
   lastMove: string
   active: bool
   rows: BoardRowView[]
+  legalKnown: bool
+  flipped: bool
+  myTurn: bool
+  inCheck: bool
+  capturedByMe: string[]
+  capturedByThem: string[]
+  advantage: number
+  banner: string
+  bannerTone: string
+  mySide: string
 
 shape HofEntry
   handle: string
@@ -171,6 +211,61 @@ shape HofEntry
 shape DoorsPanel
   lastReply: string
   hof: HofEntry[]
+
+shape WordleTileView
+  ch: string
+  state: string
+
+shape WordleRowView
+  tiles: WordleTileView[]
+
+shape WordleKeyView
+  ch: string
+  label: string
+  state: string
+  wide: bool
+
+shape WordleKeyRowView
+  id: string
+  keys: WordleKeyView[]
+
+shape WordleView
+  status: string
+  rows: WordleRowView[]
+  keyRows: WordleKeyRowView[]
+  message: string
+  canSubmit: bool
+  attempts: number
+
+shape HangmanSlotView
+  ch: string
+  shown: bool
+
+shape HangmanKeyView
+  ch: string
+  state: string
+
+shape HangmanKeyRowView
+  id: string
+  keys: HangmanKeyView[]
+
+shape HangmanView
+  status: string
+  slots: HangmanSlotView[]
+  lives: number
+  stage: number
+  keyRows: HangmanKeyRowView[]
+  message: string
+
+shape BlackjackView
+  status: string
+  you: number
+  dealer: number
+  dealerLabel: string
+  message: string
+  tone: string
+  canDeal: bool
+  canPlay: bool
 
 shape FeedsView
   weatherLoc: string
@@ -224,6 +319,22 @@ fn isDemoLink(key: string): bool = key == "demoOffline"
 
 fn loginTitle(key: string): string = isDemoLink(key) ? "BBS privada (demostración)" : "BBS privada"
 
+// A square is a destination when the piece picked can legally land there; with an unreadable
+// position (legalKnown false) any other square is offered and the node decides.
+fn isMoveTarget(legalKnown: bool, reach: string, picked: string, coord: string): bool = picked != "" and (legalKnown ? reach.includes(` ${picked} `) : picked != coord)
+
+fn squareColor(dark: bool): string = dark ? "woodDark" : "woodLight"
+fn toneColor(tone: string): string = tone == "turn" ? "toneTurn" : tone == "win" ? "toneWin" : tone == "lose" ? "toneLose" : tone == "check" ? "toneCheck" : "toneWait"
+fn boardHint(myTurn: bool, active: bool, picked: string): string = not active ? "" : not myTurn ? "Cuando el rival mueva, tocá Actualizar para ver su jugada." : picked == "" ? "Tocá una de tus piezas para ver a dónde puede ir." : "Tocá una casilla marcada para mover."
+fn tileFill(state: string): string = state == "hit" ? "tileHit" : state == "near" ? "tileNear" : state == "miss" ? "tileMiss" : "transparent"
+fn tileEdge(state: string): string = state == "empty" ? "-exact-separator" : state == "draft" ? "-exact-secondary-label" : state == "hit" ? "tileHit" : state == "near" ? "tileNear" : "tileMiss"
+fn tileInk(state: string): string = state == "empty" or state == "draft" ? "-exact-label" : "onTone"
+fn keyFill(state: string): string = state == "hit" ? "tileHit" : state == "near" ? "tileNear" : state == "miss" ? "tileMiss" : "-exact-fill"
+fn keyInk(state: string): string = state == "free" ? "-exact-label" : "onTone"
+fn toneOf(tone: string): string = tone == "win" ? "toneWin" : tone == "lose" ? "toneLose" : tone == "draw" ? "toneWait" : "toneTurn"
+fn doorTitle(game: string): string = game == "wordle" ? "Wordle" : game == "hangman" ? "Ahorcado" : "Blackjack"
+fn advantageText(points: number): string = points > 0 ? `+${points}` : ""
+
 component App
   state mediaPage = 1
   state wallPage = 1
@@ -250,6 +361,7 @@ component App
 
   state selectedSquare = ""
   state draftMove = ""
+  state showManualMove = false
   state gameError = ""
   state showMatchOptions = false
   state matchOpponent = ""
@@ -257,7 +369,6 @@ component App
   state matchError = ""
   state rankingKind = "doors"
   state wordleDraft = ""
-  state hangmanDraft = ""
 
   state mediaTitle = ""
   state mediaBody = ""
@@ -271,6 +382,7 @@ component App
   derive activeBulletinId = match stack(nav).filter(e => e.name == "bulletin").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeMailId = match stack(nav).filter(e => e.name == "mailItem").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeGameKind = match stack(nav).filter(e => e.name == "game").at(-1) { case some(e) => e.params.kind, case none => "c" }
+  derive activeGameOpponent = match first(gamesList.filter(g => g.id == activeGameId and g.kind == activeGameKind)) { case some(g) => g.opponent, case none => "Rival" }
   derive activeGameId = match stack(nav).filter(e => e.name == "game").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeMediaId = match stack(nav).filter(e => e.name == "mediaItem").at(-1) { case some(e) => e.params.id, case none => "" }
 
@@ -285,6 +397,9 @@ component App
   resource gamesList = loadGames() as shape GameSummary[] else empty()
   resource gameDetail = loadGameDetail(activeGameKind, activeGameId) as shape GameDetail
   resource doorsPanel = loadDoorsPanel(rankingKind) as shape DoorsPanel
+  resource wordleGame = loadWordle(wordleDraft) as shape WordleView
+  resource hangmanGame = loadHangman() as shape HangmanView
+  resource blackjackGame = loadBlackjack() as shape BlackjackView
   resource feedsData = loadFeeds() as shape FeedsView
   resource mediaItems = loadMediaList(mediaPage) as shape MediaPage else empty()
   resource mediaDetail = downloadMedia(activeMediaId) as shape MediaDownloaded
@@ -305,10 +420,12 @@ component App
   mutation gameCreated as shape OpReply refreshes gamesList, status then afterGameCreated
   mutation moveSent as shape OpReply refreshes gameDetail, gamesList, status then afterMoveSent
   mutation gameResigned as shape OpReply refreshes gameDetail, gamesList, status
-  mutation doorPlayed as shape OpReply refreshes doorsPanel
+  mutation doorPlayed as shape OpReply refreshes doorsPanel, wordleGame, hangmanGame, blackjackGame then afterDoorPlayed
   mutation uploadedMedia as shape OpReply refreshes mediaItems then afterMediaUpload
   mutation deletedMedia as shape OpReply refreshes mediaItems then afterMediaDelete
 
+  derive doorOk = match doorPlayed { case some(r) => r.ok, case none => false }
+  derive doorErrMsg = match doorPlayed { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive deletedMailOk = match deletedMail { case some(r) => r.ok, case none => false }
   derive deletedMediaOk = match deletedMedia { case some(r) => r.ok, case none => false }
   derive postErrMsg = match sentPost { case some(r) => r.ok ? "" : r.error, case none => "" }
@@ -582,19 +699,23 @@ component App
     else
       matchError = matchRejection
 
-  action tapBoardSquare(kind: string, id: string, coord: string)
-    if selectedSquare == ""
-      selectedSquare = coord
-      draftMove = coord
+  action tapBoardSquare(kind: string, id: string, coord: string, selectable: bool, target: bool)
+    gameError = ""
+    if target
+      let from = selectedSquare
+      selectedSquare = ""
+      draftMove = `${from}${coord}`
+      if not pending(moveSent)
+        send moveSent = submitGameMove(kind, id, `${from}${coord}`)
     else if selectedSquare == coord
       selectedSquare = ""
-      draftMove = ""
+    else if selectable
+      selectedSquare = coord
     else
-      let mv = kind == "c" ? `${selectedSquare}${coord}` : `${selectedSquare}-${coord}`
       selectedSquare = ""
-      draftMove = mv
-      if not pending(moveSent)
-        send moveSent = submitGameMove(kind, id, mv)
+
+  action toggleManualMove
+    showManualMove = not showManualMove
 
   action editDraftMove(v: string)
     draftMove = v
@@ -613,22 +734,37 @@ component App
   action selectRanking(kind: string)
     rankingKind = kind
 
-  action editWordle(v: string)
-    wordleDraft = v
+  action openDoor(game: string)
+    nav = push(nav, path("door", game))
+
+  action startDoor(game: string)
+    wordleDraft = ""
+    if not pending(doorPlayed)
+      send doorPlayed = playDoor(game, game == "bj" ? "new" : "")
+
+  action pressWordleKey(ch: string)
+    if ch == "ENTER"
+      submitWordle()
+    else if ch == "BORRAR"
+      wordleDraft = wordleDraft.slice(0, wordleDraft.length - 1)
+    else if wordleDraft.length < 5 and wordleGame.status == "playing"
+      wordleDraft = `${wordleDraft}${ch}`
 
   action submitWordle
-    if wordleDraft.trim() != ""
-      send doorPlayed = playDoor("wordle", wordleDraft.trim())
+    if wordleGame.canSubmit and not pending(doorPlayed)
+      send doorPlayed = playDoor("wordle", wordleDraft)
 
-  action editHangman(v: string)
-    hangmanDraft = v
-
-  action submitHangman
-    if hangmanDraft.trim() != ""
-      send doorPlayed = playDoor("hangman", hangmanDraft.trim())
+  action pickHangmanLetter(ch: string)
+    if hangmanGame.status == "playing" and not pending(doorPlayed)
+      send doorPlayed = playDoor("hangman", ch)
 
   action playBj(act: string)
-    send doorPlayed = playDoor("bj", act)
+    if not pending(doorPlayed)
+      send doorPlayed = playDoor("bj", act)
+
+  action afterDoorPlayed
+    if doorOk
+      wordleDraft = ""
 
   action openMediaUpload
     mediaTitle = ""
@@ -1222,7 +1358,7 @@ component App
                 column navigationKey=`${e.id}` navigationSplit="split" navigationScroll=`scroll-${e.id}` position="absolute" inset=0
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
-                    text "Juegos y minijuegos" role="heading" aria-level=1 flex=1 min-width=0 testId="games-heading"
+                    text "Juegos" role="heading" aria-level=1 flex=1 min-width=0 testId="games-heading"
                     if not status.loginGate or status.loginAuthenticated
                       button press=toggleMatchOptions disabled=pending(gameCreated) aria-pressed=showMatchOptions min-height=44 testId="match-options"
                         text "Rival y lado"
@@ -1236,12 +1372,19 @@ component App
                         section
                           header
                             text "Empezar partida de tablero" testId="games-start-heading"
-                          button press=startMatch("c", "bot", "w") disabled=pending(gameCreated) testId="new-chess"
-                            image "symbol:add" aria-hidden=true
-                            text "Nueva partida de ajedrez contra el bot"
-                          button press=startMatch("k", "bot", "w") disabled=pending(gameCreated) testId="new-checkers"
-                            image "symbol:add" aria-hidden=true
-                            text "Nueva partida de damas contra el bot"
+                          row gap=12 flex-wrap="wrap" padding-top=8 padding-bottom=8
+                            button appearance="none" press=startMatch("c", "bot", "w") disabled=pending(gameCreated) aria-label="Nueva partida de ajedrez contra el bot" testId="new-chess"
+                              flex="1 1 8rem" min-width=0 display="flex" flex-direction="column" align-items="center" gap=6 padding="10px 8px" border-radius=14 background-color="-exact-secondary-grouped-background"
+                              box width=40 height=40 aria-hidden=true
+                                Piece(piece="wn")
+                              text "Ajedrez" font-weight=700
+                              text "Contra el bot" font="-exact-footnote" color="-exact-secondary-label"
+                            button appearance="none" press=startMatch("k", "bot", "w") disabled=pending(gameCreated) aria-label="Nueva partida de damas contra el bot" testId="new-checkers"
+                              flex="1 1 8rem" min-width=0 display="flex" flex-direction="column" align-items="center" gap=6 padding="10px 8px" border-radius=14 background-color="-exact-secondary-grouped-background"
+                              box width=40 height=40 aria-hidden=true
+                                Piece(piece="wd")
+                              text "Damas" font-weight=700
+                              text "Contra el bot" font="-exact-footnote" color="-exact-secondary-label"
                           if matchError != ""
                             row
                               text matchError role="status" color="-exact-system-red" testId="match-error"
@@ -1278,6 +1421,9 @@ component App
                               text "Todavía no hay partidas activas." color="-exact-secondary-label" testId="games-empty"
                           for g in gamesList key=`${g.kind}-${g.id}`
                             link href=path("game", g.kind, g.id) testId=`game-${g.kind}-${g.id}`
+                              box width=36 height=36 flex-shrink=0 border-radius="50%" display="flex" align-items="center" justify-content="center" background-color="-exact-fill" aria-hidden=true
+                                box width=26 height=26
+                                  Piece(piece=(g.kind == "c" ? "wn" : "wd"))
                               column flex=1 min-width=0 gap=2
                                 text `${g.kindLabel} #${g.id} contra ${g.opponent}` testId=`game-row-${g.kind}-${g.id}`
                                 text g.statusText font="-exact-footnote" color="-exact-secondary-label"
@@ -1288,23 +1434,22 @@ component App
                         section
                           header
                             text "Minijuegos de la BBS" testId="games-doors-heading"
-                          row padding-top=8 padding-bottom=8
-                            text doorsPanel.lastReply flex=1 min-width=0 testId="door-output"
-                          row gap=8 align-items="center"
-                            input value=wordleDraft input=editWordle placeholder="Wordle (5 letras)" aria-label="Intento de Wordle" testId="wordle-input" flex=1 min-width=0
-                            button press=submitWordle buttonStyle="bordered-prominent" testId="wordle-send"
-                              text "Wordle"
-                          row gap=8 align-items="center"
-                            input value=hangmanDraft input=editHangman placeholder="Letra del ahorcado" aria-label="Letra del ahorcado" testId="hangman-input" flex=1 min-width=0
-                            button press=submitHangman testId="hangman-send"
-                              text "Ahorcado"
-                          row gap=8 flex-wrap="wrap"
-                            button press=playBj("deal") flex="1 1 auto" testId="bj-deal"
-                              text "Repartir"
-                            button press=playBj("hit") flex="1 1 auto" testId="bj-hit"
-                              text "Pedir carta"
-                            button press=playBj("stand") flex="1 1 auto" testId="bj-stand"
-                              text "Plantarse"
+                          row gap=10 flex-wrap="wrap" padding-top=8 padding-bottom=8
+                            button appearance="none" press=openDoor("wordle") aria-label="Wordle" testId="door-wordle"
+                              flex="1 1 6rem" min-width=0 display="flex" flex-direction="column" align-items="center" gap=6 padding="8px 6px" border-radius=14 background-color="-exact-secondary-grouped-background"
+                              box width=36 height=36 aria-hidden=true
+                                DoorIcon(game="wordle")
+                              text "Wordle" font-weight=700
+                            button appearance="none" press=openDoor("hangman") aria-label="Ahorcado" testId="door-hangman"
+                              flex="1 1 6rem" min-width=0 display="flex" flex-direction="column" align-items="center" gap=6 padding="8px 6px" border-radius=14 background-color="-exact-secondary-grouped-background"
+                              box width=36 height=36 aria-hidden=true
+                                DoorIcon(game="hangman")
+                              text "Ahorcado" font-weight=700
+                            button appearance="none" press=openDoor("bj") aria-label="Blackjack" testId="door-bj"
+                              flex="1 1 6rem" min-width=0 display="flex" flex-direction="column" align-items="center" gap=6 padding="8px 6px" border-radius=14 background-color="-exact-secondary-grouped-background"
+                              box width=36 height=36 aria-hidden=true
+                                DoorIcon(game="bj")
+                              text "Blackjack" font-weight=700
                         section
                           header
                             text "Clasificaciones"
@@ -1333,46 +1478,142 @@ component App
                   display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap=8 padding="8px 16px"
                     text gameDetail.title role="heading" aria-level=2 flex=1 testId="game-title"
+                    button press=refreshAll aria-label="Actualizar la partida" min-height=44 testId="game-refresh"
+                      image "symbol:refresh"
                     if gameDetail.active
-                      button press=resignCurrentGame(e.params.kind, e.params.id) destructive=true testId="game-resign"
+                      button press=resignCurrentGame(e.params.kind, e.params.id) destructive=true min-height=44 testId="game-resign"
                         text "Rendirse"
                   list id=`scroll-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0
                     if pending(gameDetail) or pending(moveSent) or pending(gameResigned)
                       section
-                        BusyBanner(label=(pending(moveSent) ? "Enviando el movimiento por LoRa…" : "Sincronizando el estado de la partida…"))
+                        BusyBanner(label=(pending(moveSent) ? "Enviando la jugada por LoRa…" : "Sincronizando el estado de la partida…"))
                     section
-                      header
-                        text "Estado de la partida" testId="game-state-heading"
-                      row
-                        text "Estado" testId="game-status-label"
-                        text `${gameDetail.statusLabel} · Turn ${gameDetail.turnLabel} · Last ${gameDetail.lastMove}` testId="game-meta"
+                      column width="100%" max-width="32rem" align-self="center" gap=8 padding="4px 16px 12px" box-sizing="border-box" testId="game-board-area"
+                        PlayerBar(name=activeGameOpponent, role="Rival", whiteSide=(gameDetail.mySide != "w"), captured=gameDetail.capturedByMe, advantage=(gameDetail.advantage < 0 ? 0 - gameDetail.advantage : 0), toMove=(gameDetail.active and not gameDetail.myTurn))
+                        column width="100%" box-sizing="border-box" border-radius=8 padding=5 background-color="woodFrame" box-shadow="0 8px 22px rgba(0,0,0,0.28)" testId="board-grid"
+                          for r in gameDetail.rows key=r.rankLabel
+                            row width="100%"
+                              for c in r.cells key=c.coord
+                                button appearance="none" press=tapBoardSquare(e.params.kind, e.params.id, c.coord, c.selectable, isMoveTarget(gameDetail.legalKnown, c.reach, selectedSquare, c.coord))
+                                  aria-label=c.ariaLabel aria-pressed=(selectedSquare == c.coord) testId=`sq-${c.coord}`
+                                  flex=1 min-width=0 aspect-ratio="1" padding=0 border-radius=0 position="relative"
+                                  display="flex" align-items="center" justify-content="center" overflow="hidden"
+                                  background-color=squareColor(c.dark)
+                                  if c.isLast
+                                    box position="absolute" inset=0 background-color="lastMoveTint" aria-hidden=true
+                                  if selectedSquare == c.coord
+                                    box position="absolute" inset=0 background-color="pickedTint" aria-hidden=true
+                                  if c.isCheck
+                                    box position="absolute" inset=0 background-image="radial-gradient(circle, checkGlow 0%, checkGlow 30%, transparent 72%)" aria-hidden=true
+                                  if c.piece != ""
+                                    box width="90%" height="90%" position="relative" aria-hidden=true
+                                      Piece(piece=c.piece)
+                                  if isMoveTarget(gameDetail.legalKnown, c.reach, selectedSquare, c.coord) and gameDetail.legalKnown
+                                    if c.piece == ""
+                                      box position="absolute" width="30%" height="30%" border-radius="50%" background-color="moveDot" aria-hidden=true
+                                    else
+                                      box position="absolute" width="92%" height="92%" border-radius="50%" border="4px solid moveDot" box-sizing="border-box" aria-hidden=true
+                                  if c.rankLabel != ""
+                                    text c.rankLabel position="absolute" top=2 left=3 font-size="0.6rem" font-weight=700 color="squareInk" aria-hidden=true
+                                  if c.fileLabel != ""
+                                    text c.fileLabel position="absolute" bottom=1 right=3 font-size="0.6rem" font-weight=700 color="squareInk" aria-hidden=true
+                        PlayerBar(name="Tú", role=(gameDetail.mySide == "w" ? "Blancas" : "Negras"), whiteSide=(gameDetail.mySide == "w"), captured=gameDetail.capturedByThem, advantage=gameDetail.advantage, toMove=(gameDetail.active and gameDetail.myTurn))
+                        if gameDetail.banner != ""
+                          row gap=8 align-items="center" padding="10px 14px" border-radius=10 background-color=toneColor(gameDetail.bannerTone) role="status" testId="game-banner"
+                            text gameDetail.banner font-weight=600 color="onTone" flex=1 min-width=0 testId="game-banner-text"
+                        text boardHint(gameDetail.myTurn, gameDetail.active, selectedSquare) font="-exact-footnote" color="-exact-secondary-label" testId="game-hint"
+                        if gameError != ""
+                          text gameError font="-exact-footnote" color="-exact-system-red" role="alert" testId="game-error"
                     section
-                      header
-                        text "Tablero: elegí la casilla de origen y luego el destino"
-                      row padding-top=8 padding-bottom=8
-                        scroll overflow-x="scroll" width="100%" min-width=0
-                          column flex-shrink=0 gap=1 testId="board-grid"
-                            for r in gameDetail.rows key=r.rankLabel
-                              row gap=1
-                                for c in r.cells key=c.coord
-                                  button appearance="none" press=tapBoardSquare(e.params.kind, e.params.id, c.coord)
-                                    aria-label=c.ariaLabel testId=`sq-${c.coord}`
-                                    min-width="44px" min-height="44px" flex-shrink=0
-                                    display="flex" align-items="center" justify-content="center"
-                                    background-color=(selectedSquare == c.coord ? "-exact-system-yellow" : c.dark ? "-exact-fill" : "-exact-tertiary-grouped-background")
-                                    border-radius=4
-                                    text c.glyph font-size="min(-exact-title3, 29px)" color="-exact-label" aria-hidden=true
-                    section
-                      header
-                        text "Movimiento manual"
-                      row gap=8 align-items="center" flex-wrap="wrap"
-                        input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "Ej.: e2e4 (corona: e7e8q)" : "Ej.: a3-b4 (captura múltiple: a1c3e5)") aria-label="Notación del movimiento"
-                          testId="move-input" flex="1 1 9rem" min-width=0
-                        button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="gray" disabled=(not gameDetail.active or pending(moveSent)) testId="move-send"
-                          text "Mover"
-                      if gameError != ""
+                      button press=toggleManualMove aria-expanded=showManualMove min-height=44 testId="manual-move-toggle"
+                        image (showManualMove ? "symbol:minus" : "symbol:add") aria-hidden=true
+                        text "Escribir la jugada a mano"
+                      if showManualMove
+                        row gap=8 align-items="center" flex-wrap="wrap"
+                          input value=draftMove input=editDraftMove placeholder=(e.params.kind == "c" ? "Ej.: e2e4 (corona: e7e8q)" : "Ej.: a3-b4 (captura múltiple: a1c3e5)") aria-label="Notación de la jugada"
+                            testId="move-input" flex="1 1 9rem" min-width=0
+                          button press=sendTypedMove(e.params.kind, e.params.id) buttonStyle="gray" disabled=(not gameDetail.active or pending(moveSent)) min-height=44 testId="move-send"
+                            text "Mover"
+
+              if e.name == "door"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
+                  display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px"
+                    text doorTitle(e.params.game) role="heading" aria-level=2 flex=1 testId="door-title"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0
+                    if pending(doorPlayed)
+                      section
+                        BusyBanner(label="Enviando la jugada por LoRa…")
+                    if e.params.game == "wordle"
+                      section
+                        column width="100%" max-width="26rem" align-self="center" gap=14 padding="8px 16px 20px" box-sizing="border-box"
+                          text wordleGame.message role="status" font-weight=600 testId="wordle-message"
+                          column gap=6 testId="wordle-grid"
+                            for r, ri in wordleGame.rows key=ri
+                              row gap=6
+                                for t, ti in r.tiles key=ti
+                                  box flex=1 min-width=0 aspect-ratio="1" display="flex" align-items="center" justify-content="center" border-radius=6 border-width=2 border-style="solid" border-color=tileEdge(t.state) box-sizing="border-box" background-color=tileFill(t.state) testId=`wordle-tile-${ri}-${ti}`
+                                    text t.ch font="-exact-title2" font-weight=800 color=tileInk(t.state)
+                          if wordleGame.status == "idle" or wordleGame.status == "won" or wordleGame.status == "lost"
+                            button press=startDoor("wordle") buttonStyle="bordered-prominent" min-height=48 disabled=pending(doorPlayed) testId="wordle-start"
+                              text (wordleGame.status == "idle" ? "Empezar a jugar" : "Jugar otra vez")
+                          else
+                            column gap=6 testId="wordle-keyboard"
+                              for kr in wordleGame.keyRows key=kr.id
+                                row gap=5 justify-content="center"
+                                  for k in kr.keys key=k.ch
+                                    button appearance="none" press=pressWordleKey(k.ch) aria-label=k.label disabled=(pending(doorPlayed) or (k.ch == "ENTER" and not wordleGame.canSubmit)) testId=`wordle-key-${k.ch}`
+                                      flex=(k.wide ? "1.6 1 0" : "1 1 0") min-width=0 min-height=50 display="flex" align-items="center" justify-content="center" border-radius=6 background-color=keyFill(k.state)
+                                      text (k.wide ? k.label : k.ch) font-weight=700 font-size=(k.wide ? "0.7rem" : "1rem") color=keyInk(k.state)
+                          text doorsPanel.lastReply font="-exact-footnote" color="-exact-secondary-label" testId="door-output"
+                    if e.params.game == "hangman"
+                      section
+                        column width="100%" max-width="26rem" align-self="center" gap=14 padding="8px 16px 20px" box-sizing="border-box"
+                          text hangmanGame.message role="status" font-weight=600 testId="hangman-message"
+                          box width="60%" max-width="14rem" align-self="center" aria-hidden=true testId="hangman-figure"
+                            Gallows(stage=hangmanGame.stage)
+                          row gap=6 justify-content="center" flex-wrap="wrap" testId="hangman-word"
+                            for sl, si in hangmanGame.slots key=si
+                              box width="1.9rem" height="2.4rem" display="flex" align-items="center" justify-content="center" border-bottom="3px solid -exact-label"
+                                text sl.ch font="-exact-title2" font-weight=800
+                          if hangmanGame.status == "playing"
+                            column gap=6 testId="hangman-keyboard"
+                              for kr in hangmanGame.keyRows key=kr.id
+                                row gap=5 justify-content="center"
+                                  for k in kr.keys key=k.ch
+                                    button appearance="none" press=pickHangmanLetter(k.ch) aria-label=k.ch disabled=(k.state != "free" or pending(doorPlayed)) testId=`hangman-key-${k.ch}`
+                                      flex="1 1 0" min-width=0 min-height=46 display="flex" align-items="center" justify-content="center" border-radius=6 background-color=keyFill(k.state)
+                                      text k.ch font-weight=700 color=keyInk(k.state)
+                          else
+                            button press=startDoor("hangman") buttonStyle="bordered-prominent" min-height=48 disabled=pending(doorPlayed) testId="hangman-start"
+                              text (hangmanGame.status == "idle" ? "Empezar a jugar" : "Jugar otra vez")
+                          text doorsPanel.lastReply font="-exact-footnote" color="-exact-secondary-label" testId="door-output"
+                    if e.params.game == "bj"
+                      section
+                        column width="100%" max-width="26rem" align-self="center" gap=14 padding="8px 16px 20px" box-sizing="border-box"
+                          column gap=16 padding=18 border-radius=18 background-color="feltGreen" border="3px solid feltEdge" box-sizing="border-box" testId="bj-table"
+                            row gap=12 align-items="center"
+                              text "Crupier" color="chalk" font-weight=700 flex=1
+                              box min-width="4rem" min-height="4rem" padding="0 0.5rem" border-radius="2rem" display="flex" align-items="center" justify-content="center" border="3px solid chalk" box-sizing="border-box"
+                                text blackjackGame.dealerLabel color="chalk" font="-exact-title2" font-weight=800 testId="bj-dealer"
+                            row gap=12 align-items="center"
+                              text "Tú" color="chalk" font-weight=700 flex=1
+                              box min-width="4rem" min-height="4rem" padding="0 0.5rem" border-radius="2rem" display="flex" align-items="center" justify-content="center" border="3px solid chalk" box-sizing="border-box"
+                                text (blackjackGame.status == "idle" ? "–" : `${blackjackGame.you}`) color="chalk" font="-exact-title2" font-weight=800 testId="bj-you"
+                          row gap=8 align-items="center" padding="10px 14px" border-radius=10 background-color=toneOf(blackjackGame.tone) role="status" testId="bj-banner"
+                            text blackjackGame.message color="onTone" font-weight=600 flex=1 min-width=0 testId="bj-message"
+                          row gap=8 flex-wrap="wrap"
+                            button press=startDoor("bj") flex="1 1 auto" min-height=48 buttonStyle=(blackjackGame.canDeal ? "bordered-prominent" : "bordered") disabled=(not blackjackGame.canDeal or pending(doorPlayed)) testId="bj-deal"
+                              text "Repartir"
+                            button press=playBj("hit") flex="1 1 auto" min-height=48 disabled=(not blackjackGame.canPlay or pending(doorPlayed)) testId="bj-hit"
+                              text "Pedir carta"
+                            button press=playBj("stand") flex="1 1 auto" min-height=48 disabled=(not blackjackGame.canPlay or pending(doorPlayed)) testId="bj-stand"
+                              text "Plantarse"
+                          text doorsPanel.lastReply font="-exact-footnote" color="-exact-secondary-label" testId="door-output"
+                    if doorErrMsg != ""
+                      section
                         row
-                          text gameError font="-exact-footnote" color="-exact-system-red" testId="game-error"
+                          text doorErrMsg role="alert" color="-exact-system-red" testId="door-error"
 
               if e.name == "feeds"
                 column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0
@@ -1564,3 +1805,128 @@ component LoginGate
       text hint testId="login-gate-text"
       button press=signIn min-height=44 buttonStyle="bordered-prominent" aria-label="Iniciar sesión en la BBS privada" testId="open-login"
         text "Iniciar sesión"
+
+// Piezas dibujadas a mano en un lienzo de 45x45: se ven igual en web, iOS y Android y no
+// dependen de fuentes del sistema. `piece` es bando (w/b) + tipo: ajedrez p n b r q k,
+// damas c (ficha) y d (dama).
+component Piece
+  props
+    piece: string
+  derive white = piece.startsWith("w")
+  derive type = piece.slice(1, 2)
+  derive body = white ? "#f7f0df" : "#3b3029"
+  derive line = white ? "#3a2c1f" : "#0f0a07"
+  derive accent = white ? "#3a2c1f" : "#d8ccb6"
+  view
+    svg width="100%" height="100%" viewBox="0 0 45 45" aria-hidden=true
+      ellipse cx=22.5 cy=39 rx=13 ry=2.2 fill="#000000" opacity=0.2
+      if type == "p"
+        circle cx=22.5 cy=13.5 r=5.4 fill=body stroke=line stroke-width=1.6
+        path d="M16.5 35 C16.5 28.5 19 25.5 19.8 21.8 L25.2 21.8 C26 25.5 28.5 28.5 28.5 35 Z" fill=body stroke=line stroke-width=1.6 stroke-linejoin="round"
+        rect x=17.5 y=19.5 width=10 height=3.4 rx=1.7 fill=body stroke=line stroke-width=1.6
+        rect x=12.5 y=34.5 width=20 height=4 rx=1.6 fill=body stroke=line stroke-width=1.6
+      if type == "r"
+        path d="M12.5 35 L14.5 29 L14.5 19.5 L12.5 19.5 L12.5 9.5 L17.5 9.5 L17.5 13 L20.5 13 L20.5 9.5 L24.5 9.5 L24.5 13 L27.5 13 L27.5 9.5 L32.5 9.5 L32.5 19.5 L30.5 19.5 L30.5 29 L32.5 35 Z" fill=body stroke=line stroke-width=1.6 stroke-linejoin="round"
+        line x1=14.5 y1=19.5 x2=30.5 y2=19.5 stroke=line stroke-width=1.2
+        rect x=11.5 y=34.5 width=22 height=4 rx=1.6 fill=body stroke=line stroke-width=1.6
+      if type == "b"
+        path d="M22.5 7 C26.5 10.5 30.5 15 29 21 C28.5 23.3 27.2 25 26 26.2 L26.5 29.5 L30 35 L15 35 L18.5 29.5 L19 26.2 C17.8 25 16.5 23.3 16 21 C14.5 15 18.5 10.5 22.5 7 Z" fill=body stroke=line stroke-width=1.6 stroke-linejoin="round"
+        circle cx=22.5 cy=7.2 r=2.3 fill=body stroke=line stroke-width=1.4
+        path d="M20 15.5 L25 20.5" stroke=accent stroke-width=1.6 stroke-linecap="round" fill="none"
+        rect x=12.5 y=34.5 width=20 height=4 rx=1.6 fill=body stroke=line stroke-width=1.6
+      if type == "n"
+        path d="M13 35 C13.2 27.5 16 23.5 19.5 20.5 C17.2 20.8 14.8 22.4 12.8 25.2 C11.5 23.4 13 19 16.5 16.2 L16 10 L20.2 12.8 C21.3 11.4 22.8 10.5 24.4 10.5 C31.2 11.6 35 18 35 26 C35 29.5 34 32.5 33.5 35 Z" fill=body stroke=line stroke-width=1.6 stroke-linejoin="round"
+        circle cx=22.8 cy=16.8 r=1.3 fill=accent
+        path d="M14.6 24.6 L16 23.6" stroke=accent stroke-width=1.3 stroke-linecap="round" fill="none"
+        rect x=11.5 y=34.5 width=23 height=4 rx=1.6 fill=body stroke=line stroke-width=1.6
+      if type == "q"
+        path d="M11 35 L9.5 15 L15 26 L16.5 11 L20 25 L22.5 9 L25 25 L28.5 11 L30 26 L35.5 15 L34 35 Z" fill=body stroke=line stroke-width=1.6 stroke-linejoin="round"
+        circle cx=9.5 cy=13.6 r=2.1 fill=body stroke=line stroke-width=1.3
+        circle cx=16.5 cy=9.6 r=2.1 fill=body stroke=line stroke-width=1.3
+        circle cx=22.5 cy=7.4 r=2.1 fill=body stroke=line stroke-width=1.3
+        circle cx=28.5 cy=9.6 r=2.1 fill=body stroke=line stroke-width=1.3
+        circle cx=35.5 cy=13.6 r=2.1 fill=body stroke=line stroke-width=1.3
+        rect x=10.5 y=34.5 width=24 height=4 rx=1.6 fill=body stroke=line stroke-width=1.6
+      if type == "k"
+        rect x=21 y=4.5 width=3 height=10 rx=0.8 fill=body stroke=line stroke-width=1.3
+        rect x=17.8 y=7.7 width=9.4 height=3 rx=0.8 fill=body stroke=line stroke-width=1.3
+        path d="M22.5 15 C16 15 11.5 19 11.5 24.2 C11.5 28 14.5 30.2 16.6 31.2 L14.6 35 L30.4 35 L28.4 31.2 C30.5 30.2 33.5 28 33.5 24.2 C33.5 19 29 15 22.5 15 Z" fill=body stroke=line stroke-width=1.6 stroke-linejoin="round"
+        rect x=11.5 y=34.5 width=22 height=4 rx=1.6 fill=body stroke=line stroke-width=1.6
+      if type == "c" or type == "d"
+        circle cx=22.5 cy=24 r=15.5 fill=line
+        circle cx=22.5 cy=22.5 r=15.5 fill=body stroke=line stroke-width=1.6
+        circle cx=22.5 cy=22.5 r=11 fill="none" stroke=accent stroke-width=1.4 opacity=0.7
+        circle cx=22.5 cy=22.5 r=6.5 fill="none" stroke=accent stroke-width=1 opacity=0.5
+      if type == "d"
+        path d="M14.5 27 L13.5 17 L18.5 21.5 L22.5 14.5 L26.5 21.5 L31.5 17 L30.5 27 Z" fill="#e3b341" stroke="#7a5a12" stroke-width=1.2 stroke-linejoin="round"
+
+// Una de las dos barras de jugador: quién es, qué piezas ha capturado y si le toca mover.
+component PlayerBar
+  props
+    name: string
+    role: string
+    whiteSide: bool
+    captured: string[]
+    advantage: number
+    toMove: bool
+  view
+    row gap=10 align-items="center" min-height=44
+      box width=34 height=34 flex-shrink=0 border-radius="50%" display="flex" align-items="center" justify-content="center" background-color=(toMove ? "-exact-system-blue" : "-exact-fill")
+        box width=24 height=24 aria-hidden=true
+          Piece(piece=(whiteSide ? "wk" : "bk"))
+      column flex=1 min-width=0 gap=1
+        text name font-weight=600 testId="player-name"
+        row gap=4 align-items="center" flex-wrap="wrap"
+          text role font="-exact-footnote" color="-exact-secondary-label"
+          for p in captured key=`${p}-${captured.indexOf(p)}`
+            box width=16 height=16 aria-hidden=true
+              Piece(piece=p)
+          if advantage > 0
+            text `+${advantage}` font="-exact-footnote" font-weight=700 color="-exact-secondary-label"
+      if toMove
+        text "Mueve" font="-exact-footnote" font-weight=700 color="-exact-system-blue"
+
+// La horca del Ahorcado: una parte más del dibujo por cada vida perdida.
+component Gallows
+  props
+    stage: number
+  view
+    svg width="100%" viewBox="0 0 120 130" aria-hidden=true
+      line x1=10 y1=122 x2=70 y2=122 stroke="-exact-label" stroke-width=5 stroke-linecap="round"
+      line x1=30 y1=122 x2=30 y2=10 stroke="-exact-label" stroke-width=5 stroke-linecap="round"
+      line x1=28 y1=10 x2=86 y2=10 stroke="-exact-label" stroke-width=5 stroke-linecap="round"
+      line x1=86 y1=10 x2=86 y2=26 stroke="-exact-secondary-label" stroke-width=3 stroke-linecap="round"
+      if stage >= 1
+        circle cx=86 cy=36 r=10 fill="none" stroke="-exact-system-red" stroke-width=4
+      if stage >= 2
+        line x1=86 y1=46 x2=86 y2=82 stroke="-exact-system-red" stroke-width=4 stroke-linecap="round"
+      if stage >= 3
+        line x1=86 y1=54 x2=70 y2=72 stroke="-exact-system-red" stroke-width=4 stroke-linecap="round"
+      if stage >= 4
+        line x1=86 y1=54 x2=102 y2=72 stroke="-exact-system-red" stroke-width=4 stroke-linecap="round"
+      if stage >= 5
+        line x1=86 y1=82 x2=72 y2=106 stroke="-exact-system-red" stroke-width=4 stroke-linecap="round"
+      if stage >= 6
+        line x1=86 y1=82 x2=100 y2=106 stroke="-exact-system-red" stroke-width=4 stroke-linecap="round"
+
+// Icono de cada minijuego en la portada, dibujado con las mismas formas que el juego.
+component DoorIcon
+  props
+    game: string
+  view
+    svg width="100%" height="100%" viewBox="0 0 44 44" aria-hidden=true
+      if game == "wordle"
+        rect x=3 y=3 width=17 height=17 rx=3 fill="#4a7d45"
+        rect x=24 y=3 width=17 height=17 rx=3 fill="#c9a227"
+        rect x=3 y=24 width=17 height=17 rx=3 fill="#787c7e"
+        rect x=24 y=24 width=17 height=17 rx=3 fill="#4a7d45"
+      if game == "hangman"
+        line x1=8 y1=39 x2=24 y2=39 stroke="-exact-label" stroke-width=3 stroke-linecap="round"
+        line x1=14 y1=39 x2=14 y2=5 stroke="-exact-label" stroke-width=3 stroke-linecap="round"
+        line x1=13 y1=5 x2=32 y2=5 stroke="-exact-label" stroke-width=3 stroke-linecap="round"
+        line x1=32 y1=5 x2=32 y2=11 stroke="-exact-label" stroke-width=2 stroke-linecap="round"
+        circle cx=32 cy=16 r=5 fill="none" stroke="-exact-system-red" stroke-width=2.5
+        line x1=32 y1=21 x2=32 y2=31 stroke="-exact-system-red" stroke-width=2.5 stroke-linecap="round"
+      if game == "bj"
+        rect x=7 y=4 width=30 height=36 rx=4 fill="#f5f1e6" stroke="#2a2a2a" stroke-width=2
+        path d="M22 32 C11 24 11 14 17.5 14 C20 14 22 15.6 22 18 C22 15.6 24 14 26.5 14 C33 14 33 24 22 32 Z" fill="#cf222e"

@@ -3,14 +3,23 @@ import {
   BbsAuthError,
   BbsClient,
   type BbsGameState,
-  CHESS_GLYPHS,
   MockTransport,
   NativeBleTransport,
-  expandCheckersBoard,
-  expandChessFen,
   utf8Decode,
   utf8Encode,
 } from './bbs-core/index.ts';
+import { buildGameView } from './bbs-core/game-view.ts';
+import {
+  applyBlackjackReply,
+  applyHangmanReply,
+  applyWordleReply,
+  blackjackView,
+  hangmanView,
+  newBlackjackSession,
+  newHangmanSession,
+  newWordleSession,
+  wordleView,
+} from './bbs-core/doors-view.ts';
 
 import { BbsCommunity, BbsCommunityError, type ProfileField } from './bbs-core/community.ts';
 
@@ -73,7 +82,16 @@ function noteAuthRefusal(err: unknown): void {
   if (code.includes('AUTH_REQ')) privateGate = true;
 }
 
-let lastDoorReply = 'Elegí Wordle, Ahorcado o Blackjack abajo.';
+let lastDoorReply = 'Elegí un minijuego para empezar.';
+// What the screens draw of a door game; the node only answers one line per move.
+let doorSessions = {
+  wordle: newWordleSession(),
+  hangman: newHangmanSession(),
+  blackjack: newBlackjackSession(),
+};
+function resetDoorSessions(): void {
+  doorSessions = { wordle: newWordleSession(), hangman: newHangmanSession(), blackjack: newBlackjackSession() };
+}
 let lastLinkError = '';
 let lastLinkInfo = '';
 const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.';
@@ -106,6 +124,7 @@ function mailSessionKey(contact: string): string {
 }
 
 function replaceLink(next: typeof link): void {
+  resetDoorSessions();
   if (link && link !== 'disconnected') link.invalidate();
   link = next;
   ++mailSessionEpoch;
@@ -218,73 +237,6 @@ interface NativeBleSnapshot {
   syncProgressText?: string;
   bleTrace?: string;
   contacts?: { pkHex: string; name: string }[];
-}
-
-// Spanish names for the protocol's piece chars: chess FEN letters (an uppercase letter is a
-// white piece) and checkers' w/W/b/B (a man or a promoted king). The protocol value itself is
-// never shown, only the spoken name.
-const CHESS_PIECE_NAMES: Record<string, string> = {
-  k: 'rey',
-  q: 'dama',
-  r: 'torre',
-  b: 'alfil',
-  n: 'caballo',
-  p: 'peón',
-};
-
-const CHECKERS_PIECE_NAMES: Record<string, string> = {
-  w: 'peón blanco',
-  W: 'dama blanca',
-  b: 'peón negro',
-  B: 'dama negra',
-};
-
-function pieceLabel(kind: string, piece: string): string {
-  if (kind !== 'c') return CHECKERS_PIECE_NAMES[piece] ?? piece;
-  const name = CHESS_PIECE_NAMES[piece.toLowerCase()] ?? piece;
-  return piece === piece.toUpperCase() ? `${name} blanco` : `${name} negro`;
-}
-
-function buildBoardRows(game: BbsGameState) {
-  const cells =
-    game.kind === 'c'
-      ? expandChessFen(game.fenOrBoard)
-      : expandCheckersBoard(game.fenOrBoard);
-
-  const rows: {
-    rankLabel: string;
-    cells: {
-      coord: string;
-      dark: boolean;
-      glyph: string;
-      isWhitePiece: boolean;
-      ariaLabel: string;
-    }[];
-  }[] = [];
-
-  for (let r = 0; r < 8; r++) {
-    const rowCells = cells.slice(r * 8, (r + 1) * 8).map((c) => {
-      let glyph = '';
-      if (c.piece) {
-        if (game.kind === 'c') {
-          glyph = CHESS_GLYPHS[c.piece] ?? c.piece;
-        } else {
-          glyph = c.piece === 'W' || c.piece === 'B' ? '♛' : '●';
-        }
-      }
-      const isWhitePiece = c.piece ? c.piece === c.piece.toUpperCase() : true;
-      const ariaLabel = c.piece ? `${c.coord} ${pieceLabel(game.kind, c.piece)}` : `${c.coord} vacía`;
-      return {
-        coord: c.coord,
-        dark: c.dark,
-        glyph,
-        isWhitePiece,
-        ariaLabel,
-      };
-    });
-    rows.push({ rankLabel: String(8 - r), cells: rowCells });
-  }
-  return rows;
 }
 
 // The board-game words are app-owned copy, except the ones a pinned assertion fixes: the
@@ -852,7 +804,7 @@ const sources: Sources = {
     return list.map((g) => ({
       id: String(g.id),
       kind: g.kind,
-      kindLabel: g.kind === 'c' ? 'Chess' : 'Checkers',
+      kindLabel: g.kind === 'c' ? 'Ajedrez' : 'Damas',
       opponent: g.opponent,
       myTurn: g.myTurn,
       statusLabel: gameStatusLabel(g.status),
@@ -900,21 +852,42 @@ const sources: Sources = {
         lastMove: '-',
         active: false,
         rows: [],
+        legalKnown: true,
+        flipped: false,
+        myTurn: false,
+        inCheck: false,
+        capturedByMe: [],
+        capturedByThem: [],
+        advantage: 0,
+        banner: '',
+        bannerTone: 'info',
+        mySide: 'w',
       };
     }
     const k = kind === 'k' ? 'k' : 'c';
     const id = Number(idStr);
     const g = await client.gameState(k, id);
+    const view = buildGameView(g);
     return {
       id: String(g.id),
       kind: g.kind,
-      title: `${g.kind === 'c' ? 'Chess' : 'Checkers'} #${g.id}`,
+      title: `${g.kind === 'c' ? 'Ajedrez' : 'Damas'} #${g.id}`,
       statusLabel: gameStatusLabel(g.status),
       turnLabel: g.turn === 'w' ? 'White' : 'Black',
       sideLabel: g.mySide === 'w' ? 'Blancas' : 'Negras',
       lastMove: g.lastMove,
       active: g.status === 0,
-      rows: buildBoardRows(g),
+      rows: view.rows,
+      legalKnown: view.legalKnown,
+      flipped: view.flipped,
+      myTurn: view.myTurn,
+      inCheck: view.inCheck,
+      capturedByMe: view.capturedByMe,
+      capturedByThem: view.capturedByThem,
+      advantage: view.advantage,
+      banner: view.banner,
+      bannerTone: view.bannerTone,
+      mySide: g.mySide,
     };
   },
 
@@ -955,12 +928,22 @@ const sources: Sources = {
     };
   },
 
+  loadWordle: async ([draft = '']): Promise<Result<'loadWordle'>> => wordleView(doorSessions.wordle, draft),
+
+  loadHangman: async (): Promise<Result<'loadHangman'>> => hangmanView(doorSessions.hangman),
+
+  loadBlackjack: async (): Promise<Result<'loadBlackjack'>> => blackjackView(doorSessions.blackjack),
+
   playDoor: async ([game, arg], _store, _storage, native): Promise<Result<'playDoor'>> => {
     const g = game === 'hangman' ? 'hangman' : game === 'bj' ? 'bj' : 'wordle';
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
-      lastDoorReply = await client.doorAction(g, arg.trim());
+      const sent = arg.trim();
+      lastDoorReply = await client.doorAction(g, sent);
+      if (g === 'wordle') applyWordleReply(doorSessions.wordle, sent, lastDoorReply);
+      else if (g === 'hangman') applyHangmanReply(doorSessions.hangman, sent, lastDoorReply);
+      else applyBlackjackReply(doorSessions.blackjack, lastDoorReply);
       return { ok: true, error: '' };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'No se pudo enviar el comando del minijuego.' };
