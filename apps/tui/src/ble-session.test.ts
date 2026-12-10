@@ -1,21 +1,31 @@
 import { describe, expect, test } from 'bun:test';
-import { pickContact } from './ble-session.ts';
+import { rankContacts } from './ble-session.ts';
 
-const contact = (name: string, pkHex = name) => ({ pkHex, type: 1, name });
+const repeater = (name: string, pathLen?: number, lastAdvert?: number) => ({ pkHex: name, type: 2, name, pathLen, lastAdvert });
 
-describe('pickContact', () => {
-  const contacts = [contact('Alice'), contact('Hill BBS'), contact('Bob')];
-
-  test('prefers a contact named BBS over the first one', () => {
-    expect(pickContact(contacts)?.name).toBe('Hill BBS');
+describe('rankContacts', () => {
+  test('only repeaters named zbbs qualify', () => {
+    const contacts = [repeater('2FCG BASE V4 BBS (MT)', 0), { ...repeater('zbbs chat'), type: 1 }, repeater('ZBBS-Hill', 2)];
+    expect(rankContacts(contacts).map((c) => c.name)).toEqual(['ZBBS-Hill']);
   });
 
-  test('falls back to the first contact when none looks like a BBS', () => {
-    expect(pickContact([contact('Alice'), contact('Bob')])?.name).toBe('Alice');
+  test('direct links come before hops, and unknown routes come last', () => {
+    const contacts = [repeater('zbbs-unknown'), repeater('zbbs-3', 3), repeater('zbbs-direct', 0), repeater('zbbs-1', 1)];
+    expect(rankContacts(contacts).map((c) => c.name)).toEqual(['zbbs-direct', 'zbbs-1', 'zbbs-3', 'zbbs-unknown']);
   });
 
-  test('an explicit name wins, case-insensitively', () => {
-    expect(pickContact(contacts, 'bob')?.name).toBe('Bob');
-    expect(pickContact(contacts, 'nobody')).toBeUndefined();
+  test('the most recent advert breaks ties', () => {
+    const contacts = [repeater('zbbs-old', 1, 100), repeater('zbbs-new', 1, 200)];
+    expect(rankContacts(contacts).map((c) => c.name)).toEqual(['zbbs-new', 'zbbs-old']);
+  });
+
+  test('an explicit name bypasses the zbbs filter, case-insensitively', () => {
+    const contacts = [repeater('zbbs-a', 0), { ...repeater('Bob'), type: 1 }];
+    expect(rankContacts(contacts, 'bob').map((c) => c.name)).toEqual(['Bob']);
+    expect(rankContacts(contacts, 'nobody')).toEqual([]);
+  });
+
+  test('no zbbs contact yields no candidates', () => {
+    expect(rankContacts([repeater('Hill BBS', 0)])).toEqual([]);
   });
 });

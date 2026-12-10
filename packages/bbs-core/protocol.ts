@@ -105,6 +105,10 @@ export interface ModemContact {
   pkHex: string;
   type: number;
   name: string;
+  /** Hops on the stored route: 0 is a direct link. Undefined when the route is unknown (flood). */
+  pathLen?: number;
+  /** Unix seconds of the last advert heard from this contact, when the Companion reports it. */
+  lastAdvert?: number;
 }
 
 export type ModemEvent =

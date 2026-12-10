@@ -29,6 +29,17 @@ function looksLikeCompanion(p: Peripheral): boolean {
   );
 }
 
+const STEP_TIMEOUT_MS = 15000;
+
+/** Rejects with the name of the step that never answered, so a stuck BLE link is not a silent hang. */
+function withTimeout<T>(step: string, work: Promise<T>, ms = STEP_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(t('BLE step "{step}" did not answer in {s}s.', { step, s: ms / 1000 }))), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 async function waitForPoweredOn(timeoutMs: number): Promise<void> {
   if (noble.state === 'poweredOn') return;
   await new Promise<void>((resolve, reject) => {
@@ -84,7 +95,7 @@ export class NobleBleTransport extends GattBbsTransport {
     this.status = 'connecting';
     this.resetSession();
     try {
-      await peripheral.connectAsync();
+      await withTimeout('connect', peripheral.connectAsync());
       this.peripheral = peripheral;
       this.deviceName = peripheral.advertisement.localName || 'Companion';
       peripheral.once('disconnect', () => this.clearLink());
@@ -121,7 +132,7 @@ export class NobleBleTransport extends GattBbsTransport {
   }
 
   private write(rx: Characteristic, bytes: Uint8Array): Promise<void> {
-    return rx.writeAsync(Buffer.from(bytes), false);
+    return withTimeout('write', rx.writeAsync(Buffer.from(bytes), false));
   }
 
   private async openChannel(
@@ -133,15 +144,15 @@ export class NobleBleTransport extends GattBbsTransport {
   ): Promise<Characteristic> {
     const rxId = stripDashes(rxUuid);
     const txId = stripDashes(txUuid);
-    const { characteristics } = await peripheral.discoverSomeServicesAndCharacteristicsAsync(
-      [stripDashes(serviceUuid)],
-      [rxId, txId],
+    const { characteristics } = await withTimeout(
+      'discover',
+      peripheral.discoverSomeServicesAndCharacteristicsAsync([stripDashes(serviceUuid)], [rxId, txId]),
     );
     const rx = characteristics.find((c) => c.uuid === rxId);
     const tx = characteristics.find((c) => c.uuid === txId);
     if (!rx || !tx) throw new Error(t('Service {uuid} not exposed by device.', { uuid: serviceUuid }));
     tx.on('data', (data: Buffer) => onPacket(new Uint8Array(data)));
-    await tx.subscribeAsync();
+    await withTimeout('subscribe', tx.subscribeAsync());
     return rx;
   }
 }

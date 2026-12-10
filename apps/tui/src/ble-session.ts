@@ -24,11 +24,16 @@ export async function connectBle(options: BleOptions): Promise<BbsClient> {
   await transport.connect();
 
   console.log(t('Waiting for contacts…'));
-  const contact = await waitForContact(transport, options.bbs);
-  transport.setTargetContact(contact.pkHex);
-  console.log(t('Talking to {name}.', { name: contact.name }));
-
-  return new BbsClient(transport, { serialize: true });
+  const candidates = await waitForContacts(transport, options.bbs);
+  for (const contact of candidates) {
+    console.log(t('Trying {name} ({route})…', { name: contact.name, route: describeRoute(contact) }));
+    if (await probeBbs(transport, contact)) {
+      console.log(t('Talking to {name}.', { name: contact.name }));
+      return new BbsClient(transport, { serialize: true });
+    }
+  }
+  await transport.disconnect().catch(() => undefined);
+  throw new Error(t('No BBS answered ({n} tried).', { n: candidates.length }));
 }
 
 async function chooseDevice(found: DiscoveredDevice[], wanted?: string): Promise<DiscoveredDevice> {
@@ -50,23 +55,56 @@ async function chooseDevice(found: DiscoveredDevice[], wanted?: string): Promise
   }
 }
 
-const BBS_NAME = /\bBBS\b/i;
+const ZBBS_NAME = /zbbs/i;
+const REPEATER_TYPE = 2;
+const PROBE_TIMEOUT_MS = 20000;
 
-/** Contact the user asked for; otherwise the ones named "BBS" first, then everything else. */
-export function pickContact(contacts: ModemContact[], wanted?: string): ModemContact | undefined {
-  if (wanted) return contacts.find((c) => c.name.toLowerCase().includes(wanted.toLowerCase()));
-  return contacts.find((c) => BBS_NAME.test(c.name)) ?? contacts[0];
+function describeRoute(c: ModemContact): string {
+  if (c.pathLen === undefined) return t('route unknown');
+  return c.pathLen === 0 ? t('direct') : t('{n} hops', { n: c.pathLen });
 }
 
-/** Waits for the Companion to finish its contact dump so a late "BBS" contact is not missed. */
-async function waitForContact(transport: NobleBleTransport, wanted?: string): Promise<ModemContact> {
+const hops = (c: ModemContact): number => c.pathLen ?? Number.POSITIVE_INFINITY;
+
+/**
+ * BBS candidates, best first. An explicit name matches by substring and bypasses the filter;
+ * otherwise only repeaters named "zbbs" qualify, direct links before multi-hop routes before
+ * unknown routes, and the most recently heard advert breaks ties.
+ */
+export function rankContacts(contacts: ModemContact[], wanted?: string): ModemContact[] {
+  if (wanted) return contacts.filter((c) => c.name.toLowerCase().includes(wanted.toLowerCase()));
+  return contacts
+    .filter((c) => c.type === REPEATER_TYPE && ZBBS_NAME.test(c.name))
+    .sort((a, b) => hops(a) - hops(b) || (b.lastAdvert ?? 0) - (a.lastAdvert ?? 0));
+}
+
+/** Asks the candidate for HELLO with a short timeout: only an answer proves the BBS is reachable. */
+async function probeBbs(transport: NobleBleTransport, contact: ModemContact): Promise<boolean> {
+  transport.setTargetContact(contact.pkHex);
+  const probe = new BbsClient(transport, { serialize: true, timeoutMs: PROBE_TIMEOUT_MS });
+  try {
+    await probe.hello();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    probe.setTransport(transport); // drops the probe's listener without closing the BLE link
+  }
+}
+
+/** Waits for the Companion to finish its contact dump so a late zbbs contact is not missed. */
+async function waitForContacts(transport: NobleBleTransport, wanted?: string): Promise<ModemContact[]> {
   const deadline = Date.now() + CONTACTS_WAIT_MS;
   for (;;) {
-    const contact = pickContact(transport.getContacts(), wanted);
+    const ranked = rankContacts(transport.getContacts(), wanted);
     const settled = transport.hasSyncedContacts() || Date.now() > deadline;
-    if (contact && (settled || wanted)) return contact;
+    if (ranked.length > 0 && (settled || wanted)) return ranked;
     if (settled) {
-      throw new Error(wanted ? t('No contact matching "{wanted}" found.', { wanted }) : t('The Companion reported no contacts.'));
+      throw new Error(
+        wanted
+          ? t('No contact matching "{wanted}" found.', { wanted })
+          : t('No zbbs repeater found among the Companion contacts; use --bbs <name>.'),
+      );
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }

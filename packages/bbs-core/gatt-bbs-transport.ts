@@ -181,7 +181,11 @@ export abstract class GattBbsTransport implements BbsTransport {
     let end = 100;
     while (end < 132 && u8[end] !== 0) end++;
     const name = utf8Decode(u8.subarray(100, end)) || pkHex;
-    return { pkHex, type, name };
+    const rawPathLen = u8[35]!;
+    const pathLen = rawPathLen === 0xff ? undefined : rawPathLen;
+    const lastAdvert =
+      u8.length >= 136 ? (u8[132]! | (u8[133]! << 8) | (u8[134]! << 16) | (u8[135]! << 24)) >>> 0 : undefined;
+    return { pkHex, type, name, pathLen, lastAdvert };
   }
 
   private encodeNusTextMessage(line: string): Uint8Array {
