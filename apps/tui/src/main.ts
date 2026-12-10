@@ -8,14 +8,14 @@ import { initSettings } from './settings.ts';
 import { enableSound } from './sound.ts';
 
 const USAGE: Record<Locale, string> = {
-  en: `zephbbs-tui [--mock] [--device <name>] [--bbs <contact name>] [--lang es|en] [--mute]
+  en: `zbbs [--mock] [--device <name>] [--bbs <contact name>] [--lang es|en] [--mute]
 
   --mute             turn the retro sounds off
   --mock             run against the built-in mock BBS (no hardware)
   --device <name>    BLE Companion to connect to (substring match; prompts when ambiguous)
   --bbs <name>       BBS to dial straight away (defaults to choosing from the live list)
   --lang es|en       interface language (defaults to the system language; Spanish if undetected)`,
-  es: `zephbbs-tui [--mock] [--device <nombre>] [--bbs <contacto>] [--lang es|en] [--mute]
+  es: `zbbs [--mock] [--device <nombre>] [--bbs <contacto>] [--lang es|en] [--mute]
 
   --mute             sin sonidos retro
   --mock             usa el BBS simulado integrado (sin hardware)

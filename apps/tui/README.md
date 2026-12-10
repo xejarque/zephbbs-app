@@ -26,39 +26,30 @@ malla [MeshCore](https://meshcore.co.uk), sin Internet.
 
 ## Instalación
 
-Necesitas [Git](https://git-scm.com) y [Bun](https://bun.sh).
+Un solo comando. No necesitas tener nada instalado antes: si falta [Bun](https://bun.sh), lo instala.
 
-**1. Instala Bun** (si no lo tienes)
-
-```sh
-# macOS y Linux
-curl -fsSL https://bun.sh/install | bash
-
-# Windows (PowerShell)
-powershell -c "irm bun.sh/install.ps1 | iex"
-```
-
-**2. Descarga e instala**
+**macOS y Linux**
 
 ```sh
-git clone https://github.com/xejarque/zephbbs-cli.git
-cd zephbbs-cli
-bun run setup
+curl -fsSL https://raw.githubusercontent.com/xejarque/zephbbs-cli/main/install.sh | sh
 ```
 
-**3. Pruébalo sin hardware**
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/xejarque/zephbbs-cli/main/install.ps1 | iex
+```
+
+Después, abre una terminal nueva:
 
 ```sh
-bun run demo
+zbbs --mock   # probar sin radio
+zbbs          # conectar a una BBS real
 ```
 
-**4. Conéctate a una BBS real**
+**Actualizar:** vuelve a ejecutar el comando de instalación.
 
-```sh
-bun start
-```
-
-Para actualizar: `git pull && bun run setup`.
+**Desinstalar:** `rm -rf ~/.zbbs ~/.local/bin/zbbs` (en Windows, borra la carpeta `%LOCALAPPDATA%\zbbs`).
 
 ## Qué necesitas para usarlo por radio
 
@@ -86,7 +77,7 @@ son también SysOp de la BBS.
 
 ## Cómo se usa
 
-1. `bun start` busca tu Companion (si hay varios, eliges uno).
+1. `zbbs` busca tu Companion (si hay varios, eliges uno).
 2. Aparece la lista de BBS, que se va rellenando sola. Los puntos indican lo cerca que está:
    `●●●` enlace directo, `●●○` uno o dos saltos, `●○○` más lejos.
 3. Elige con las flechas y pulsa `Enter`. Oirás el módem mientras conecta.
@@ -111,7 +102,7 @@ son también SysOp de la BBS.
 
 ### Opciones
 
-Se pasan después de `bun start`:
+Se pasan después de `zbbs`:
 
 | Opción | Efecto |
 |---|---|
@@ -122,7 +113,7 @@ Se pasan después de `bun start`:
 | `--mock` | Modo demostración |
 | `--help` | Ayuda |
 
-Ejemplo: `bun start --bbs "ZBBS Casa" --mute`
+Ejemplo: `zbbs --bbs "ZBBS Casa" --mute`
 
 El idioma también se cambia dentro de la app, en **Ajustes**.
 
@@ -147,6 +138,10 @@ El idioma también se cambia dentro de la app, en **Ajustes**.
 ## Desarrollo
 
 ```sh
+git clone https://github.com/xejarque/zephbbs-cli.git
+cd zephbbs-cli
+bun run setup
+bun run demo        # modo demostración
 bun run test        # tests
 bun run typecheck   # tipos
 ```
@@ -155,3 +150,7 @@ bun run typecheck   # tipos
 - `packages/bbs-core/` el protocolo `@B1:` y el cliente de la BBS
 
 Los textos se escriben en inglés con `t('…')` y se traducen en `apps/tui/src/i18n.ts`.
+
+## Licencia
+
+MIT
