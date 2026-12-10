@@ -25,7 +25,10 @@ export const CMD_SYNC_NEXT_MSG = 0x0a;
 export const PACKET_CONTACT = 0x03;
 export const PACKET_CONTACT_END = 0x04;
 export const PACKET_SELF_INFO = 0x05;
+export const PACKET_CONTACT_MSG_V2 = 0x07;
+export const PACKET_CHANNEL_MSG_V2 = 0x08;
 export const PACKET_CONTACT_MSG_V3 = 0x10;
+export const PACKET_CHANNEL_MSG_V3 = 0x11;
 export const PUSH_MSG_WAITING = 0x83;
 
 export const MAX_MEDIA_ITEMS = 16;

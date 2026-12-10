@@ -2,7 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import { GattBbsTransport } from './gatt-bbs-transport.ts';
 import {
   CMD_APP_START,
+  CMD_GET_CONTACTS,
   CMD_SEND_TXT_MSG,
+  CMD_SYNC_NEXT_MSG,
+  PACKET_CHANNEL_MSG_V3,
+  PACKET_CONTACT_END,
+  PACKET_CONTACT_MSG_V2,
+  PACKET_SELF_INFO,
+  PUSH_MSG_WAITING,
   MODEM_CMD_LIST_CONTACTS,
   MODEM_CMD_SELF_INFO,
   MODEM_CMD_SEND_DM,
@@ -43,6 +50,8 @@ function nusContactPacket(pk: number[], name: string): Uint8Array {
   packet.set(utf8Encode(name), 100);
   return packet;
 }
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('GattBbsTransport', () => {
   test('modem session announces itself and requests contacts', async () => {
@@ -107,5 +116,41 @@ describe('GattBbsTransport', () => {
     await expect(t.sendLine('x')).rejects.toThrow('target');
     await t.disconnect();
     expect(t.status).toBe('disconnected');
+  });
+
+  test('channel traffic and message-waiting pushes are drained with SYNC_NEXT', async () => {
+    const t = new FakeGattTransport();
+    await t.openNus();
+    t.feedNus(Uint8Array.of(PACKET_CHANNEL_MSG_V3, 0, 0));
+    t.feedNus(Uint8Array.of(PUSH_MSG_WAITING));
+    await flush();
+    expect(t.written.slice(1).map((w) => w[0])).toEqual([CMD_SYNC_NEXT_MSG, CMD_SYNC_NEXT_MSG]);
+  });
+
+  test('draining is deferred while contacts are syncing and flushed at the end', async () => {
+    const t = new FakeGattTransport();
+    await t.openNus();
+    t.feedNus(Uint8Array.of(PACKET_SELF_INFO));
+    t.feedNus(Uint8Array.of(PUSH_MSG_WAITING));
+    await flush();
+    expect(t.hasSyncedContacts()).toBe(false);
+    expect(t.written.slice(1).map((w) => w[0])).toEqual([CMD_GET_CONTACTS]);
+
+    t.feedNus(Uint8Array.of(PACKET_CONTACT_END, 0, 0, 0, 0));
+    await flush();
+    expect(t.hasSyncedContacts()).toBe(true);
+    expect(t.written.slice(1).map((w) => w[0])).toEqual([CMD_GET_CONTACTS, CMD_SYNC_NEXT_MSG]);
+  });
+
+  test('legacy v2 direct messages become lines', async () => {
+    const t = new FakeGattTransport();
+    await t.openNus();
+    const lines: string[] = [];
+    t.onLine((l) => lines.push(l));
+    const incoming = new Uint8Array(13 + 2);
+    incoming[0] = PACKET_CONTACT_MSG_V2;
+    incoming.set(utf8Encode('hi'), 13);
+    t.feedNus(incoming);
+    expect(lines).toEqual(['hi']);
   });
 });

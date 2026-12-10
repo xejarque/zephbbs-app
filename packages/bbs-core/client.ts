@@ -288,11 +288,14 @@ export class BbsClient {
   private readonly timeoutMs: number;
   private authenticatedSession = false;
   private nextMediaRequestAt = 0;
+  private readonly serialize: boolean;
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     public transport: BbsTransport,
-    options: { timeoutMs?: number; nextSequence?: () => number } = {},
+    options: { timeoutMs?: number; nextSequence?: () => number; serialize?: boolean } = {},
   ) {
+    this.serialize = options.serialize ?? false;
     this.timeoutMs = options.timeoutMs ?? 45000;
     this.nextSequence = options.nextSequence ?? (() => this.seq++);
   }
@@ -335,7 +338,18 @@ export class BbsClient {
     await this.transport.disconnect();
   }
 
-  async sendCommand(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
+  /**
+   * With `serialize`, commands go out one at a time: LoRa is a single slow channel, so a second
+   * request sent before the first answer arrives is lost or delays both.
+   */
+  sendCommand(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
+    if (!this.serialize) return this.dispatch(cmd, args, sendLine);
+    const run = this.queue.then(() => this.dispatch(cmd, args, sendLine));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async dispatch(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     if (!this.unsub || this.transport.status !== 'connected') {
       await this.connect();
     }

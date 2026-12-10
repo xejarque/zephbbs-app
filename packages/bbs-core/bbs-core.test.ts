@@ -893,3 +893,29 @@ test('listBoards follows the catalogue pages while an explicit page stays single
   expect((await bbs.listBoards(2)).map(({ id }) => id)).toEqual([128]);
   expect(commands).toEqual(['@B1:LIST:1:boards:1', '@B1:LIST:2:boards:2', '@B1:LIST:3:boards:2']);
 });
+
+describe('BbsClient serialize option', () => {
+  async function sendTimes(serialize: boolean): Promise<number[]> {
+    const transport = new MockTransport({ latencyMs: 40 });
+    const times: number[] = [];
+    const send = transport.sendLine.bind(transport);
+    transport.sendLine = (line) => {
+      times.push(Date.now());
+      return send(line);
+    };
+    const client = new BbsClient(transport, { serialize });
+    await client.connect();
+    await Promise.all([client.hello(), client.nodeInfo()]);
+    return times;
+  }
+
+  test('sends the next command only after the previous answer', async () => {
+    const [first, second] = await sendTimes(true);
+    expect(second! - first!).toBeGreaterThanOrEqual(35);
+  });
+
+  test('is off by default: commands overlap', async () => {
+    const [first, second] = await sendTimes(false);
+    expect(second! - first!).toBeLessThan(20);
+  });
+});

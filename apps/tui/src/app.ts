@@ -197,17 +197,17 @@ export class App {
   }
 
   private refreshHeader(): void {
-    void this.client
-      .hello()
-      .then((h) => {
-        this.hello = h;
-        return this.client.nodeInfo();
-      })
-      .then((t) => {
-        this.telemetry = t;
-      })
-      .catch(() => undefined)
-      .finally(() => this.render());
+    void this.loadHeaderInfo().finally(() => this.render());
+  }
+
+  /** HELLO then NODE; a failure is reported instead of leaving the header blank without a reason. */
+  private async loadHeaderInfo(): Promise<void> {
+    try {
+      this.hello = await this.client.hello();
+      this.telemetry = await this.client.nodeInfo();
+    } catch (err) {
+      if (!this.stopped) this.setStatus(errorMessage(err), 'error');
+    }
   }
 
   // ---- actions ----------------------------------------------------------

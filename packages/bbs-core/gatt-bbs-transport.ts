@@ -5,8 +5,11 @@ import {
   CMD_SYNC_NEXT_MSG,
   MODEM_CMD_LIST_CONTACTS,
   MODEM_CMD_SELF_INFO,
+  PACKET_CHANNEL_MSG_V2,
+  PACKET_CHANNEL_MSG_V3,
   PACKET_CONTACT,
   PACKET_CONTACT_END,
+  PACKET_CONTACT_MSG_V2,
   PACKET_CONTACT_MSG_V3,
   PACKET_SELF_INFO,
   PUSH_MSG_WAITING,
@@ -38,6 +41,9 @@ export abstract class GattBbsTransport implements BbsTransport {
 
   protected writer: GattWriter | null = null;
   private contacts: ModemContact[] = [];
+  private contactsSynced = false;
+  private syncingContacts = false;
+  private messageWaiting = false;
   private targetPkHex = '';
   private lineListeners = new Set<(line: string) => void>();
   private contactListeners = new Set<(contacts: ModemContact[]) => void>();
@@ -87,9 +93,17 @@ export abstract class GattBbsTransport implements BbsTransport {
     await this.writer(this.encodeNusTextMessage(line));
   }
 
+  /** True once the Companion has finished dumping its contact list. */
+  hasSyncedContacts(): boolean {
+    return this.contactsSynced;
+  }
+
   protected resetSession(): void {
     this.contacts = [];
     this.targetPkHex = '';
+    this.contactsSynced = false;
+    this.syncingContacts = false;
+    this.messageWaiting = false;
   }
 
   protected clearLink(): void {
@@ -98,44 +112,65 @@ export abstract class GattBbsTransport implements BbsTransport {
   }
 
   protected async startModemSession(writer: GattWriter): Promise<void> {
-    this.writer = writer;
+    this.writer = serializeWrites(writer);
     this.mode = 'ble-modem';
     this.status = 'connected';
-    await writer(new Uint8Array([MODEM_CMD_SELF_INFO]));
-    await writer(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+    await this.writer(new Uint8Array([MODEM_CMD_SELF_INFO]));
+    await this.writer(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
   }
 
   protected async startNusSession(writer: GattWriter): Promise<void> {
-    this.writer = writer;
+    this.writer = serializeWrites(writer);
     this.mode = 'ble-nus';
     this.status = 'connected';
-    await writer(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
+    await this.writer(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
   }
 
   protected handleModemPacket(u8: Uint8Array): void {
     const ev = decodeModemEvent(u8);
     if (ev.type === 'contacts') {
       for (const c of ev.contacts) this.addOrUpdateContact(c);
+      this.contactsSynced = true;
     } else if (ev.type === 'rxDm') {
       this.emitLine(ev.text);
     }
   }
 
+  /**
+   * The Companion queues every inbound message (channel traffic included) and only hands over
+   * the next one after CMD_SYNC_NEXT_MSG. The BBS reply can sit behind channel messages, so
+   * each one must be drained; while the contact dump runs the drain is deferred until it ends.
+   */
   protected handleNusPacket(u8: Uint8Array): void {
     if (!u8 || u8.length === 0) return;
     const code = u8[0]!;
     if (code === PACKET_SELF_INFO) {
+      this.syncingContacts = true;
       void this.writer?.(new Uint8Array([CMD_GET_CONTACTS]));
     } else if (code === PACKET_CONTACT && u8.length >= 132) {
       this.addOrUpdateContact(this.decodeNusContact(u8));
     } else if (code === PACKET_CONTACT_END) {
-      // Contacts synced
-    } else if (code === PUSH_MSG_WAITING) {
-      void this.writer?.(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+      this.syncingContacts = false;
+      this.contactsSynced = true;
+      if (this.messageWaiting) this.drainNextMessage();
+    } else if (code === PUSH_MSG_WAITING || code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
+      this.drainNextMessage();
     } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
       this.emitLine(utf8Decode(u8.subarray(16)));
-      void this.writer?.(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+      this.drainNextMessage();
+    } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
+      this.emitLine(utf8Decode(u8.subarray(13)));
+      this.drainNextMessage();
     }
+  }
+
+  private drainNextMessage(): void {
+    if (this.syncingContacts) {
+      this.messageWaiting = true;
+      return;
+    }
+    this.messageWaiting = false;
+    void this.writer?.(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   }
 
   private decodeNusContact(u8: Uint8Array): ModemContact {
@@ -175,4 +210,14 @@ export abstract class GattBbsTransport implements BbsTransport {
     if (!this.targetPkHex) this.targetPkHex = c.pkHex;
     for (const cb of this.contactListeners) cb(this.getContacts());
   }
+}
+
+/** GATT allows one write in flight; chain them so overlapping callers queue instead of failing. */
+function serializeWrites(writer: GattWriter): GattWriter {
+  let chain: Promise<void> = Promise.resolve();
+  return (bytes) => {
+    const result = chain.then(() => writer(bytes));
+    chain = result.catch(() => undefined);
+    return result;
+  };
 }

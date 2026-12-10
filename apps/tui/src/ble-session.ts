@@ -1,10 +1,10 @@
 import * as readline from 'node:readline/promises';
-import { BbsClient } from 'bbs-core';
+import { BbsClient, type ModemContact } from 'bbs-core';
 import { t } from './i18n.ts';
 import { type DiscoveredDevice, NobleBleTransport } from './noble-ble-transport.ts';
 
 const SCAN_MS = 5000;
-const CONTACTS_WAIT_MS = 6000;
+const CONTACTS_WAIT_MS = 20000;
 
 export interface BleOptions {
   device?: string;
@@ -28,7 +28,7 @@ export async function connectBle(options: BleOptions): Promise<BbsClient> {
   transport.setTargetContact(contact.pkHex);
   console.log(t('Talking to {name}.', { name: contact.name }));
 
-  return new BbsClient(transport);
+  return new BbsClient(transport, { serialize: true });
 }
 
 async function chooseDevice(found: DiscoveredDevice[], wanted?: string): Promise<DiscoveredDevice> {
@@ -50,16 +50,22 @@ async function chooseDevice(found: DiscoveredDevice[], wanted?: string): Promise
   }
 }
 
-async function waitForContact(transport: NobleBleTransport, wanted?: string) {
-  const pick = () => {
-    const contacts = transport.getContacts();
-    return wanted ? contacts.find((c) => c.name.toLowerCase().includes(wanted.toLowerCase())) : contacts[0];
-  };
+const BBS_NAME = /\bBBS\b/i;
+
+/** Contact the user asked for; otherwise the ones named "BBS" first, then everything else. */
+export function pickContact(contacts: ModemContact[], wanted?: string): ModemContact | undefined {
+  if (wanted) return contacts.find((c) => c.name.toLowerCase().includes(wanted.toLowerCase()));
+  return contacts.find((c) => BBS_NAME.test(c.name)) ?? contacts[0];
+}
+
+/** Waits for the Companion to finish its contact dump so a late "BBS" contact is not missed. */
+async function waitForContact(transport: NobleBleTransport, wanted?: string): Promise<ModemContact> {
   const deadline = Date.now() + CONTACTS_WAIT_MS;
   for (;;) {
-    const contact = pick();
-    if (contact) return contact;
-    if (Date.now() > deadline) {
+    const contact = pickContact(transport.getContacts(), wanted);
+    const settled = transport.hasSyncedContacts() || Date.now() > deadline;
+    if (contact && (settled || wanted)) return contact;
+    if (settled) {
       throw new Error(wanted ? t('No contact matching "{wanted}" found.', { wanted }) : t('The Companion reported no contacts.'));
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
