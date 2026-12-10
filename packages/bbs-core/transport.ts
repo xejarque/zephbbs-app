@@ -181,6 +181,29 @@ const DEMO_BANNER: MockMediaItem = {
   ),
 };
 
+const ESC = '\x1b[';
+const sgr = (codes: string, text: string): string => `${ESC}${codes}m${text}${ESC}0m`;
+const RAINBOW = ['31', '33', '32', '36', '34', '35'];
+
+/** Demo colour ANSI art (id 4): 16-colour, bold, background and 256-colour SGR sequences. */
+const DEMO_COLOR_ART: MockMediaItem = {
+  id: 4,
+  kind: 'ansi',
+  title: 'Color Demo',
+  author: 'SysOp',
+  bytes: utf8Encode(
+    [
+      sgr('1;36', '╔══════════════════════════╗'),
+      `${sgr('1;36', '║')} ${sgr('1;33', 'Z E P H C O R E')}  ${sgr('1;32', 'B B S')}   ${sgr('1;36', '║')}`,
+      sgr('1;36', '╚══════════════════════════╝'),
+      RAINBOW.map((c) => sgr(c, '████')).join(''),
+      RAINBOW.map((c) => sgr(`1;${c}`, '▓▓▓▓')).join(''),
+      `${sgr('30;42', ' OK ')} ${sgr('30;43', ' WARN ')} ${sgr('37;41', ' ERR ')} ${sgr('38;5;208', 'orange 256')}`,
+      sgr('2;32', '73 de SysOp'),
+    ].join('\n') + '\n',
+  ),
+};
+
 /** Demo image item (id 2): deterministic 246 B BMP, 4 chunks, CRC-16 of exactly those bytes. */
 const DEMO_IMAGE: MockMediaItem = {
   id: 2,
@@ -309,8 +332,8 @@ export class MockTransport implements BbsTransport {
     this.access = options.access ?? 'open';
     if (options.mediaFixtures) {
       // Ids stay above the seeded banner so existing flows and their pinned ids do not move.
-      this.media = [DEMO_BANNER, DEMO_IMAGE, DEMO_AUDIO];
-      this.nextMediaId = 4;
+      this.media = [DEMO_BANNER, DEMO_IMAGE, DEMO_AUDIO, DEMO_COLOR_ART];
+      this.nextMediaId = 5;
     }
   }
 

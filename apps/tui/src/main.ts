@@ -27,7 +27,7 @@ function option(args: string[], flag: string): string | undefined {
 
 async function createClient(args: string[]): Promise<BbsClient> {
   if (args.includes('--mock')) {
-    return new BbsClient(new MockTransport({ latencyMs: 120 }));
+    return new BbsClient(new MockTransport({ latencyMs: 120, mediaFixtures: true }));
   }
   return connectBle({ device: option(args, '--device'), bbs: option(args, '--bbs') });
 }

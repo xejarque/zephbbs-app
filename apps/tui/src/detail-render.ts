@@ -1,4 +1,5 @@
 import { StyledText, bg, fg } from '@opentui/core';
+import { clipLine, parseAnsi } from './ansi.ts';
 import { wrap } from './text.ts';
 import { theme } from './theme.ts';
 import type { Detail, Message } from './views.ts';
@@ -14,6 +15,9 @@ const BODY_BAR = ' │ ';
 
 /** Lays a detail out as styled, width-wrapped lines so the app can scroll through them. */
 export function layoutDetail(detail: Detail, width: number): StyledLine[] {
+  if (detail.ansi) {
+    return parseAnsi(detail.body ?? '').map((line) => clipLine(line, Math.max(1, width - 1)));
+  }
   const lines: StyledLine[] = [];
   if (detail.messages?.length) {
     detail.messages.forEach((message, i) => {

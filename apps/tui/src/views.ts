@@ -1,7 +1,7 @@
 import { type BbsClient, utf8Decode } from 'bbs-core';
 import { type Locale, getLocale, t } from './i18n.ts';
 import { type LanguageChoice, chooseLanguage, isLanguageOverridden, languageChoice, systemLocale } from './settings.ts';
-import { type Column, stripAnsi } from './text.ts';
+import type { Column } from './text.ts';
 
 /** One message in a detail view: a header (who, which one, marks) above its text. */
 export interface Message {
@@ -21,6 +21,8 @@ export interface Message {
 export interface Detail {
   title: string;
   body?: string;
+  /** `body` holds ANSI escape sequences: render its colours instead of wrapping it as prose. */
+  ansi?: boolean;
   messages?: Message[];
 }
 
@@ -229,7 +231,7 @@ const media: ResourceView = {
     if (dl.info.kind !== 'ansi') {
       return { title, body: t('{kind} item, {size} bytes. Preview is only available for ANSI art.', { kind: dl.info.kind, size: dl.bytes.length }) };
     }
-    return { title, body: stripAnsi(utf8Decode(dl.bytes)) };
+    return { title, body: utf8Decode(dl.bytes), ansi: true };
   },
 };
 

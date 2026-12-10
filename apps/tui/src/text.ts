@@ -39,10 +39,3 @@ export function formatRow(cells: string[], columns: Column[], totalWidth: number
   const flex = Math.max(0, totalWidth - fixed - gaps);
   return columns.map((c, i) => fit(cells[i] ?? '', c.width || flex)).join(' ');
 }
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching ANSI escape sequences
-const ANSI_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI_PATTERN, '');
-}
