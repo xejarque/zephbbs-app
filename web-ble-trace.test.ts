@@ -19,10 +19,11 @@ for (const { event, opcode, header, status, noise } of [
     };
     const emit = (packet: Uint8Array) =>
       listener({ target: { value: new DataView(packet.buffer, packet.byteOffset, packet.byteLength) } });
-    const emitText = (text: string) => {
+    const emitText = (text: string, sender: number[] = fakeKey) => {
       const bytes = encode(text);
       const packet = new Uint8Array(header + bytes.length);
       packet[0] = opcode;
+      packet.set(sender, event === "V3" ? 4 : 1);
       if (modem) packet[12] = bytes.length;
       packet.set(bytes, header);
       emit(packet);
@@ -34,6 +35,19 @@ for (const { event, opcode, header, status, noise } of [
         writes.push(packet.slice());
         if (packet[0] !== 0x02) return;
         if (modem) emit(Uint8Array.of(0x82, 0));
+        const sent = new TextDecoder().decode(packet.subarray(modem ? 8 : 13));
+        if (sent === '/sys poll') {
+          emitText('SysOp OK.');
+          emitText('Solo SysOp.', [1, 2, 3, 4, 5, 6]);
+          emitText('Encuesta u opcion invalida.');
+          return;
+        }
+        if (sent === '/sys del 2 17') {
+          emitText('Encuesta u opcion invalida.');
+          emitText('SysOp only.', [1, 2, 3, 4, 5, 6]);
+          emitText('SysOp OK.');
+          return;
+        }
         for (const text of noise) emitText(text);
         emitText(prefix + response);
       },
@@ -93,6 +107,14 @@ for (const { event, opcode, header, status, noise } of [
       expected.push(...noise.map((text) => `RX ${event} (${encode(text).length}B)`));
       expected.push(`RX ${event} B1 ${status} seq=7 (${encode(prefix + response).length}B)`);
       expect((await later({ op: 'ble_status' })).bleTrace).toBe(expected.slice(-6).join(' | '));
+
+      const request = { op: 'ble_send_and_wait', timeoutMs: 2000, expectedContactPk: fakeKeyHex };
+      expect(await later({ ...request, line: '/sys poll', seq: -1 }))
+        .toEqual({ ok: true, line: 'Encuesta u opcion invalida.' });
+      expect(await later({ ...request, line: '/sys del 2 17', seq: 0 }))
+        .toEqual({ ok: true, line: 'SysOp OK.' });
+      const deletion = writes.filter((packet) => packet[0] === 0x02).at(-1)!;
+      expect(new TextDecoder().decode(deletion.subarray(modem ? 8 : 13))).toBe('/sys del 2 17');
     } finally {
       await later({ op: 'ble_disconnect' });
       if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);

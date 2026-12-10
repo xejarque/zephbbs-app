@@ -869,3 +869,18 @@ test "la demo permite elegir y enviar una imagen y un audio"
   expect text "media-detail-title" == "Audio demo"
   expect tree has "media-audio-preview"
   expect text "media-crc" == "CRC-16 OK"
+
+test "el detalle de publicación oculta el borrado para lectores"
+  clock data
+  tap "board-1"
+  clock settle
+  clock data
+  tap "post-1"
+  clock settle
+  clock data
+  expect text "post-detail-title" == "Publicación #1 en #general"
+  expect text "post-detail-text" == "Welcome to ZephCore Repeater BBS!"
+  expect tree missing "post-delete"
+  back
+  clock settle
+  expect text "board-title" == "#general"

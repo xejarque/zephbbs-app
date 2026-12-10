@@ -213,6 +213,28 @@ export function encodeModemSendDm(pkHex: string, text: string): Uint8Array {
   return frame;
 }
 
+// With zero arguments, /sys poll reaches the SysOp gate but cannot create a poll.
+export const SYSOP_ROLE_PROBE = '/sys poll';
+export const SYSOP_DELETE_COMMAND = /^\/sys del [1-9]\d{0,2} [1-9]\d{0,9}$/;
+export function isSysOpProbeSuccess(line: string): boolean {
+  return line === 'Encuesta u opcion invalida.' || line === 'Invalid poll or option.';
+}
+
+// Plain firmware replies have no request ID. Keep the two success replies distinct.
+export function isSysOpReply(line: string, probe: boolean): boolean {
+  const clean = line.trim();
+  if (probe ? isSysOpProbeSuccess(clean) : clean === 'SysOp OK.') return true;
+  return [
+    'Solo SysOp.', 'SysOp only.',
+    'Acceso denegado: usuario baneado.', 'Access denied: banned user.',
+    'Espera un poco (limite de envio).', 'Slow down (rate limit).',
+    'BBS privada. Envia: /pass <clave>', 'Private BBS. Send: /pass <key>',
+    'Comando invalido. Envia ? o /menu.', 'Invalid command. Send ? or /menu.',
+  ].includes(clean) || (!probe && (
+    clean === 'Error al publicar (tablero lleno o invalido).' || clean === 'Post failed (invalid board or full).'
+  ));
+}
+
 export function decodeModemEvent(u8: Uint8Array): ModemEvent {
   if (!u8 || u8.length === 0) return { type: 'unknown', opcode: 0 };
   const op = u8[0]!;

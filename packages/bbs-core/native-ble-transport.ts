@@ -1,3 +1,4 @@
+import { SYSOP_DELETE_COMMAND, SYSOP_ROLE_PROBE } from './protocol.ts';
 import type { BbsTransport, BbsTransportStatus } from './transport.ts';
 
 export type NativeBleInvoker = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -59,7 +60,9 @@ export class NativeBleTransport implements BbsTransport {
     }
 
     const parts = line.startsWith('@B1:') ? line.slice(4).split(':') : [];
-    const seq = Number.parseInt(parts[1] ?? '1', 10) || 1;
+    const seq = line === SYSOP_ROLE_PROBE ? -1
+      : SYSOP_DELETE_COMMAND.test(line) ? 0
+      : Number.parseInt(parts[1] ?? '1', 10) || 1;
     const res = await this.invoker({
       op: 'ble_send_and_wait',
       line,

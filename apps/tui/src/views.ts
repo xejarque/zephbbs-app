@@ -24,6 +24,7 @@ export interface Detail {
   /** `body` holds ANSI escape sequences: render its colours instead of wrapping it as prose. */
   ansi?: boolean;
   messages?: Message[];
+  actions?: ViewAction[];
 }
 
 export interface Row {
@@ -51,6 +52,7 @@ export interface ViewAction {
   needsRow: boolean;
   /** One prompt per answer collected before `run`; empty means run immediately. */
   prompts: string[];
+  confirmation?: (answers: string[]) => string;
   /** Returns the (already translated) status message, or null when the user cancelled. */
   run(client: BbsClient, row: Row | undefined, answers: string[]): Promise<string | null>;
 }
@@ -105,7 +107,34 @@ const boards: ResourceView = {
       accent: p.pinned,
       text: p.text,
     }));
-    return { title, messages };
+    const sysOp = await client.isSysOp().catch(() => false);
+    if (!sysOp) return { title, messages };
+    const selectedPost = (input: string | undefined) => {
+      const id = input?.trim().replace(/^#/, '');
+      const post = posts.find((item) => String(item.seq) === id);
+      if (!post) throw new Error(t('Choose a post number shown in this board.'));
+      return post;
+    };
+    return {
+      title,
+      messages,
+      actions: [{
+        key: 'd',
+        label: t('delete post'),
+        needsRow: false,
+        prompts: [t('post number> ')],
+        confirmation: ([id]) => t('Delete post #{id} from {board}? (y/N) ', {
+          id: selectedPost(id).seq,
+          board: row.cells[1]!,
+        }),
+        async run(client, _row, [id, answer]) {
+          if (!isYes(answer)) return null;
+          const post = selectedPost(id);
+          await client.deleteBoardPost(Number(row.id), post.seq);
+          return t('post #{id} deleted', { id: post.seq });
+        },
+      }],
+    };
   },
 };
 

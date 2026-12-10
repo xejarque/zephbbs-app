@@ -667,26 +667,59 @@ const sources: Sources = {
     };
   },
 
-  loadBoardPosts: async ([boardId, requestedPage = 1], _store, _storage, native): Promise<Result<'loadBoardPosts'>> => {
-    const client = boardId ? await readyClient(native) : null;
-    if (!client) return { boardId, page: 0, totalPages: 0, entries: [] };
-    const empty = { page: 0, totalPages: 0, entries: [] as Awaited<ReturnType<BbsClient['readBoardPage']>>['entries'] };
-    const { page, totalPages, entries } = await guarded(
-      client,
-      () => client.readBoardPage(Number(boardId), Number(requestedPage)),
-      empty,
-    );
+  loadBoardPosts: async ([boardId, requestedPage = 1, session, detailPage], _store, _storage, native): Promise<Result<'loadBoardPosts'>> => {
+    const empty = { boardId, session: session ?? '', page: 0, totalPages: 0, entries: [] };
+    const ready = boardId && session !== '' ? await readyLink(native, session) : null;
+    if (!ready) return empty;
+    const { client, target } = ready;
+    const sendLine = target ? (line: string) => target.transport.sendLine(line, target.contactPk) : undefined;
+    const id = Number(boardId);
+    const requested = detailPage ? Number(detailPage) : Number(requestedPage);
+    const result = await guarded(client, async () => {
+      const first = await client.readBoardPage(id, requested, sendLine);
+      return requested > first.totalPages && first.totalPages >= 1
+        ? client.readBoardPage(id, first.totalPages, sendLine)
+        : first;
+    }, empty);
     return {
       boardId,
-      page,
-      totalPages,
-      entries: entries.map((p) => ({
+      session: session ?? '',
+      page: result.page,
+      totalPages: result.totalPages,
+      entries: result.entries.map((p) => ({
         id: String(p.seq),
         author: p.author,
         text: p.text,
         pinned: p.pinned,
       })),
     };
+  },
+
+  loadPostDeletePermission: async ([active, session], _store, _storage, native): Promise<Result<'loadPostDeletePermission'>> => {
+    const ready = active && session ? await readyLink(native, session) : null;
+    if (!ready?.target) return { session, allowed: false };
+    const { client, target } = ready;
+    const sendLine = (line: string) => target.transport.sendLine(line, target.contactPk);
+    const allowed = await client.isSysOp(sendLine).catch(() => false);
+    return { session, allowed };
+  },
+
+  deleteBoardPost: async ([boardId, postId, session], _store, _storage, native): Promise<Result<'deleteBoardPost'>> => {
+    const ready = session ? await readyLink(native, session) : null;
+    if (!ready?.target) return { ok: false, error: 'Cambió la conexión con la BBS.' };
+    const { client, target } = ready;
+    const sendLine = async (line: string) => {
+      if (contactSelection || session !== String(mailSessionEpoch)) {
+        throw new Error('Cambió la conexión con la BBS.');
+      }
+      await target.transport.sendLine(line, target.contactPk);
+    };
+    try {
+      await client.deleteBoardPost(Number(boardId), Number(postId), sendLine);
+      return { ok: true, error: '' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo borrar la publicación.' };
+    }
   },
 
   postToBoard: async ([boardId, message], _store, _storage, native): Promise<Result<'postToBoard'>> => {

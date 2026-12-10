@@ -125,6 +125,16 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
 
     private static let contactChanged = "El contacto del repetidor BBS cambió antes del envío."
 
+    private static let sysOpDeleteReplies: Set<String> = [
+    "SysOp OK.", "Solo SysOp.",
+    "SysOp only.", "Error al publicar (tablero lleno o invalido).",
+    "Post failed (invalid board or full).", "Acceso denegado: usuario baneado.",
+    "Access denied: banned user.", "Espera un poco (limite de envio).",
+    "Slow down (rate limit).", "BBS privada. Envia: /pass <clave>",
+    "Private BBS. Send: /pass <key>", "Comando invalido. Envia ? o /menu.",
+    "Invalid command. Send ? or /menu.",
+    ]
+
     private struct Line {
         let token = UUID()
         let seq: Int
@@ -645,7 +655,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             contacts.merge(page) { _, latest in latest }
             if bytes[1] != 0 { finishSync() } else { noteProgress(page) }
         case 0x83 where bytes.count >= 13 && 13 + Int(bytes[12]) <= bytes.count:
-            deliver(text(bytes[13..<(13 + Int(bytes[12]))]))
+            deliver(text(bytes[13..<(13 + Int(bytes[12]))]), from: hex(bytes[1..<7]))
         default: break
         }
     }
@@ -664,10 +674,10 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         case 0x04 where !awaitingSelf:
             finishSync()
         case 0x10 where bytes.count >= 17:
-            deliver(text(bytes[16...]))
+            deliver(text(bytes[16...]), from: hex(bytes[4..<10]))
             if !syncing { syncNext() }
         case 0x07 where bytes.count >= 14:
-            deliver(text(bytes[13...]))
+            deliver(text(bytes[13...]), from: hex(bytes[1..<7]))
             if !syncing { syncNext() }
         case 0x83, 0x08, 0x11:
             if !syncing { syncNext() }
@@ -703,11 +713,25 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
            let supplied = (raw as? NSNumber)?.intValue ?? (raw as? Int) {
             guard supplied == attempt else { fail("La conexión Bluetooth cambió."); return }
         }
-        guard let line = request["line"] as? String, let seq = request["seq"] as? Int,
-              line.hasPrefix("@B1:"),
-              line.split(separator: ":", omittingEmptySubsequences: false)
-                .dropFirst(2).first.map(String.init) == String(seq) else {
+        guard let line = request["line"] as? String, let seq = request["seq"] as? Int else {
             fail("Trama o secuencia BBS no válida para esta conexión."); return
+        }
+        let valid: Bool
+        switch seq {
+        case -1:
+            valid = line == "/sys poll"
+        case 0:
+            valid = line.range(of: #"^/sys del [1-9][0-9]{0,2} [1-9][0-9]{0,9}$"#, options: .regularExpression) != nil
+        default:
+            valid = line.hasPrefix("@B1:") && line.split(separator: ":", omittingEmptySubsequences: false)
+                .dropFirst(2).first.map(String.init) == String(seq)
+        }
+        guard valid else { fail("Trama o secuencia BBS no válida para esta conexión."); return }
+        if seq <= 0 {
+            guard let claim = request["expectedContactPk"] as? String, claim == selected else {
+                fail(Self.contactChanged); return
+            }
+            expectedContactPk = claim
         }
         guard lineInFlight?.seq != seq, !lines.contains(where: { $0.seq == seq }) else {
             fail("La secuencia BBS \(seq) ya está en curso."); return
@@ -790,7 +814,27 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         }, prepare: prepare))
     }
 
-    private func deliver(_ message: String) {
+    private func deliver(_ message: String, from sender: String) {
+        if let seq = awaitingSeq, seq <= 0, let waiter = lineInFlight, waiter.seq == seq {
+            let reply = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matches: Bool
+            if seq == 0 {
+                matches = Self.sysOpDeleteReplies.contains(reply)
+            } else {
+                switch reply {
+                case "Encuesta u opcion invalida.", "Invalid poll or option.": matches = true
+                case "SysOp OK.", "Post failed (invalid board or full).",
+                     "Error al publicar (tablero lleno o invalido).": matches = false
+                default: matches = Self.sysOpDeleteReplies.contains(reply)
+                }
+            }
+            guard sender == waiter.expectedContactPk, sender == selected, matches else { return }
+            lineInFlight = nil
+            awaitingSeq = nil
+            waiter.send(["ok": true, "line": reply])
+            pumpLine()
+            return
+        }
         guard let range = message.range(of: "@B1:") else { return }
         let line = String(message[range.lowerBound...])
         let fields = line.split(separator: ":", omittingEmptySubsequences: false)

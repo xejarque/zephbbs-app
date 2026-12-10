@@ -47,6 +47,7 @@ export class App {
   private selected = 0;
   private detail: Detail | null = null;
   private detailScroll = 0;
+  private actionRunning = false;
   private prompt: Prompt | null = null;
   private cursorOn = true;
   private splash: string | null = null;
@@ -222,7 +223,15 @@ export class App {
   }
 
   private collectAnswers(action: ViewAction, row: Row | undefined, answers: string[]): void {
-    const label = action.prompts[answers.length];
+    let label = action.prompts[answers.length];
+    if (action.confirmation && answers.length === action.prompts.length) {
+      try {
+        label = action.confirmation(answers);
+      } catch (err) {
+        this.setStatus(errorMessage(err), 'error');
+        return;
+      }
+    }
     if (label === undefined) {
       void this.runAction(action, row, answers);
       return;
@@ -236,22 +245,30 @@ export class App {
   }
 
   private async runAction(action: ViewAction, row: Row | undefined, answers: string[]): Promise<void> {
+    this.actionRunning = true;
     this.setStatus(t('{label}…', { label: t(action.label) }), 'busy');
     try {
       const message = await action.run(this.client, row, answers);
+      if (message === null) {
+        this.setStatus(t('cancelled'), 'info');
+        return;
+      }
       const reopen = this.detail !== null;
       await this.loadView(this.view);
-      if (reopen && message !== null) await this.openSelected();
-      this.setStatus(message ?? t('cancelled'), 'info');
+      if (reopen) await this.openSelected();
+      this.setStatus(message, 'info');
       this.refreshHeader();
     } catch (err) {
       this.setStatus(errorMessage(err), 'error');
+    } finally {
+      this.actionRunning = false;
     }
   }
 
   // ---- input ------------------------------------------------------------
 
   private onKey(key: KeyEvent): void {
+    if (this.actionRunning) return;
     if (this.splash) {
       this.splash = null;
     } else if (this.prompt) {
@@ -353,7 +370,7 @@ export class App {
       void this.openSelected().then(() => this.render());
       return;
     }
-    const action = this.view.actions?.find((a) => a.key === sequence);
+    const action = this.detail?.actions?.find((a) => a.key === sequence) ?? this.view.actions?.find((a) => a.key === sequence);
     if (action) this.startAction(action);
   }
 
@@ -449,7 +466,7 @@ export class App {
   }
 
   private hintItems(): Hint[] {
-    const actions = (this.view.actions ?? []).map((a): Hint => [a.key, t(a.label)]);
+    const actions = [...(this.detail?.actions ?? []), ...(this.view.actions ?? [])].map((a): Hint => [a.key, t(a.label)]);
     return [...actions, ...BASE_HINTS.map(([key, label]): Hint => [key, t(label)])];
   }
 

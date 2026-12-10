@@ -1,5 +1,6 @@
 import {
   MEDIA_CHUNK_BYTES,
+  SYSOP_ROLE_PROBE,
   MEDIA_MAX_BYTES,
   MEDIA_MAX_CHUNKS,
   base64Decode,
@@ -469,7 +470,10 @@ export class MockTransport implements BbsTransport {
   }
 
   private emitReply(ok: boolean, seq: string, page: string, payload: string): void {
-    const line = `@B1:${ok ? 'OK' : 'ERR'}:${seq}:${page}:${payload}`;
+    this.emitLine(`@B1:${ok ? 'OK' : 'ERR'}:${seq}:${page}:${payload}`);
+  }
+
+  protected emitLine(line: string): void {
     const deliver = () => {
       for (const cb of this.listeners) cb(line);
     };
@@ -484,6 +488,7 @@ export class MockTransport implements BbsTransport {
     if (this.status !== 'connected') {
       throw new Error('MockTransport is disconnected');
     }
+    if (line === SYSOP_ROLE_PROBE) this.emitLine('SysOp only.');
     if (!line.startsWith('@B1:')) {
       return;
     }

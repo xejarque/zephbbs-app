@@ -13,6 +13,9 @@ import {
   formatMediaChunkArgs,
   mediaKindFromName,
   parseB1Response,
+  SYSOP_ROLE_PROBE,
+  isSysOpProbeSuccess,
+  isSysOpReply,
   parseKv,
   sanitizeMediaTitle,
   splitMediaChunks,
@@ -290,6 +293,9 @@ export class BbsClient {
   private nextMediaRequestAt = 0;
   private readonly serialize: boolean;
   private queue: Promise<unknown> = Promise.resolve();
+  private deletingPost = false;
+  private sysOpRequestPending = false;
+  private deleteReplyUncertain = false;
 
   constructor(
     public transport: BbsTransport,
@@ -460,8 +466,8 @@ export class BbsClient {
     return (await this.readBoardPage(boardId, page)).entries;
   }
 
-  async readBoardPage(boardId: number, page = 1): Promise<BbsBoardPage> {
-    const res = await this.requireOk('READ', `board:${boardId}:${page}`);
+  async readBoardPage(boardId: number, page = 1, sendLine?: BbsTransport['sendLine']): Promise<BbsBoardPage> {
+    const res = await this.requireOk('READ', `board:${boardId}:${page}`, sendLine);
     const entries = res.payload ? res.payload.split('|').map((item) => {
       const at = item.indexOf('@');
       const head = at >= 0 ? item.slice(0, at) : '0';
@@ -562,6 +568,67 @@ export class BbsClient {
         isSysOp: role.trim().toLowerCase() === 's',
       };
     });
+  }
+
+  async isSysOp(sendLine?: BbsTransport['sendLine']): Promise<boolean> {
+    return isSysOpProbeSuccess(await this.requestSysOp(SYSOP_ROLE_PROBE, sendLine));
+  }
+
+  private async requestSysOp(command: string, sendLine?: BbsTransport['sendLine']): Promise<string> {
+    if (this.sysOpRequestPending) throw new Error('Ya hay una consulta SysOp en curso.');
+    this.sysOpRequestPending = true;
+    const probe = command === SYSOP_ROLE_PROBE;
+    try {
+      if (this.transport.status !== 'connected') {
+        if (!probe) throw new Error('Cambió la conexión con la BBS.');
+        await this.connect();
+      }
+      const transport = this.transport;
+      return await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        const finish = () => {
+          settled = true;
+          clearTimeout(timer);
+          off();
+        };
+        const failed = () => {
+          if (settled) return;
+          finish();
+          if (!probe) this.deleteReplyUncertain = true;
+          reject(new Error(probe
+            ? 'La BBS no respondió a la consulta SysOp.'
+            : 'La BBS no confirmó el borrado. Actualizá el tablón para comprobarlo.'));
+        };
+        const off = transport.onLine((line) => {
+          if (!isSysOpReply(line, probe)) return;
+          finish();
+          resolve(line.trim());
+        });
+        const timer = setTimeout(failed, this.timeoutMs);
+        Promise.resolve().then(() => sendLine ? sendLine(command) : transport.sendLine(command)).catch(failed);
+      });
+    } finally {
+      this.sysOpRequestPending = false;
+    }
+  }
+
+  async deleteBoardPost(boardId: number, postId: number, sendLine?: BbsTransport['sendLine']): Promise<void> {
+    if (!Number.isInteger(boardId) || boardId < 1 || boardId > 255 ||
+        !Number.isInteger(postId) || postId < 1 || postId > 0xffffffff) {
+      throw new RangeError('Identificador de tablón o publicación inválido.');
+    }
+    if (this.deletingPost) throw new Error('Ya hay un borrado en curso.');
+    if (this.deleteReplyUncertain) {
+      throw new Error('Actualizá el tablón y reconectá antes de intentar otro borrado.');
+    }
+    this.deletingPost = true;
+    try {
+      if (!await this.isSysOp(sendLine)) throw new Error('Solo SysOp.');
+      const reply = await this.requestSysOp(`/sys del ${boardId} ${postId}`, sendLine);
+      if (reply !== 'SysOp OK.') throw new Error(reply);
+    } finally {
+      this.deletingPost = false;
+    }
   }
 
   async listGames(page = 1): Promise<BbsGameSummary[]> {

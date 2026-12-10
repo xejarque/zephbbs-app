@@ -9,8 +9,8 @@ import {
   PACKET_CHANNEL_MSG_V3,
   PACKET_CONTACT,
   PACKET_CONTACT_END,
-  PACKET_CONTACT_MSG_V2,
   PACKET_CONTACT_MSG_V3,
+  PACKET_CONTACT_MSG_V2,
   PACKET_SELF_INFO,
   PUSH_MSG_WAITING,
   type ModemContact,
@@ -18,6 +18,7 @@ import {
   decodeModemEvent,
   encodeModemSendDm,
   hexToBytes,
+  isSysOpReply,
   utf8Decode,
   utf8Encode,
 } from './protocol.ts';
@@ -132,7 +133,7 @@ export abstract class GattBbsTransport implements BbsTransport {
       for (const c of ev.contacts) this.addOrUpdateContact(c);
       this.contactsSynced = true;
     } else if (ev.type === 'rxDm') {
-      this.emitLine(ev.text);
+      this.emitLine(ev.text, ev.fromPkHex);
     }
   }
 
@@ -155,11 +156,12 @@ export abstract class GattBbsTransport implements BbsTransport {
       if (this.messageWaiting) this.drainNextMessage();
     } else if (code === PUSH_MSG_WAITING || code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
       this.drainNextMessage();
-    } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
-      this.emitLine(utf8Decode(u8.subarray(16)));
-      this.drainNextMessage();
-    } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
-      this.emitLine(utf8Decode(u8.subarray(13)));
+    } else if (code === PACKET_CONTACT_MSG_V3 || code === PACKET_CONTACT_MSG_V2) {
+      const keyOffset = code === PACKET_CONTACT_MSG_V3 ? 4 : 1;
+      const textOffset = keyOffset + 12;
+      if (u8.length > textOffset) {
+        this.emitLine(utf8Decode(u8.subarray(textOffset)), bytesToHex(u8.subarray(keyOffset, keyOffset + 6)));
+      }
       this.drainNextMessage();
     }
   }
@@ -199,7 +201,9 @@ export abstract class GattBbsTransport implements BbsTransport {
     return frame;
   }
 
-  private emitLine(line: string): void {
+  private emitLine(line: string, fromPk: string): void {
+    if (fromPk !== this.targetPkHex.toLowerCase().slice(0, 12) &&
+        (isSysOpReply(line, true) || isSysOpReply(line, false))) return;
     for (const cb of this.lineListeners) cb(line);
   }
 

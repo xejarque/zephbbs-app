@@ -30,6 +30,7 @@ routes nav
   tab boards "/"
     login "/login"
     board "/board/:id"
+    boardPost "/board/:id/post/:post/:page"
     compose "/compose/:id"
     bulletin "/bulletin/:id"
     link "/link"
@@ -135,8 +136,13 @@ shape Post
   text: string
   pinned: bool
 
+shape PostDeletePermission
+  session: string
+  allowed: bool
+
 shape BoardPostPage
   boardId: string
+  session: string
   page: number
   totalPages: number
   entries: Post[]
@@ -373,6 +379,10 @@ component App
   state profileBio = ""
   state profileNotice = ""
 
+  state confirmPostKey = ""
+  state deletingPostRoute = ""
+  state postDeleteError = ""
+  state postDeleteNotice = ""
   state postPageBoardId = ""
   state postPageNumber = 1
   state mailPageSession = ""
@@ -408,7 +418,8 @@ component App
   state passwordDraft = ""
   state loginNotice = ""
 
-  derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive activeBoardId = match stack(nav).filter(e => e.name == "board" or e.name == "compose" or e.name == "boardPost").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive detailPostPage = top(nav).name == "boardPost" ? top(nav).params.page : ""
   derive activeBulletinId = match stack(nav).filter(e => e.name == "bulletin").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeMailId = match stack(nav).filter(e => e.name == "mailItem").at(-1) { case some(e) => e.params.id, case none => "" }
   derive activeGameKind = match stack(nav).filter(e => e.name == "game").at(-1) { case some(e) => e.params.kind, case none => "c" }
@@ -420,7 +431,8 @@ component App
   resource boards = loadBoards() as shape Board[] else empty()
   resource bulletins = loadBulletins() as shape Bulletin[] else empty()
   resource bulletinDetail = loadBulletinDetail(activeBulletinId) as shape BulletinDetail
-  resource posts = loadBoardPosts(activeBoardId, activeBoardId == postPageBoardId ? postPageNumber : 1) as shape BoardPostPage
+  resource posts = loadBoardPosts(activeBoardId, activeBoardId == postPageBoardId ? postPageNumber : 1, status.inboxSession, detailPostPage) as shape BoardPostPage
+  resource postDeletePermission = loadPostDeletePermission(top(nav).name == "boardPost", status.inboxSession) as shape PostDeletePermission
   resource mailList = loadMail(status.inboxSession == mailPageSession ? mailPageNumber : 1, status.inboxSession, mailPageRevision) as shape MailPage
   resource mailDetail = loadMailDetail(activeMailId) as shape MailDetail
   resource bbsUsers = loadBbsUsers() as shape BbsUser[] else empty()
@@ -444,6 +456,7 @@ component App
   mutation contactPicked as shape OpReply refreshes status, boards, bulletins, bbsUsers then afterContactPicked
   mutation loginChanged as shape LoginReply refreshes status, boards, bulletins, mailList, bbsUsers, gamesList, doorsPanel, feedsData, mediaItems then afterSignIn
   mutation advertSent as shape OpReply refreshes status
+  mutation deletedPost as shape OpReply then afterPostDelete
   mutation sentPost as shape OpReply refreshes posts, boards then afterPost
   mutation sentMail as shape OpReply refreshes mailList, status then afterMailSend
   mutation deletedMail as shape OpReply refreshes mailList, status then afterMailDelete
@@ -475,6 +488,9 @@ component App
     let moved = go(nav, url)
     let to = top(moved)
     let shown = top(nav)
+    confirmPostKey = ""
+    postDeleteError = ""
+    postDeleteNotice = ""
     if to.name == "communityWall" and shown.name != "communityWall"
       wallPage = 1
       wallDraft = ""
@@ -492,6 +508,7 @@ component App
       nav = moved
 
   action goBack
+    confirmPostKey = ""
     nav = back(nav)
 
   action refreshAll
@@ -640,6 +657,36 @@ component App
     if top(nav).name == "board" and boardId == activeBoardId and boardId == posts.boardId and not pending(posts) and not pending(sentPost) and page >= 1 and page <= posts.totalPages
       postPageBoardId = boardId
       postPageNumber = page
+
+  action openBoardPost(boardId: string, postId: string, page: number)
+    confirmPostKey = ""
+    postDeleteError = ""
+    postDeleteNotice = ""
+    nav = push(nav, path("boardPost", boardId, postId, `${page}`))
+
+  action askPostDelete(postKey: string)
+    confirmPostKey = postKey
+    postDeleteError = ""
+
+  action cancelPostDelete
+    confirmPostKey = ""
+
+  action submitPostDelete(boardId: string, postId: string)
+    if top(nav).name == "boardPost" and top(nav).params.id == boardId and top(nav).params.post == postId and confirmPostKey == `${posts.session}/${boardId}/${postId}` and postDeletePermission.allowed and postDeletePermission.session == status.inboxSession and posts.session == status.inboxSession and not pending(deletedPost)
+      confirmPostKey = ""
+      deletingPostRoute = `${top(nav).id}`
+      send deletedPost = deleteBoardPost(boardId, postId, posts.session)
+
+  action afterPostDelete
+    let ok = match deletedPost { case some(r) => r.ok, case none => false }
+    if ok
+      refresh posts
+      refresh boards
+      if top(nav).name == "boardPost" and `${top(nav).id}` == deletingPostRoute
+        nav = back(nav)
+        postDeleteNotice = "Publicación eliminada."
+    else if `${top(nav).id}` == deletingPostRoute
+      postDeleteError = match deletedPost { case some(r) => r.error, case none => "" }
 
   action openCompose(boardId: string)
     draftMessage = ""
@@ -1267,6 +1314,8 @@ component App
                     text boardTitle(boards, e.params.id) role="heading" aria-level=2 font-family=(retro ? "ui-monospace" : "system-ui") flex=1 testId="board-title"
                     button press=openCompose(e.params.id) aria-label="Mensaje nuevo" testId="open-compose"
                       image "symbol:compose"
+                  if postDeleteNotice != ""
+                    text postDeleteNotice role="status" padding="8px 16px" testId="post-delete-success"
                   if e.params.id == posts.boardId and not pending(posts) and posts.page >= 1 and posts.page <= posts.totalPages and posts.totalPages > 1
                     row flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
                       text `Página ${posts.page} de ${posts.totalPages}` role="status" testId="board-post-page"
@@ -1288,13 +1337,49 @@ component App
                       else if e.params.id == posts.boardId
                         section
                           for p in posts.entries key=p.id
-                            row padding-top=8 padding-bottom=8 testId=`post-${p.id}` class=(retro ? CrtListRow : none)
+                            button press=openBoardPost(e.params.id, p.id, posts.page) padding-top=8 padding-bottom=8 testId=`post-${p.id}` class=(retro ? CrtListRow : none)
                               column flex=1 min-width=0 gap=4
                                 row align-items="center" gap=6
                                   text p.author font="-exact-subheadline" color="ink.secondary"
                                   if p.pinned
                                     Badge(label="Fijado", tint=none)
                                 text p.text testId=`post-text-${p.id}`
+
+              if e.name == "boardPost"
+                column navigationKey=`${e.id}` navigationScroll=`scroll-${e.id}` position="absolute" inset=0 flex-direction="column"
+                  header display="flex" align-items="center" gap=8 padding="8px 16px" class=(retro ? CrtHeader : none)
+                    text `Publicación #${e.params.post} en ${boardTitle(boards, e.params.id)}` role="heading" aria-level=2 flex=1 testId="post-detail-title"
+                  list id=`scroll-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    if pending(posts)
+                      section
+                        BusyBanner(label="Cargando la publicación…")
+                    else if posts.session == status.inboxSession and posts.boardId == e.params.id
+                      for p in posts.entries.filter(item => item.id == e.params.post) key=p.id
+                        section
+                          header
+                            text p.author
+                          row padding="8px"
+                            text p.text flex=1 min-width=0 testId="post-detail-text"
+                        if postDeletePermission.allowed and postDeletePermission.session == posts.session and not pending(postDeletePermission) and not pending(status)
+                          section
+                            if pending(deletedPost)
+                              BusyBanner(label="Eliminando la publicación…")
+                            else if confirmPostKey == `${posts.session}/${e.params.id}/${p.id}`
+                              row
+                                text `¿Eliminar la publicación #${p.id} de ${boardTitle(boards, e.params.id)}? Esta acción es permanente.` testId="post-delete-confirmation"
+                              button press=cancelPostDelete testId="post-delete-cancel"
+                                text "Cancelar"
+                              button press=submitPostDelete(e.params.id, p.id) destructive=true testId="post-delete-confirm"
+                                text "Eliminar definitivamente"
+                            else
+                              button press=askPostDelete(`${posts.session}/${e.params.id}/${p.id}`) destructive=true testId="post-delete"
+                                text "Eliminar publicación"
+                        if postDeleteError != ""
+                          section
+                            text postDeleteError role="alert" testId="post-delete-error"
+                      if posts.entries.filter(item => item.id == e.params.post).length == 0
+                        section
+                          text "La publicación no está en esta página del tablón."
 
               if e.name == "compose"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0

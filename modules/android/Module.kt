@@ -79,6 +79,17 @@ internal fun matchingLine(text: String, seq: Int): String? {
     return line
 }
 
+private val sysOpDeleteCommand = Regex("""/sys del [1-9][0-9]{0,2} [1-9][0-9]{0,9}""")
+private val sysOpDeleteReplies = setOf(
+    "SysOp OK.", "Solo SysOp.",
+    "SysOp only.", "Error al publicar (tablero lleno o invalido).",
+    "Post failed (invalid board or full).", "Acceso denegado: usuario baneado.",
+    "Access denied: banned user.", "Espera un poco (limite de envio).",
+    "Slow down (rate limit).", "BBS privada. Envia: /pass <clave>",
+    "Private BBS. Send: /pass <key>", "Comando invalido. Envia ? o /menu.",
+    "Invalid command. Send ? or /menu.",
+)
+
 // The fragment exists only to receive Android's permission and system chooser results.
 // A restored fragment has no owner and never starts a new connection.
 class BleChooser : Fragment() {
@@ -551,7 +562,7 @@ class Module : ExactModule() {
                 l.numReceived += batch.size
                 if (data.u(1) != 0) finishSync(l) else changed()
             }
-            0x83 -> if (data.size >= 13 && 13 + data.u(12) <= data.size) deliver(l, data.text(13, 13 + data.u(12)))
+            0x83 -> if (data.size >= 13 && 13 + data.u(12) <= data.size) deliver(l, data.text(13, 13 + data.u(12)), data.hex(1, 7))
         } else when (data.u(0)) {
             5 -> if (l.awaitSelf) { l.awaitSelf = false; write(l, Write(bytes(4))) }
             2 -> if (l.syncing && !l.awaitSelf && data.size >= 5) {
@@ -569,7 +580,8 @@ class Module : ExactModule() {
             0x83, 8, 0x11 -> if (l.connected && !l.syncing) write(l, Write(bytes(10)))
             7, 0x10 -> {
                 val offset = if (data.u(0) == 7) 13 else 16
-                if (data.size > offset) deliver(l, data.text(offset))
+                val keyOffset = offset - 12
+                if (data.size > offset) deliver(l, data.text(offset), data.hex(keyOffset, keyOffset + 6))
                 if (l.connected && !l.syncing) write(l, Write(bytes(10)))
             }
         }
@@ -596,7 +608,12 @@ class Module : ExactModule() {
         if (claimed != null && claimed != l.id.toString()) { reply.fail(lost); return }
         val line = request.optString("line")
         val seq = request.optInt("seq", 1)
-        if (!line.startsWith("@B1:") || line.split(':', limit = 4).getOrNull(2) != seq.toString()) {
+        val valid = when (seq) {
+            -1 -> expectedContactPk != null && line == "/sys poll"
+            0 -> expectedContactPk != null && sysOpDeleteCommand.matches(line)
+            else -> line.startsWith("@B1:") && line.split(':', limit = 4).getOrNull(2) == seq.toString()
+        }
+        if (!valid) {
             reply.fail("La secuencia del mensaje BBS no es válida."); return
         }
         if (l.sending?.seq == seq || l.sends.any { it.seq == seq } || l.sends.size >= 16) {
@@ -635,9 +652,18 @@ class Module : ExactModule() {
         s.reply.fail("El Companion no respondió a tiempo (secuencia ${s.seq}).")
         sendNext(l)
     }
-    private fun deliver(l: Link, text: String) {
+    private fun deliver(l: Link, text: String, sender: String) {
         val s = l.sending?.takeIf { it.armed && it.response == null } ?: return
-        s.response = matchingLine(text, s.seq)
+        s.response = if (s.seq <= 0) {
+            if (sender != s.expectedContactPk || sender != l.selected) return
+            val reply = text.trim()
+            val matches = if (s.seq == 0) reply in sysOpDeleteReplies else when (reply) {
+                "Encuesta u opcion invalida.", "Invalid poll or option." -> true
+                "SysOp OK.", "Post failed (invalid board or full).", "Error al publicar (tablero lleno o invalido)." -> false
+                else -> reply in sysOpDeleteReplies
+            }
+            reply.takeIf { matches }
+        } else matchingLine(text, s.seq)
         resolveSend(l, s)
     }
     private fun resolveSend(l: Link, s: Send) {

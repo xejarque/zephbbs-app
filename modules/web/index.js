@@ -185,15 +185,40 @@ function finishContactSync() {
   }
 }
 
-function deliverLine(rawText) {
+// Text replies from the firmware carry no B1 sequence.
+const sysOpDeleteReplies = new Set([
+    "SysOp OK.", "Solo SysOp.",
+    "SysOp only.", "Error al publicar (tablero lleno o invalido).",
+    "Post failed (invalid board or full).", "Acceso denegado: usuario baneado.",
+    "Access denied: banned user.", "Espera un poco (limite de envio).",
+    "Slow down (rate limit).", "BBS privada. Envia: /pass <clave>",
+    "Private BBS. Send: /pass <key>", "Comando invalido. Envia ? o /menu.",
+    "Invalid command. Send ? or /menu.",
+]);
+
+function deliverLine(rawText, sender) {
   if (!rawText) return;
   const idx = rawText.indexOf('@B1:');
+  const probe = bleState.pendingSeq.has('-1');
+  const textKey = probe ? '-1' : '0';
+  const waiterText = bleState.pendingSeq.get(textKey);
+  const reply = rawText.trim();
+  const matches = probe && ['Encuesta u opcion invalida.', 'Invalid poll or option.'].includes(reply)
+    || sysOpDeleteReplies.has(reply) && (!probe || !['SysOp OK.',
+      'Post failed (invalid board or full).', 'Error al publicar (tablero lleno o invalido).'].includes(reply));
+  if (waiterText?.replyFrom === sender && waiterText?.armed && matches &&
+      bleState.selectedContactPk === sender) {
+    bleState.pendingSeq.delete(textKey);
+    clearTimeout(waiterText.timer);
+    waiterText.resolve(reply);
+    return;
+  }
   if (idx < 0) return;
   const text = idx === 0 ? rawText : rawText.slice(idx);
   const parts = text.split(':');
   const seqKey = String(parts[2] ?? '');
   const waiter = bleState.pendingSeq.get(seqKey);
-  if (waiter) {
+  if (waiter && !waiter.replyFrom) {
     bleState.pendingSeq.delete(seqKey);
     clearTimeout(waiter.timer);
     waiter.resolve(text);
@@ -237,7 +262,7 @@ function handleModemPacket(u8) {
     const bytes = u8.subarray(13, Math.min(u8.length, 13 + tlen));
     const text = decoder.decode(bytes);
     traceReceived('DM', bytes.length, text);
-    deliverLine(text);
+    deliverLine(text, bytesToHex(u8.subarray(1, 7)));
   } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
     pushTrace(`RX ACK st=${u8[1]}`);
   }
@@ -322,14 +347,14 @@ function handleNusPacket(u8) {
     const bytes = u8.subarray(16);
     const text = decoder.decode(bytes);
     traceReceived('V3', bytes.length, text);
-    deliverLine(text);
+    deliverLine(text, bytesToHex(u8.subarray(4, 10)));
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
     const bytes = u8.subarray(13);
     const text = decoder.decode(bytes);
     traceReceived('V2', bytes.length, text);
-    deliverLine(text);
+    deliverLine(text, bytesToHex(u8.subarray(1, 7)));
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
@@ -528,13 +553,18 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
     throw new Error('Elegí primero el contacto del repetidor BBS.');
   }
 
+  const isDeletion = seq === 0;
+  if (seq === -1 && line !== '/sys poll') throw new Error('Consulta SysOp inválida.');
+  if (isDeletion && !/^\/sys del [1-9]\d{0,2} [1-9]\d{0,9}$/.test(line)) {
+    throw new Error('Comando de borrado inválido.');
+  }
   const seqKey = String(seq);
   const replyPromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       bleState.pendingSeq.delete(seqKey);
       reject(new Error(`El Companion no respondió a tiempo (secuencia ${seqKey}).`));
     }, timeoutMs);
-    bleState.pendingSeq.set(seqKey, { resolve, reject, timer });
+    bleState.pendingSeq.set(seqKey, { resolve, reject, timer, replyFrom: seq <= 0 ? contactPk : null, armed: false });
   });
   // Disconnect can reject this while the GATT write is still pending.
   void replyPromise.catch(() => {});
@@ -546,7 +576,10 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
     const beforeWrite = () => {
       checkLink();
       checkContact(contactPk);
-      pushTrace(`TX B1 (${tlen}B)`);
+      const waiter = bleState.pendingSeq.get(seqKey);
+      if (!waiter) throw new Error('La solicitud BBS venció antes del envío.');
+      waiter.armed = true;
+      pushTrace(`TX ${seq <= 0 ? "SysOp" : "B1"} (${tlen}B)`);
     };
 
     if (bleState.mode === 'ble-modem') {

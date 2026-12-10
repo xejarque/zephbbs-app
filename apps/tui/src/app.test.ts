@@ -7,7 +7,9 @@ import { BbsClient, MockTransport } from 'bbs-core';
 import { App } from './app.ts';
 import { initSettings } from './settings.ts';
 
-async function boot(options: { splash?: boolean; startView?: string; locale?: 'en' | 'es' } = {}) {
+interface BootOptions { splash?: boolean; startView?: string; locale?: 'en' | 'es'; transport?: MockTransport }
+
+async function boot(options: BootOptions = {}) {
   const configPath = join(mkdtempSync(join(tmpdir(), 'zephbbs-tui-test-')), 'config.json');
   const locale = options.locale ?? 'en';
   initSettings({ path: configPath, env: {}, system: () => locale });
@@ -15,7 +17,7 @@ async function boot(options: { splash?: boolean; startView?: string; locale?: 'e
     width: 100,
     height: 28,
   });
-  const client = new BbsClient(new MockTransport());
+  const client = new BbsClient(options.transport ?? new MockTransport());
   await client.connect();
   let quit = false;
   const app = new App(
@@ -46,7 +48,7 @@ afterEach(() => {
   current = null;
 });
 
-async function boots(options?: { splash?: boolean; startView?: string; locale?: 'en' | 'es' }) {
+async function boots(options?: BootOptions) {
   current = await boot(options);
   return current;
 }
@@ -97,6 +99,41 @@ describe('navigation', () => {
     await t.type('?');
     expect(await t.frame()).toContain('NAVIGATION');
   });
+});
+
+test('SysOp can confirm deletion from board detail, with an explicit post number', async () => {
+  const commands: string[] = [];
+  class AdminTransport extends MockTransport {
+    override async sendLine(line: string): Promise<void> {
+      if (line === '/sys poll') {
+        this.emitLine('Invalid poll or option.');
+      } else if (line.startsWith('/sys del ')) {
+        commands.push(line);
+        this.emitLine('SysOp OK.');
+      } else {
+        await super.sendLine(line);
+      }
+    }
+  }
+
+  const ui = await boots({ transport: new AdminTransport() });
+  ui.mockInput.pressEnter();
+  expect(await ui.frame()).toContain('delete post');
+  await ui.type('d');
+  await ui.type('2');
+  ui.mockInput.pressEnter();
+  expect(await ui.frame()).toContain('Delete post #2 from general? (y/N)');
+  ui.mockInput.pressEnter();
+  expect(await ui.frame()).toContain('cancelled');
+  expect(commands).toEqual([]);
+
+  await ui.type('d');
+  await ui.type('2');
+  ui.mockInput.pressEnter();
+  await ui.type('y');
+  ui.mockInput.pressEnter();
+  expect(await ui.frame()).toContain('post #2 deleted');
+  expect(commands).toEqual(['/sys del 1 2']);
 });
 
 describe('home menu', () => {
