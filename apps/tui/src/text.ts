@@ -33,6 +33,14 @@ export interface Column {
   width: number;
 }
 
+const FLEX_PADDING = 4;
+
+/** The width a table needs for its content, so a short flexible column doesn't push the rest far away. */
+export function contentWidth(columns: Column[], rows: string[][]): number {
+  const widths = columns.map((c, i) => c.width || Math.max(c.title.length, ...rows.map((r) => (r[i] ?? '').length)) + FLEX_PADDING);
+  return widths.reduce((sum, w) => sum + w, columns.length - 1);
+}
+
 export function formatRow(cells: string[], columns: Column[], totalWidth: number): string {
   const fixed = columns.reduce((sum, c) => sum + c.width, 0);
   const gaps = columns.length - 1;

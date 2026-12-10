@@ -2,15 +2,30 @@ import { BoxRenderable, type CliRenderer, type KeyEvent, StyledText, TextRendera
 import type { BbsClient, BbsHelloInfo, BbsNodeTelemetry } from 'bbs-core';
 import { HEADER_HEIGHT, Header, type Hint } from './header.ts';
 import { layoutDetail, toStyledText } from './detail-render.ts';
+import { type Line, center, spinner, toStyled } from './full-screen.ts';
 import { helpDetail } from './help.ts';
+import { hintBar } from './hint-bar.ts';
 import { t } from './i18n.ts';
+import { menuLines } from './menu-render.ts';
+import { type InputPrompt, Popup, busyView, inputView, noticeView } from './popup.ts';
+import { keepPlaying, play } from './sound.ts';
 import { SPLASH_MS, splashScreen } from './splash.ts';
-import { fit, formatRow } from './text.ts';
+import { contentWidth, fit, formatRow } from './text.ts';
 import { theme } from './theme.ts';
 import { type Detail, MENU_VIEW, type ResourceView, type Row, VIEWS, type ViewAction, findView } from './views.ts';
 
 const MAX_VISIBLE_ROWS = 80;
-const CURSOR_BLINK_MS = 530;
+/** Big terminals get a centred window of this size instead of text stretched edge to edge. */
+const MAX_WINDOW_WIDTH = 100;
+const MAX_WINDOW_HEIGHT = 32;
+const HINT_ROWS = 2;
+const FOOTER_HEIGHT = 1 + HINT_ROWS;
+const TABLE_HEAD_HEIGHT = 2;
+const BOX_PADDING = { x: 2, top: 1 };
+const ROW_MARKER_WIDTH = 2;
+const WAITING_SOUND_MS = 2200;
+const SUCCESS_NOTICE_MS = 4000;
+const SPINNER_FRAME_MS = 90;
 export const BASE_HINTS: Hint[] = [
   ['enter', 'Open'],
   ['esc', 'Back'],
@@ -23,10 +38,8 @@ export const BASE_HINTS: Hint[] = [
 
 type Tone = 'info' | 'busy' | 'error';
 
-/** A single-line text input shown at the bottom (view switch, filter, action arguments). */
-interface Prompt {
-  label: string;
-  buffer: string;
+/** A text input shown in a popup (view switch, filter, action arguments). */
+interface Prompt extends InputPrompt {
   onChange?: (value: string) => void;
   onSubmit: (value: string) => void;
   onCancel?: () => void;
@@ -38,7 +51,7 @@ export interface AppOptions {
   startView?: string;
 }
 
-/** k9s-style navigator: header, resource table, prompt line and key hints. */
+/** k9s-style navigator: header, resource table and key hints, with popups for input and results. */
 export class App {
   private view: ResourceView = MENU_VIEW;
   private readonly history: ResourceView[] = [];
@@ -49,22 +62,30 @@ export class App {
   private detailScroll = 0;
   private actionRunning = false;
   private prompt: Prompt | null = null;
-  private cursorOn = true;
+  /** What the radio is being asked for right now; the body shows a spinner meanwhile. */
+  private loading: { message: string; isDetail: boolean } | null = null;
+  private loadFailed = false;
+  private spinnerFrame = 0;
+  private spinnerTimer: ReturnType<typeof setInterval> | null = null;
+  private stopWaitingSound: (() => void) | null = null;
+  private noticeOpen = false;
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private splash: string | null = null;
   private status: { text: string; tone: Tone } = { text: '', tone: 'info' };
   private hello: BbsHelloInfo | null = null;
   private telemetry: BbsNodeTelemetry | null = null;
   private loadToken = 0;
   private stopped = false;
-  private blinkTimer: ReturnType<typeof setInterval> | null = null;
 
+  private readonly window: BoxRenderable;
   private readonly header: Header;
   private readonly tableBox: BoxRenderable;
   private readonly tableHead: TextRenderable;
   private readonly tableRows: TextRenderable[] = [];
   private readonly body: TextRenderable;
-  private readonly promptLine: TextRenderable;
   private readonly crumbLine: TextRenderable;
+  private readonly hintLine: TextRenderable;
+  private readonly popup: Popup;
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -74,7 +95,10 @@ export class App {
   ) {
     const root = renderer.root;
     root.flexDirection = 'column';
+    root.alignItems = 'center';
+    root.justifyContent = 'center';
 
+    this.window = new BoxRenderable(renderer, { id: 'window', flexDirection: 'column', backgroundColor: theme.bg });
     this.header = new Header(renderer);
 
     this.tableBox = new BoxRenderable(renderer, {
@@ -82,12 +106,15 @@ export class App {
       flexGrow: 1,
       flexDirection: 'column',
       border: true,
-      borderStyle: 'single',
+      borderStyle: 'rounded',
       borderColor: theme.dim,
+      paddingLeft: BOX_PADDING.x,
+      paddingRight: BOX_PADDING.x,
+      paddingTop: BOX_PADDING.top,
       backgroundColor: theme.bg,
       titleAlignment: 'center',
     });
-    this.tableHead = new TextRenderable(renderer, { id: 'table-head', content: '', fg: theme.amber });
+    this.tableHead = new TextRenderable(renderer, { id: 'table-head', content: '', height: TABLE_HEAD_HEIGHT });
     this.tableBox.add(this.tableHead);
     for (let i = 0; i < MAX_VISIBLE_ROWS; i++) {
       const row = new TextRenderable(renderer, { id: `row-${i}`, content: '', fg: theme.fg, visible: false });
@@ -97,13 +124,16 @@ export class App {
     this.body = new TextRenderable(renderer, { id: 'body', content: '', fg: theme.fg, visible: false });
     this.tableBox.add(this.body);
 
-    this.promptLine = new TextRenderable(renderer, { id: 'prompt', content: '', fg: theme.fg, height: 1, visible: false });
     this.crumbLine = new TextRenderable(renderer, { id: 'crumbs', content: '', height: 1 });
 
-    root.add(this.header.root);
-    root.add(this.promptLine);
-    root.add(this.tableBox);
-    root.add(this.crumbLine);
+    this.hintLine = new TextRenderable(renderer, { id: 'hints', content: '', height: HINT_ROWS });
+
+    this.window.add(this.header.root);
+    this.window.add(this.tableBox);
+    this.window.add(this.crumbLine);
+    this.window.add(this.hintLine);
+    root.add(this.window);
+    this.popup = new Popup(renderer);
 
     renderer.setBackgroundColor(theme.bg);
     renderer.keyInput.on('keypress', (key: KeyEvent) => this.onKey(key));
@@ -111,13 +141,11 @@ export class App {
   }
 
   async start(): Promise<void> {
-    this.blinkTimer = setInterval(() => this.blink(), CURSOR_BLINK_MS);
-    this.blinkTimer.unref?.();
-
     this.view = (this.options.startView && findView(this.options.startView)) || MENU_VIEW;
     const showSplash = this.options.splash ?? true;
     if (showSplash) {
-      this.splash = splashScreen(this.renderer.width, this.renderer.height - HEADER_HEIGHT - 6, this.client.transport.mode);
+      const { width, height } = this.windowSize();
+      this.splash = splashScreen(width - 2 * BOX_PADDING.x, height - HEADER_HEIGHT - 6, this.client.transport.mode);
     }
     this.render();
     this.refreshHeader();
@@ -131,12 +159,15 @@ export class App {
 
   stop(): void {
     this.stopped = true;
-    if (this.blinkTimer) clearInterval(this.blinkTimer);
+    this.setLoading(null);
+    this.closeNotice();
+    this.popup.hide();
   }
 
   // ---- data -------------------------------------------------------------
 
   private visibleRows(): Row[] {
+    if (this.loading) return [];
     const needle = this.filter.trim().toLowerCase();
     if (!needle) return this.rows;
     return this.rows.filter((r) => r.cells.join(' ').toLowerCase().includes(needle));
@@ -146,17 +177,23 @@ export class App {
     const token = ++this.loadToken;
     this.view = view;
     this.detail = null;
-    this.setStatus(t('loading {name}…', { name: t(view.name) }), 'busy');
+    this.loadFailed = false;
+    const message = t('loading {name}…', { name: t(view.name) });
+    this.setLoading({ message, isDetail: false });
+    this.setStatus(message, 'busy');
     try {
       const rows = await view.load(this.client);
       if (token !== this.loadToken || this.stopped) return;
+      this.setLoading(null);
       this.rows = rows;
       this.selected = Math.min(this.selected, Math.max(0, this.visibleRows().length - 1));
       this.setStatus(t('{n} {name}', { n: rows.length, name: t(view.name) }), 'info');
     } catch (err) {
       if (token !== this.loadToken || this.stopped) return;
+      this.setLoading(null);
       this.rows = [];
-      this.setStatus(errorMessage(err), 'error');
+      this.loadFailed = true;
+      this.reportError(errorMessage(err));
     }
   }
 
@@ -180,6 +217,7 @@ export class App {
     }
     if (!this.view.open) return;
     const token = ++this.loadToken;
+    this.setLoading({ message: t('reading…'), isDetail: true });
     this.setStatus(t('reading…'), 'busy');
     try {
       const detail = await this.view.open(this.client, row);
@@ -187,11 +225,13 @@ export class App {
       this.showDetail(detail);
     } catch (err) {
       if (token !== this.loadToken || this.stopped) return;
-      this.setStatus(errorMessage(err), 'error');
+      this.setLoading(null);
+      this.reportError(errorMessage(err));
     }
   }
 
   private showDetail(detail: Detail): void {
+    this.setLoading(null);
     this.detail = detail;
     this.detailScroll = 0;
     this.setStatus(detail.title, 'info');
@@ -216,7 +256,7 @@ export class App {
   private startAction(action: ViewAction): void {
     const row = this.visibleRows()[this.selected];
     if (action.needsRow && !row) {
-      this.setStatus(t('nothing selected'), 'error');
+      this.reportError(t('nothing selected'));
       return;
     }
     this.collectAnswers(action, row, []);
@@ -228,7 +268,7 @@ export class App {
       try {
         label = action.confirmation(answers);
       } catch (err) {
-        this.setStatus(errorMessage(err), 'error');
+        this.reportError(errorMessage(err));
         return;
       }
     }
@@ -237,6 +277,7 @@ export class App {
       return;
     }
     this.openPrompt({
+      title: t(action.label),
       label: t(label),
       buffer: '',
       onSubmit: (value) => this.collectAnswers(action, row, [...answers, value]),
@@ -247,19 +288,24 @@ export class App {
   private async runAction(action: ViewAction, row: Row | undefined, answers: string[]): Promise<void> {
     this.actionRunning = true;
     this.setStatus(t('{label}…', { label: t(action.label) }), 'busy');
+    this.popup.show(busyView(t(action.label)));
+    play('loading');
     try {
       const message = await action.run(this.client, row, answers);
       if (message === null) {
+        this.popup.hide();
         this.setStatus(t('cancelled'), 'info');
         return;
       }
+      // Say it worked right away: reloading the view over the radio takes a few more seconds.
+      this.notify('success', message);
       const reopen = this.detail !== null;
       await this.loadView(this.view);
       if (reopen) await this.openSelected();
       this.setStatus(message, 'info');
       this.refreshHeader();
     } catch (err) {
-      this.setStatus(errorMessage(err), 'error');
+      this.reportError(errorMessage(err));
     } finally {
       this.actionRunning = false;
     }
@@ -268,6 +314,11 @@ export class App {
   // ---- input ------------------------------------------------------------
 
   private onKey(key: KeyEvent): void {
+    if (this.noticeOpen) {
+      // Any key closes a notice; enter and esc do nothing else, the rest also act as usual.
+      this.closeNotice();
+      if (key.name === 'return' || key.name === 'escape') return;
+    }
     if (this.actionRunning) return;
     if (this.splash) {
       this.splash = null;
@@ -280,14 +331,16 @@ export class App {
   }
 
   private openPrompt(prompt: Prompt): void {
+    this.closeNotice();
     this.prompt = prompt;
-    this.cursorOn = true;
+    this.popup.show(inputView(prompt));
     this.render();
   }
 
   private closePrompt(): Prompt | null {
     const closed = this.prompt;
     this.prompt = null;
+    this.popup.hide();
     return closed;
   }
 
@@ -347,10 +400,17 @@ export class App {
 
   private onSymbolKey(sequence: string | undefined): void {
     if (sequence === ':') {
-      this.openPrompt({ label: ':', buffer: '', onSubmit: (v) => this.runCommand(v.trim()) });
+      this.openPrompt({
+        title: t('View'),
+        label: t('Which view? (boards, mail, users…)'),
+        buffer: '',
+        onSubmit: (v) => this.runCommand(v.trim()),
+      });
     } else if (sequence === '/') {
       this.openPrompt({
-        label: '/',
+        title: t('Filter'),
+        label: t('Show rows containing'),
+        placement: 'bottom',
         buffer: this.filter,
         onChange: (v) => this.setFilter(v),
         onSubmit: () => undefined,
@@ -375,7 +435,9 @@ export class App {
   }
 
   private goBack(): void {
-    if (this.detail) {
+    if (this.loading?.isDetail) {
+      this.cancelReading();
+    } else if (this.detail) {
       this.detail = null;
     } else if (this.filter) {
       this.setFilter('');
@@ -383,6 +445,30 @@ export class App {
       const previous = this.history.pop();
       if (previous) this.switchTo(previous);
     }
+  }
+
+  /** Esc while a detail is on its way: forget the answer and stay on the list. */
+  private cancelReading(): void {
+    this.loadToken++;
+    this.setLoading(null);
+    this.setStatus(t('cancelled'), 'info');
+  }
+
+  private setLoading(loading: App['loading']): void {
+    this.loading = loading;
+    if (!loading) {
+      if (this.spinnerTimer) clearInterval(this.spinnerTimer);
+      this.spinnerTimer = null;
+      this.stopWaitingSound?.();
+      this.stopWaitingSound = null;
+      return;
+    }
+    this.stopWaitingSound ??= keepPlaying('loading', WAITING_SOUND_MS);
+    this.spinnerTimer ??= setInterval(() => {
+      this.spinnerFrame++;
+      this.render();
+    }, SPINNER_FRAME_MS);
+    this.spinnerTimer.unref?.();
   }
 
   /** Opens a view, remembering the current one so Esc can come back. */
@@ -402,7 +488,7 @@ export class App {
     if (word === 'q' || word === 'quit') return this.onQuit();
     const view = findView(word);
     if (!view) {
-      this.setStatus(t('unknown view: {word} (try ?)', { word }), 'error');
+      this.reportError(t('unknown view: {word} (try ?)', { word }));
       return;
     }
     this.navigate(view);
@@ -431,38 +517,81 @@ export class App {
     this.render();
   }
 
-  private blink(): void {
-    if (this.stopped || !this.prompt) return;
-    this.cursorOn = !this.cursorOn;
-    this.renderPrompt();
-    this.renderer.requestRender();
+  /** Errors go to the status bar and, unless the user is typing, to a popup. */
+  private reportError(message: string): void {
+    this.setStatus(message, 'error');
+    this.notify('error', message);
+  }
+
+  private notify(kind: 'success' | 'error', message: string): void {
+    if (this.stopped || this.prompt) return;
+    this.closeNotice();
+    this.noticeOpen = true;
+    play(kind);
+    this.popup.show(noticeView(kind, message));
+    if (kind === 'error') return;
+    this.noticeTimer = setTimeout(() => this.closeNotice(), SUCCESS_NOTICE_MS);
+    this.noticeTimer.unref?.();
+  }
+
+  private closeNotice(): void {
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = null;
+    if (!this.noticeOpen) return;
+    this.noticeOpen = false;
+    this.popup.hide();
   }
 
   // ---- rendering --------------------------------------------------------
 
+  private windowSize(): { width: number; height: number } {
+    return {
+      width: Math.min(this.renderer.width, MAX_WINDOW_WIDTH),
+      height: Math.min(this.renderer.height, MAX_WINDOW_HEIGHT),
+    };
+  }
+
   private render(): void {
     if (this.stopped) return;
-    const innerWidth = Math.max(10, this.renderer.width - 2);
-    const promptRows = this.prompt ? 1 : 0;
-    const tableHeight = Math.max(1, this.renderer.height - HEADER_HEIGHT - 2 - 1 - promptRows);
+    const { width, height } = this.windowSize();
+    this.window.width = width;
+    this.window.height = height;
+    const innerWidth = Math.max(10, width - 2 - 2 * BOX_PADDING.x);
+    const innerHeight = Math.max(1, height - HEADER_HEIGHT - FOOTER_HEIGHT - 2 - BOX_PADDING.top);
 
     this.header.update({
       hello: this.hello,
       telemetry: this.telemetry,
       link: `${this.client.transport.mode} · ${t(this.client.transport.status)}`,
-      hints: this.hintItems(),
-      width: this.renderer.width,
+      width,
     });
+    this.renderContent(innerWidth, innerHeight);
+    this.popup.redraw();
+    this.renderCrumbs();
+    this.hintLine.content = toStyled(hintBar(this.hintItems(), width, HINT_ROWS));
+    this.renderer.requestRender();
+  }
+
+  private renderContent(width: number, height: number): void {
     if (this.splash) {
       this.renderBody(this.splash, '');
+    } else if (this.loading) {
+      const line: Line = [[`${spinner(this.spinnerFrame)}  `, theme.amber], [this.loading.message, theme.value]];
+      this.renderMessage(line, width, height);
     } else if (this.detail) {
-      this.renderDetail(this.detail, innerWidth, tableHeight);
+      this.renderDetail(this.detail, width, height);
+    } else if (this.visibleRows().length === 0) {
+      this.renderMessage([[this.emptyReason(), theme.dim]], width, height);
+    } else if (this.view === MENU_VIEW) {
+      this.renderBody(toStyled(menuLines(this.visibleRows(), this.selected, width, height)), this.listTitle());
     } else {
-      this.renderTable(innerWidth, tableHeight);
+      this.renderTable(width, height);
     }
-    this.renderPrompt();
-    this.renderCrumbs();
-    this.renderer.requestRender();
+  }
+
+  private listTitle(): string {
+    const filterTag = this.filter ? ` /${this.filter}` : '';
+    return ` ${t(this.view.name)} · ${this.visibleRows().length}${filterTag} `;
   }
 
   private hintItems(): Hint[] {
@@ -478,6 +607,17 @@ export class App {
     this.body.content = content;
   }
 
+  private emptyReason(): string {
+    if (this.loadFailed) return t('Could not load. Press r to try again.');
+    return this.filter ? t('Nothing matches the filter.') : t('Nothing here yet.');
+  }
+
+  /** A single line in the middle of the body, instead of an empty or stale table. */
+  private renderMessage(line: Line, width: number, height: number): void {
+    const above = Array.from({ length: Math.max(0, Math.floor(height / 2) - 1) }, (): Line => []);
+    this.renderBody(toStyled([...above, center(line, width)]), ` ${t(this.view.name)} `);
+  }
+
   private renderDetail(detail: Detail, width: number, height: number): void {
     const lines = layoutDetail(detail, width);
     this.detailScroll = Math.min(this.detailScroll, Math.max(0, lines.length - height));
@@ -487,17 +627,18 @@ export class App {
 
   private renderTable(width: number, height: number): void {
     const rows = this.visibleRows();
-    const filterTag = this.filter ? ` /${this.filter}` : '';
-    this.tableBox.title = ` ${t(this.view.name)}(${t('all')})[${rows.length}]${filterTag} `;
+    this.tableBox.title = this.listTitle();
     this.body.visible = false;
     this.tableHead.visible = true;
-    this.tableHead.content = formatRow(
-      this.view.columns.map((c) => t(c.title)),
-      this.view.columns,
-      width,
-    );
+    const titles = this.view.columns.map((c) => t(c.title));
+    const needed = contentWidth(this.view.columns.map((c, i) => ({ ...c, title: titles[i]! })), rows.map((r) => r.cells));
+    const cellsWidth = Math.min(width - ROW_MARKER_WIDTH, needed);
+    this.tableHead.content = toStyled([
+      [['  ' + formatRow(titles, this.view.columns, cellsWidth), theme.amber]],
+      [['─'.repeat(width), theme.faint]],
+    ]);
 
-    const visible = Math.min(height - 1, MAX_VISIBLE_ROWS);
+    const visible = Math.min(height - TABLE_HEAD_HEIGHT, MAX_VISIBLE_ROWS);
     const offset = Math.max(0, Math.min(this.selected - visible + 1, Math.max(0, rows.length - visible)));
     this.tableRows.forEach((el, i) => {
       const row = rows[offset + i];
@@ -507,17 +648,10 @@ export class App {
       }
       const isSelected = offset + i === this.selected;
       el.visible = true;
-      el.content = formatRow(row.cells, this.view.columns, width);
+      el.content = fit((isSelected ? '▸ ' : '  ') + formatRow(row.cells, this.view.columns, cellsWidth), width);
       el.fg = isSelected ? theme.selectedFg : row.accent ? theme.amber : theme.fg;
       el.bg = isSelected ? theme.selectedBg : theme.bg;
     });
-  }
-
-  private renderPrompt(): void {
-    this.promptLine.visible = this.prompt !== null;
-    if (!this.prompt) return;
-    const cursor = this.cursorOn ? '█' : ' ';
-    this.promptLine.content = fit(` ${this.prompt.label}${this.prompt.buffer}${cursor}`, this.renderer.width);
   }
 
   private renderCrumbs(): void {

@@ -6,11 +6,8 @@ import { LOGO, theme } from './theme.ts';
 export const HEADER_HEIGHT = 7;
 export type Hint = readonly [key: string, description: string];
 
-const INFO_WIDTH = 38;
-const HINT_COLUMN_WIDTH = 22;
-const HINT_KEY_WIDTH = 9;
-const LOGO_WIDTH = LOGO[0]!.length + 1;
-const MAX_HINT_COLUMNS = 2;
+const INFO_WIDTH = 40;
+const LOGO_WIDTH = LOGO[0]!.length + 4;
 const LABEL_WIDTH = 10;
 
 type Part = readonly [text: string, color: string];
@@ -23,7 +20,6 @@ export interface HeaderState {
   hello: BbsHelloInfo | null;
   telemetry: BbsNodeTelemetry | null;
   link: string;
-  hints: Hint[];
   width: number;
 }
 
@@ -33,13 +29,11 @@ function formatUptime(secs: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-/** k9s-style top bar: node info on the left, key hints in the middle, logo on the right. */
+/** Top bar: the logo on the left and what we know about the node next to it. */
 export class Header {
   readonly root: BoxRenderable;
-  private readonly info: TextRenderable;
-  private readonly hintBox: BoxRenderable;
-  private readonly hintColumns: TextRenderable[] = [];
   private readonly logo: TextRenderable;
+  private readonly info: TextRenderable;
 
   constructor(renderer: CliRenderer) {
     this.root = new BoxRenderable(renderer, {
@@ -49,43 +43,16 @@ export class Header {
       backgroundColor: theme.bg,
       paddingLeft: 1,
     });
-    this.info = new TextRenderable(renderer, { id: 'header-info', content: '', width: INFO_WIDTH });
-    this.hintBox = new BoxRenderable(renderer, {
-      id: 'header-hints',
-      flexGrow: 1,
-      flexDirection: 'row',
-      backgroundColor: theme.bg,
-    });
-    for (let i = 0; i < MAX_HINT_COLUMNS; i++) {
-      const column = new TextRenderable(renderer, {
-        id: `header-hint-${i}`,
-        content: '',
-        width: HINT_COLUMN_WIDTH,
-        visible: false,
-      });
-      this.hintColumns.push(column);
-      this.hintBox.add(column);
-    }
     this.logo = new TextRenderable(renderer, { id: 'header-logo', content: '', width: LOGO_WIDTH });
-    this.root.add(this.info);
-    this.root.add(this.hintBox);
+    this.info = new TextRenderable(renderer, { id: 'header-info', content: '', flexGrow: 1 });
     this.root.add(this.logo);
+    this.root.add(this.info);
   }
 
   update(state: HeaderState): void {
+    this.logo.visible = state.width >= LOGO_WIDTH + INFO_WIDTH;
+    this.logo.content = this.logoLines();
     this.info.content = this.infoLines(state);
-
-    const room = state.width - INFO_WIDTH - 2;
-    const showLogo = room >= LOGO_WIDTH + HINT_COLUMN_WIDTH;
-    this.logo.visible = showLogo;
-    if (showLogo) this.logo.content = this.logoLines();
-
-    const columns = Math.max(0, Math.min(MAX_HINT_COLUMNS, Math.floor((room - (showLogo ? LOGO_WIDTH : 0)) / HINT_COLUMN_WIDTH)));
-    this.hintColumns.forEach((el, i) => {
-      const slice = state.hints.slice(i * HEADER_HEIGHT, (i + 1) * HEADER_HEIGHT);
-      el.visible = i < columns && slice.length > 0;
-      if (el.visible) el.content = this.hintLines(slice);
-    });
   }
 
   private infoLines({ hello, telemetry, link }: HeaderState): StyledText {
@@ -102,15 +69,6 @@ export class Header {
       rows.flatMap(([label, value], i): Part[] => [
         [label.padEnd(LABEL_WIDTH), theme.amber],
         [value + (i < rows.length - 1 ? '\n' : ''), theme.value],
-      ]),
-    );
-  }
-
-  private hintLines(hints: Hint[]): StyledText {
-    return styled(
-      hints.flatMap(([key, description], i): Part[] => [
-        [`<${key}>`.padEnd(HINT_KEY_WIDTH), theme.key],
-        [description + (i < hints.length - 1 ? '\n' : ''), theme.dim],
       ]),
     );
   }

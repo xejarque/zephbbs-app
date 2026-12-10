@@ -1,6 +1,7 @@
 import {
   CMD_APP_START,
   CMD_GET_CONTACTS,
+  CMD_SEND_SELF_ADVERT,
   CMD_SEND_TXT_MSG,
   CMD_SYNC_NEXT_MSG,
   MODEM_CMD_LIST_CONTACTS,
@@ -46,6 +47,7 @@ export abstract class GattBbsTransport implements BbsTransport {
   private syncingContacts = false;
   private messageWaiting = false;
   private targetPkHex = '';
+  private lastTimestamp = 0;
   private lineListeners = new Set<(line: string) => void>();
   private contactListeners = new Set<(contacts: ModemContact[]) => void>();
 
@@ -92,6 +94,15 @@ export abstract class GattBbsTransport implements BbsTransport {
       return;
     }
     await this.writer(this.encodeNusTextMessage(line));
+  }
+
+  /**
+   * Announces the Companion's own identity. A BBS only answers keys it has heard advertise since
+   * it booted, so this goes out before the first message. `flood` reaches nodes beyond one hop.
+   */
+  async sendSelfAdvert(flood: boolean): Promise<void> {
+    if (!this.writer || this.status !== 'connected' || this.mode !== 'ble-nus') return;
+    await this.writer(new Uint8Array([CMD_SEND_SELF_ADVERT, flood ? 1 : 0]));
   }
 
   /** True once the Companion has finished dumping its contact list. */
@@ -182,7 +193,8 @@ export abstract class GattBbsTransport implements BbsTransport {
     while (end < 132 && u8[end] !== 0) end++;
     const name = utf8Decode(u8.subarray(100, end)) || pkHex;
     const rawPathLen = u8[35]!;
-    const pathLen = rawPathLen === 0xff ? undefined : rawPathLen;
+    // 0xff: no stored route. Otherwise the low 6 bits are the hop count (the top bits encode hash size).
+    const pathLen = rawPathLen === 0xff ? undefined : rawPathLen & 0x3f;
     const lastAdvert =
       u8.length >= 136 ? (u8[132]! | (u8[133]! << 8) | (u8[134]! << 16) | (u8[135]! << 24)) >>> 0 : undefined;
     return { pkHex, type, name, pathLen, lastAdvert };
@@ -192,7 +204,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     const pk = hexToBytes(this.targetPkHex);
     const txtBytes = utf8Encode(line);
     const frame = new Uint8Array(13 + txtBytes.length);
-    const ts = Math.floor(Date.now() / 1000);
+    const ts = this.nextTimestamp();
     frame[0] = CMD_SEND_TXT_MSG;
     frame[1] = 0x00;
     frame[2] = 0x00;
@@ -203,6 +215,12 @@ export abstract class GattBbsTransport implements BbsTransport {
     frame.set(pk.subarray(0, 6), 7);
     frame.set(txtBytes, 13);
     return frame;
+  }
+
+  /** The BBS takes a repeated timestamp for a retry and does not answer it, so each one is later. */
+  private nextTimestamp(): number {
+    this.lastTimestamp = Math.max(Math.floor(Date.now() / 1000), this.lastTimestamp + 1);
+    return this.lastTimestamp;
   }
 
   private emitLine(line: string, fromPk: string): void {

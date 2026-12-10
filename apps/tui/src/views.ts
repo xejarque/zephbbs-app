@@ -84,7 +84,7 @@ const boards: ResourceView = {
       key: 'p',
       label: 'post',
       needsRow: true,
-      prompts: ['post> '],
+      prompts: ['Your message'],
       async run(client, row, [message]) {
         if (!message?.trim()) return null;
         const seq = await client.postBoard(Number(row!.id), message.trim());
@@ -122,8 +122,8 @@ const boards: ResourceView = {
         key: 'd',
         label: t('delete post'),
         needsRow: false,
-        prompts: [t('post number> ')],
-        confirmation: ([id]) => t('Delete post #{id} from {board}? (y/N) ', {
+        prompts: [t('Post number')],
+        confirmation: ([id]) => t('Delete post #{id} from {board}? (y/N)', {
           id: selectedPost(id).seq,
           board: row.cells[1]!,
         }),
@@ -173,7 +173,7 @@ const mail: ResourceView = {
       key: 'n',
       label: 'new',
       needsRow: false,
-      prompts: ['to> ', 'message> '],
+      prompts: ['To (user)', 'Message'],
       async run(client, _row, [target, message]) {
         if (!target?.trim() || !message?.trim()) return null;
         const id = await client.sendMail(target.trim(), message.trim());
@@ -184,7 +184,7 @@ const mail: ResourceView = {
       key: 'd',
       label: 'delete',
       needsRow: true,
-      prompts: ['delete this mail? (y/N) '],
+      prompts: ['Delete this mail? (y/N)'],
       async run(client, row, [answer]) {
         if (!isYes(answer)) return null;
         await client.deleteMail(Number(row!.id));
@@ -236,7 +236,7 @@ const media: ResourceView = {
       key: 'd',
       label: 'delete',
       needsRow: true,
-      prompts: ['delete this item? (y/N) '],
+      prompts: ['Delete this item? (y/N)'],
       async run(client, row, [answer]) {
         if (!isYes(answer)) return null;
         await client.mediaDelete(Number(row!.id));

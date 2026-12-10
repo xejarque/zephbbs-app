@@ -1,55 +1,157 @@
-# zephbbs-tui
+# ZBBS · cliente de terminal
 
-Cliente de terminal retro (verde fosforo, navegacion tipo k9s) para ZephBBS.
-Bun + TypeScript + [OpenTUI](https://github.com/sst/opentui). Reutiliza `packages/bbs-core`
-(protocolo y cliente); solo el transport BLE es propio (`src/noble-ble-transport.ts`, noble).
+Una BBS retro por radio LoRa, desde tu terminal: tablones, correo, boletines y arte ANSI a través de la
+malla [MeshCore](https://meshcore.co.uk), sin Internet.
 
-## Uso
-
-```sh
-cd apps/tui
-bun install
-bun run start:mock                  # contra el BBS simulado, sin hardware
-bun run start                       # BLE real: escanea, elige Companion, conecta
-bun run src/main.ts --device Zeph --bbs Repeater   # filtros por nombre
-bun run src/main.ts --lang en       # fuerza el idioma (es | en)
-bun test && bun run typecheck
+```
+ ███████╗██████╗ ██████╗ ███████╗    Nodo:     V43-Repeater [open]
+ ╚══███╔╝██╔══██╗██╔══██╗██╔════╝    Enlace:   ble-nus · conectado
+   ███╔╝ ██████╔╝██████╔╝███████╗    Correo:   1 sin leer
+  ███╔╝  ██╔══██╗██╔══██╗╚════██║    Tablones: 2
+ ███████╗██████╔╝██████╔╝███████║    Radio:    SNR 8.5 dB  RSSI -79
+ ╚══════╝╚═════╝ ╚═════╝ ╚══════╝    Batería:  4.12 V
+     ZephCore  ·  LoRa mesh          Activo:   30m · 5 vecinos
+╭───────────────────────────────── inicio · 8 ─────────────────────────────────╮
+│                                                                              │
+│   ▸ 1   Tablones     Tablones de mensajes: leer y publicar                   │
+│     2   Boletines    Avisos oficiales y normas del BBS                       │
+│     3   Correo       Correo privado: leer, enviar, borrar                    │
+│     4   Medios       Galería de arte ANSI y medios                           │
+│     5   Datos        Tiempo, actividad solar y noticias                      │
+│     6   Récords      Salón de la fama: mejores puntuaciones                  │
+│     7   Usuarios     Usuarios registrados del BBS                            │
+│     8   Ajustes      Ajustes: idioma y preferencias                          │
+╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-En macOS la terminal necesita permiso de Bluetooth (Ajustes > Privacidad y seguridad > Bluetooth).
+## Instalación
 
-## Idioma y ajustes
+Necesitas [Git](https://git-scm.com) y [Bun](https://bun.sh).
 
-La interfaz esta en espanol e ingles. Se cambia desde la app: menu de inicio, tecla `9`
-(o `:ajustes`) y se elige Automatico / Espanol / English con `Enter`. Se aplica al instante y se
-guarda en `~/.config/zephbbs-tui/config.json` (`$XDG_CONFIG_HOME` o `$ZEPHBBS_CONFIG` lo cambian).
+**1. Instala Bun** (si no lo tienes)
 
-Orden de prioridad al arrancar: `--lang es|en`, la variable `ZEPHBBS_LANG`, lo guardado en Ajustes,
-`LC_ALL` / `LC_MESSAGES` / `LANG` (si son un idioma real, no `C`/`POSIX`), el idioma de macOS
-(`AppleLanguages`) y, si no se detecta nada, espanol. Otros idiomas caen a ingles. `--lang` y
-`ZEPHBBS_LANG` mandan siempre sobre lo guardado (la app lo avisa al cambiar el idioma).
+```sh
+# macOS y Linux
+curl -fsSL https://bun.sh/install | bash
 
-Las vistas aceptan nombre en ambos idiomas (`:correo` o `:mail`, `:tablones` o `:boards`, `:inicio`...).
-Para anadir textos: se envuelven con `t('English text')` y se agrega su traduccion en `src/i18n.ts`;
-`src/i18n.test.ts` falla si falta alguna.
+# Windows (PowerShell)
+powershell -c "irm bun.sh/install.ps1 | iex"
+```
 
-## Teclas
+**2. Descarga e instala**
 
-| Tecla | Accion |
+```sh
+git clone https://github.com/xejarque/zephbbs-cli.git
+cd zephbbs-cli
+bun run setup
+```
+
+**3. Pruébalo sin hardware**
+
+```sh
+bun run demo
+```
+
+**4. Conéctate a una BBS real**
+
+```sh
+bun start
+```
+
+Para actualizar: `git pull && bun run setup`.
+
+## Qué necesitas para usarlo por radio
+
+| Pieza | Para qué |
 |---|---|
-| `↑`/`↓` o `j`/`k`, `Home`/`End` o `g`/`G`, PgUp/PgDn | mover / desplazar al leer |
-| `→` o `Enter` / `←` o `Esc` | abrir / volver (como k9s) |
-| `1`-`9` (en el menu) | ir directo a esa seccion |
-| `:menu` | volver al menu de inicio |
-| `:vista` | cambiar de vista: `boards`, `bulletins`, `mail`, `media`, `feeds`, `hof`, `users`, `settings` |
-| `/texto` | filtrar filas (`Esc` limpia) |
-| `r`, `?`, `q` | refrescar, ayuda, salir |
-| segun vista | `p` postear (boards), `n` nuevo mail, `d` borrar (mail, media) |
+| Un **Companion MeshCore con Bluetooth** | Es tu radio: el ordenador habla con él por BLE |
+| Un **repetidor con la BBS activada** (firmware ZephtaCore) al alcance | Es el servidor de la BBS |
 
-## Estructura
+Ambos tienen que usar los mismos parámetros de radio (frecuencia, ancho de banda, SF y CR).
 
-- `src/i18n.ts` traducciones (`t()`), deteccion de idioma
-- `src/app.ts` layout, teclado y prompt de una linea (comandos, filtro, argumentos de acciones)
-- `src/views.ts` vistas de datos y sus acciones; para anadir una, solo hay que anadirla a `VIEWS`
-- `src/ble-session.ts` escaneo, eleccion de dispositivo y contacto del repetidor
-- `src/noble-ble-transport.ts` transport BLE de escritorio sobre `GattBbsTransport`
+### Preparar el repetidor
+
+En la consola serie del repetidor:
+
+```
+set name ZBBS Casa
+mc.bbs.enable on
+advert
+```
+
+> **El nombre debe contener `ZBBS`.** El cliente solo lista esas BBS (así descarta otros nodos de la malla).
+
+La BBS aparece como un contacto propio, `<nombre del repetidor> BBS`. Los administradores del repetidor
+son también SysOp de la BBS.
+
+## Cómo se usa
+
+1. `bun start` busca tu Companion (si hay varios, eliges uno).
+2. Aparece la lista de BBS, que se va rellenando sola. Los puntos indican lo cerca que está:
+   `●●●` enlace directo, `●●○` uno o dos saltos, `●○○` más lejos.
+3. Elige con las flechas y pulsa `Enter`. Oirás el módem mientras conecta.
+4. Navega por el menú.
+
+### Teclas
+
+| Tecla | Acción |
+|---|---|
+| `↑` `↓` o `j` `k` | Moverse y desplazarse al leer |
+| `Enter` o `→` | Abrir |
+| `Esc` o `←` | Volver (o dejar de esperar una respuesta) |
+| `1`–`8` | En el menú, ir directo a una sección |
+| `p` | Publicar en el tablón seleccionado |
+| `n` | Escribir un correo |
+| `d` | Borrar (correo, medios y, si eres SysOp, publicaciones) |
+| `/` | Filtrar la lista |
+| `:` | Ir a una vista (`:correo`, `:tablones`, `:menu`…) |
+| `r` | Refrescar |
+| `?` | Ayuda |
+| `q` | Salir |
+
+### Opciones
+
+Se pasan después de `bun start`:
+
+| Opción | Efecto |
+|---|---|
+| `--mute` | Sin sonidos |
+| `--lang es\|en` | Idioma (por defecto, el del sistema) |
+| `--device <nombre>` | Conectar a ese Companion sin preguntar |
+| `--bbs <nombre>` | Llamar directamente a esa BBS |
+| `--mock` | Modo demostración |
+| `--help` | Ayuda |
+
+Ejemplo: `bun start --bbs "ZBBS Casa" --mute`
+
+El idioma también se cambia dentro de la app, en **Ajustes**.
+
+## Compatibilidad
+
+| Sistema | Estado | Notas |
+|---|---|---|
+| macOS | Probado | Da permiso de Bluetooth a tu terminal: *Ajustes → Privacidad y seguridad → Bluetooth* |
+| Linux | Sin probar | Suele requerir `sudo apt install bluez libbluetooth-dev libudev-dev` y `sudo setcap cap_net_raw+eip $(readlink -f $(which bun))`. Sonido con `paplay` o `aplay` |
+| Windows 10/11 | Sin probar | Necesita un adaptador Bluetooth LE. Usa Windows Terminal |
+
+## Solución de problemas
+
+| Problema | Qué mirar |
+|---|---|
+| No encuentra ningún Companion | Bluetooth encendido, permiso concedido y el Companion **no** conectado al móvil u otro programa |
+| No aparece ninguna BBS | El nombre contiene `ZBBS`, `mc.bbs.enable` está en `on` y has mandado `advert` desde el repetidor |
+| `NO CARRIER` | La BBS no contesta: acércate, comprueba los parámetros de radio y pulsa `Enter` para reintentar |
+| Va lento | Es normal: LoRa envía muy pocos datos por segundo |
+| No suena | Revisa el volumen; en Linux instala `pulseaudio-utils` o `alsa-utils` |
+
+## Desarrollo
+
+```sh
+bun run test        # tests
+bun run typecheck   # tipos
+```
+
+- `apps/tui/` la interfaz de terminal (Bun, TypeScript y [OpenTUI](https://github.com/sst/opentui))
+- `packages/bbs-core/` el protocolo `@B1:` y el cliente de la BBS
+
+Los textos se escriben en inglés con `t('…')` y se traducen en `apps/tui/src/i18n.ts`.

@@ -77,7 +77,7 @@ describe('navigation', () => {
     await t.type(':mail');
     t.mockInput.pressEnter();
     const frame = await t.frame();
-    expect(frame).toContain('mail(all)');
+    expect(frame).toContain('mail ·');
     expect(frame).toContain('SysOp');
     await t.type(':q');
     t.mockInput.pressEnter();
@@ -140,9 +140,9 @@ describe('home menu', () => {
   test('lists every destination with its description', async () => {
     const t = await boots({ startView: 'menu' });
     const frame = await t.frame();
-    expect(frame).toContain('menu(all)[8]');
+    expect(frame).toContain('menu · 8');
     for (const name of ['boards', 'bulletins', 'mail', 'media', 'feeds', 'hof', 'users', 'settings']) {
-      expect(frame).toContain(name);
+      expect(frame.toLowerCase()).toContain(name);
     }
     expect(frame).toContain('Message boards: read and post');
   });
@@ -153,9 +153,9 @@ describe('home menu', () => {
     t.mockInput.pressArrow('down');
     t.mockInput.pressArrow('down');
     t.mockInput.pressEnter();
-    expect(await t.frame()).toContain('mail(all)');
+    expect(await t.frame()).toContain('mail ·');
     t.mockInput.pressEscape();
-    expect(await t.frame()).toContain('menu(all)');
+    expect(await t.frame()).toContain('menu ·');
   });
 
   test('number keys jump straight to a destination', async () => {
@@ -163,7 +163,7 @@ describe('home menu', () => {
     await t.frame();
     await t.type('6');
     const frame = await t.frame();
-    expect(frame).toContain('hof(all)');
+    expect(frame).toContain('hof ·');
     expect(frame).toContain('EA3ZEP');
   });
 
@@ -172,7 +172,7 @@ describe('home menu', () => {
     await t.frame();
     await t.type(':menu');
     t.mockInput.pressEnter();
-    expect(await t.frame()).toContain('menu(all)');
+    expect(await t.frame()).toContain('menu ·');
   });
 });
 
@@ -234,7 +234,8 @@ describe('actions', () => {
     await t.type('p');
     await t.type('hello from the tui');
     t.mockInput.pressEnter();
-    await t.frame();
+    expect(await t.frame()).toContain('posted #3 to general');
+    t.mockInput.pressEnter(); // closes the notice
     t.mockInput.pressEnter();
     expect(await t.frame()).toContain('hello from the tui');
   });
@@ -251,6 +252,8 @@ describe('actions', () => {
     t.mockInput.pressEnter();
     await t.type('73 from terminal');
     t.mockInput.pressEnter();
+    await t.frame();
+    t.mockInput.pressEscape(); // closes the notice
     const sent = await t.frame();
     expect(sent).toContain('73 from terminal');
 
@@ -271,6 +274,105 @@ describe('actions', () => {
     const frame = await t.frame();
     expect(frame).toContain('cancelled');
     expect(frame).toContain('73! Companion');
+  });
+});
+
+describe('popups', () => {
+  const rowOf = (frame: string, needle: string) => frame.split('\n').findIndex((l) => l.includes(needle));
+  /** The terminal in these tests is 28 rows tall. */
+  const expectCentred = (frame: string, needle: string) => {
+    const row = rowOf(frame, needle);
+    expect(row).toBeGreaterThan(8);
+    expect(row).toBeLessThan(20);
+    expect(frame.split('\n')[row]).toContain('║');
+  };
+
+  test('typing happens in a box in the middle of the screen', async () => {
+    const t = await boots();
+    await t.frame();
+    await t.type('p');
+    await t.type('hola mundo');
+    const frame = await t.frame();
+    expectCentred(frame, 'hola mundo');
+    expect(frame).toContain('Your message');
+    expect(frame).toContain('enter accept · esc cancel');
+    t.mockInput.pressEscape();
+    expect(await t.frame()).not.toContain('Your message');
+  });
+
+  test('a long message wraps inside the box', async () => {
+    const t = await boots();
+    await t.frame();
+    await t.type('p');
+    await t.type(`${'a'.repeat(60)}THE-END`);
+    const frame = await t.frame();
+    expectCentred(frame, 'THE-END');
+  });
+
+  test('the result is shown in the middle and enter only closes it', async () => {
+    const t = await boots();
+    await t.frame();
+    await t.type('p');
+    await t.type('hello');
+    t.mockInput.pressEnter();
+    const done = await t.frame();
+    expectCentred(done, 'posted #3 to general');
+    expect(done).toContain('✓');
+    t.mockInput.pressEnter();
+    const closed = await t.frame();
+    expect(closed).not.toContain('press a key to close');
+    expect(closed).toContain('general');
+  });
+
+  test('errors are shown in the middle until a key is pressed', async () => {
+    const t = await boots();
+    await t.frame();
+    await t.type(':nope');
+    t.mockInput.pressEnter();
+    expectCentred(await t.frame(), 'unknown view: nope');
+    t.mockInput.pressEscape();
+    expect(await t.frame()).not.toContain('press a key to close');
+  });
+});
+
+describe('loading over a slow radio', () => {
+  const slow = () => new MockTransport({ latencyMs: 250 });
+  const answer = () => Bun.sleep(900);
+
+  test('switching view shows a spinner instead of the previous rows', async () => {
+    const t = await boots({ transport: slow() });
+    await t.type(':mail');
+    t.mockInput.pressEnter();
+    const waiting = await t.frame();
+    expect(waiting).toContain('loading mail…');
+    expect(waiting).not.toContain('general');
+    await answer();
+    expect(await t.frame()).toContain('73! Companion');
+  });
+
+  test('opening a board shows a spinner until the posts arrive', async () => {
+    const t = await boots({ transport: slow() });
+    t.mockInput.pressEnter();
+    expect(await t.frame()).toContain('reading…');
+    await answer();
+    expect(await t.frame()).toContain('Welcome to ZephCore Repeater BBS!');
+  });
+
+  test('esc stops waiting and the late answer is ignored', async () => {
+    const t = await boots({ transport: slow() });
+    t.mockInput.pressEnter();
+    await t.frame();
+    t.mockInput.pressEscape();
+    await answer();
+    const frame = await t.frame();
+    expect(frame).toContain('general');
+    expect(frame).not.toContain('Welcome to ZephCore');
+  });
+
+  test('a filter without matches says so', async () => {
+    const t = await boots();
+    await t.type('/zzzz');
+    expect(await t.frame()).toContain('Nothing matches the filter.');
   });
 });
 
@@ -315,7 +417,7 @@ describe('spanish interface', () => {
   test('translates the header, menu and hints', async () => {
     const t = await boots({ startView: 'menu', locale: 'es' });
     const frame = await t.frame();
-    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio(todos)[8]', 'ajustes', 'tablones', 'Tablones de mensajes: leer y publicar', '<enter>  Abrir', 'IR A', 'DESCRIPCIÓN']) {
+    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio · 8', 'Ajustes', 'Tablones', 'Tablones de mensajes: leer y publicar', '<enter> Abrir']) {
       expect(frame).toContain(text);
     }
     expect(frame).toContain('1 sin leer');
@@ -327,8 +429,8 @@ describe('spanish interface', () => {
     await t.type(':correo');
     t.mockInput.pressEnter();
     const frame = await t.frame();
-    expect(frame).toContain('correo(todos)[2]');
-    expect(frame).toContain('<n>      nuevo');
+    expect(frame).toContain('correo · 2');
+    expect(frame).toContain('<n> nuevo');
     expect(frame).toContain('<correo>');
   });
 
@@ -337,14 +439,14 @@ describe('spanish interface', () => {
     await t.frame();
     await t.type(':mail');
     t.mockInput.pressEnter();
-    expect(await t.frame()).toContain('correo(todos)');
+    expect(await t.frame()).toContain('correo ·');
   });
 
   test('prompts, confirmations and statuses are translated', async () => {
     const t = await boots({ locale: 'es' });
     await t.frame();
     await t.type('p');
-    expect(await t.frame()).toContain('publicar> ');
+    expect(await t.frame()).toContain('Tu mensaje');
     await t.type('hola');
     t.mockInput.pressEnter();
     expect(await t.frame()).toContain('publicado #3 en general');
@@ -353,7 +455,7 @@ describe('spanish interface', () => {
     t.mockInput.pressEnter();
     await t.frame();
     await t.type('d');
-    expect(await t.frame()).toContain('¿borrar este correo? (s/N)');
+    expect(await t.frame()).toContain('¿Borrar este correo? (s/N)');
     await t.type('s');
     t.mockInput.pressEnter();
     expect(await t.frame()).toContain('borrado');
@@ -461,6 +563,7 @@ describe('message headers', () => {
     await t.type(Array.from({ length: 40 }, (_, i) => `palabra${i}`).join(' '));
     t.mockInput.pressEnter();
     await t.frame();
+    t.mockInput.pressEnter(); // closes the notice
     t.mockInput.pressEnter();
     const lines = (await t.frame()).split('\n');
     const wrapped = lines.filter((l) => l.includes('│ palabra') || l.includes('│ ') && /palabra\d+/.test(l));
@@ -474,7 +577,7 @@ describe('settings', () => {
     await t.frame();
     await t.type('8');
     const frame = await t.frame();
-    expect(frame).toContain('settings(all)[3]');
+    expect(frame).toContain('settings · 3');
     expect(frame).toContain('Language');
     expect(frame).toContain('Auto (system: English)');
     expect(frame).toContain('Español');
@@ -487,7 +590,7 @@ describe('settings', () => {
     t.mockInput.pressArrow('down');
     t.mockInput.pressEnter();
     const frame = await t.frame();
-    expect(frame).toContain('ajustes(todos)[3]');
+    expect(frame).toContain('ajustes · 3');
     expect(frame).toContain('Idioma');
     expect(frame).toContain('Nodo:');
     expect(frame).toContain('idioma cambiado a Español');
@@ -503,7 +606,7 @@ describe('settings', () => {
     t.mockInput.pressArrow('up');
     t.mockInput.pressEnter();
     const frame = await t.frame();
-    expect(frame).toContain('settings(all)');
+    expect(frame).toContain('settings ·');
     expect(frame).toContain('language set to English');
     expect(frame.split('\n').find((l) => l.includes('●'))).toContain('Auto (system: English)');
     expect(JSON.parse(readFileSync(t.configPath, 'utf8'))).toEqual({ language: 'auto' });
@@ -519,7 +622,7 @@ describe('settings', () => {
     await t.frame();
     t.mockInput.pressEscape();
     const menu = await t.frame();
-    expect(menu).toContain('inicio(todos)[8]');
+    expect(menu).toContain('inicio · 8');
     expect(menu).toContain('Tablones de mensajes: leer y publicar');
     expect(menu).toContain('Ajustes: idioma y preferencias');
   });

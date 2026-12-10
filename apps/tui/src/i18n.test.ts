@@ -90,7 +90,6 @@ describe('translation coverage', () => {
       ...views.flatMap((v) => [v.name, v.description, ...v.columns.map((c) => c.title)]),
       ...views.flatMap((v) => (v.actions ?? []).flatMap((a) => [a.label, ...a.prompts])),
       ...BASE_HINTS.map(([, label]) => label),
-      'all',
       'connected',
       'connecting',
       'disconnected',
