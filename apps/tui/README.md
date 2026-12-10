@@ -101,7 +101,7 @@ son también SysOp de la BBS.
 | `Esc` o `←` | Volver (o dejar de esperar una respuesta) |
 | `1`–`8` | En el menú, ir directo a una sección |
 | `p` | Publicar en el tablón seleccionado |
-| `n` | Escribir un correo |
+| `n` | Escribir un correo (sugiere usuarios: `↑` `↓` para elegir, `Tab` para completar) |
 | `d` | Borrar (correo, medios y, si eres SysOp, publicaciones) |
 | `/` | Filtrar la lista |
 | `:` | Ir a una vista (`:correo`, `:tablones`, `:menu`…) |

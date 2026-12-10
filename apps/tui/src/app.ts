@@ -10,6 +10,7 @@ import { menuLines } from './menu-render.ts';
 import { type InputPrompt, Popup, busyView, inputView, noticeView } from './popup.ts';
 import { keepPlaying, play } from './sound.ts';
 import { SPLASH_MS, splashScreen } from './splash.ts';
+import { type Suggestions, completion, moveHighlight } from './suggestions.ts';
 import { contentWidth, fit, formatRow } from './text.ts';
 import { theme } from './theme.ts';
 import { type Detail, MENU_VIEW, type ResourceView, type Row, VIEWS, type ViewAction, findView } from './views.ts';
@@ -276,13 +277,27 @@ export class App {
       void this.runAction(action, row, answers);
       return;
     }
+    const suggest = action.suggestions?.[answers.length];
     this.openPrompt({
       title: t(action.label),
       label: t(label),
       buffer: '',
+      suggestions: suggest ? this.loadSuggestions(suggest) : undefined,
       onSubmit: (value) => this.collectAnswers(action, row, [...answers, value]),
       onCancel: () => this.setStatus(t('cancelled'), 'info'),
     });
+  }
+
+  /** Starts empty and fills in when the BBS answers; if it can't, the user just types. */
+  private loadSuggestions(load: (client: BbsClient) => Promise<string[]>): Suggestions {
+    const suggestions: Suggestions = { options: null, highlighted: 0 };
+    void load(this.client)
+      .catch(() => [])
+      .then((options) => {
+        suggestions.options = options;
+        this.render();
+      });
+    return suggestions;
   }
 
   private async runAction(action: ViewAction, row: Row | undefined, answers: string[]): Promise<void> {
@@ -350,14 +365,22 @@ export class App {
       prompt.onCancel?.();
     } else if (key.name === 'return') {
       this.closePrompt();
-      prompt.onSubmit(prompt.buffer);
+      prompt.onSubmit(completion(prompt.suggestions, prompt.buffer));
+    } else if (key.name === 'tab') {
+      this.typeInto(prompt, completion(prompt.suggestions, prompt.buffer));
+    } else if (prompt.suggestions && (key.name === 'up' || key.name === 'down')) {
+      moveHighlight(prompt.suggestions, prompt.buffer, key.name === 'up' ? -1 : 1);
     } else if (key.name === 'backspace') {
-      prompt.buffer = prompt.buffer.slice(0, -1);
-      prompt.onChange?.(prompt.buffer);
+      this.typeInto(prompt, prompt.buffer.slice(0, -1));
     } else if (key.sequence && key.sequence.length === 1 && !key.ctrl && !key.meta) {
-      prompt.buffer += key.sequence;
-      prompt.onChange?.(prompt.buffer);
+      this.typeInto(prompt, prompt.buffer + key.sequence);
     }
+  }
+
+  private typeInto(prompt: Prompt, value: string): void {
+    prompt.buffer = value;
+    if (prompt.suggestions) prompt.suggestions.highlighted = 0;
+    prompt.onChange?.(value);
   }
 
   private onNormalKey(key: KeyEvent): void {

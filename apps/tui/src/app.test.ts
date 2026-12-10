@@ -376,6 +376,24 @@ describe('loading over a slow radio', () => {
   });
 });
 
+describe('writing mail', () => {
+  test('suggests users and enter takes the highlighted one', async () => {
+    const t = await boots({ startView: 'mail' });
+    await t.frame();
+    await t.type('n');
+    const open = await t.frame();
+    expect(open).toContain('SysOp');
+    expect(open).toContain('tab complete');
+    await t.type('ea3');
+    expect(await t.frame()).toContain('▸ EA3ZEP');
+    t.mockInput.pressEnter();
+    await t.frame();
+    await t.type('hi');
+    t.mockInput.pressEnter();
+    expect(await t.frame()).toContain('sent to EA3ZEP');
+  });
+});
+
 describe('other views', () => {
   test('media opens ANSI art', async () => {
     const t = await boots();

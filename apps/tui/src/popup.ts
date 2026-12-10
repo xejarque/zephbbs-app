@@ -1,11 +1,13 @@
 import { BoxRenderable, type CliRenderer, TextRenderable } from '@opentui/core';
 import { type Line, center, spinner, toStyled } from './full-screen.ts';
 import { t } from './i18n.ts';
+import { type Suggestions, matching } from './suggestions.ts';
 import { wrap } from './text.ts';
 import { theme } from './theme.ts';
 
 const MAX_WIDTH = 64;
 const MAX_FIELD_ROWS = 5;
+const MAX_SUGGESTIONS = 6;
 const FRAME_MS = 90;
 const CURSOR_BLINK_FRAMES = 6;
 
@@ -22,6 +24,7 @@ export interface InputPrompt {
   label: string;
   buffer: string;
   placement?: PopupView['placement'];
+  suggestions?: Suggestions;
 }
 
 /** A framed box with a drop shadow floating over the app; it redraws itself while visible. */
@@ -109,6 +112,19 @@ function field(text: string, width: number): Line[] {
   ];
 }
 
+/** The matches under the field, scrolled so the highlighted one stays in sight. */
+function suggestionLines({ options, highlighted }: Suggestions, typed: string, frame: number, width: number): Line[] {
+  if (!options) return [[[`  ${spinner(frame)}  `, theme.amber], [t('Looking up users…'), theme.dim]]];
+  const matches = matching(options, typed);
+  if (matches.length === 0) return [[[`  ${t('No user matches; it will be sent as typed.')}`, theme.dim]]];
+  const first = Math.max(0, highlighted - MAX_SUGGESTIONS + 1);
+  return matches.slice(first, first + MAX_SUGGESTIONS).map((name, i): Line =>
+    first + i === highlighted
+      ? [['  ', theme.panel], [` ▸ ${name}`.padEnd(width - 4), theme.selectedFg, theme.selectedBg]]
+      : [[`     ${name}`, theme.value]],
+  );
+}
+
 export function inputView(prompt: InputPrompt): PopupView {
   return {
     title: ` ${prompt.title} `,
@@ -120,8 +136,9 @@ export function inputView(prompt: InputPrompt): PopupView {
         [],
         ...wrap(prompt.label, width - 4).map((row): Line => [[`  ${row}`, theme.value]]),
         ...field(prompt.buffer + cursor, width - 8),
+        ...(prompt.suggestions ? suggestionLines(prompt.suggestions, prompt.buffer, frame, width) : []),
         [],
-        center([[t('enter accept · esc cancel'), theme.dim]], width),
+        center([[prompt.suggestions ? t('↑↓ choose · tab complete · enter accept · esc cancel') : t('enter accept · esc cancel'), theme.dim]], width),
       ];
     },
   };

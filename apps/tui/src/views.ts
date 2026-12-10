@@ -52,6 +52,8 @@ export interface ViewAction {
   needsRow: boolean;
   /** One prompt per answer collected before `run`; empty means run immediately. */
   prompts: string[];
+  /** Autocomplete values for the prompt at the same position. */
+  suggestions?: (((client: BbsClient) => Promise<string[]>) | undefined)[];
   confirmation?: (answers: string[]) => string;
   /** Returns the (already translated) status message, or null when the user cancelled. */
   run(client: BbsClient, row: Row | undefined, answers: string[]): Promise<string | null>;
@@ -174,6 +176,7 @@ const mail: ResourceView = {
       label: 'new',
       needsRow: false,
       prompts: ['To (user)', 'Message'],
+      suggestions: [async (client) => (await client.listUsers()).map((u) => u.handle)],
       async run(client, _row, [target, message]) {
         if (!target?.trim() || !message?.trim()) return null;
         const id = await client.sendMail(target.trim(), message.trim());
