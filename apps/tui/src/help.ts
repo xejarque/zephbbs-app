@@ -14,6 +14,7 @@ export function helpDetail(): Detail {
       t('  Enter, right    open the selected row'),
       t('  Esc, left       go back'),
       t('  r               refresh'),
+      t('  m               load more'),
       '',
       t('PROMPTS'),
       t('  :name           switch view (see below)'),

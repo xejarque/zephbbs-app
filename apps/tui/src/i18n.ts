@@ -154,6 +154,12 @@ const ES: Record<string, string> = {
   VIEWS: 'VISTAS',
   'Each view lists its own actions in the key bar at the top (post, new mail, delete...).':
     'Cada vista muestra sus propias acciones en la barra de atajos superior (publicar, nuevo correo, borrar...).',
+  // paging
+  'load more': 'ver más',
+  'reading more…': 'leyendo más…',
+  'reading page {page} of {total}…': 'leyendo página {page} de {total}…',
+  'could not read everything (m to retry): {message}': 'no se pudo leer todo (m para reintentar): {message}',
+  '  m               load more': '  m                  ver más',
   // cli
   'route unknown': 'ruta desconocida',
   'just now': 'ahora mismo',

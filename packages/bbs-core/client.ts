@@ -489,16 +489,20 @@ export class BbsClient {
   }
 
   async listBulletins(page = 1): Promise<BbsBulletinSummary[]> {
+    return (await this.listBulletinsPage(page)).entries;
+  }
+
+  async listBulletinsPage(page = 1): Promise<{ page: number; totalPages: number; entries: BbsBulletinSummary[] }> {
     const res = await this.requireOk('LIST', `bulletins:${page}`);
-    if (!res.payload) return [];
-    return res.payload.split('|').map((item) => {
+    const entries = res.payload ? res.payload.split('|').map((item) => {
       const parts = item.split(':');
       return {
         id: Number(parts[0] ?? 0),
         key: parts[1] ?? '',
         title: parts.slice(2).join(':'),
       };
-    });
+    }) : [];
+    return { page: res.page, totalPages: res.totalPages, entries };
   }
 
   async readBulletin(id: number): Promise<BbsBulletinDetail> {
@@ -557,9 +561,12 @@ export class BbsClient {
   }
 
   async listUsers(page = 1): Promise<BbsUserSummary[]> {
+    return (await this.listUsersPage(page)).entries;
+  }
+
+  async listUsersPage(page = 1): Promise<{ page: number; totalPages: number; entries: BbsUserSummary[] }> {
     const res = await this.requireOk('LIST', `users:${page}`);
-    if (!res.payload) return [];
-    return res.payload.split('|').map((item) => {
+    const entries = res.payload ? res.payload.split('|').map((item) => {
       const colon = item.indexOf(':');
       const handle = colon >= 0 ? item.slice(0, colon) : item;
       const role = colon >= 0 ? item.slice(colon + 1) : '-';
@@ -567,7 +574,8 @@ export class BbsClient {
         handle,
         isSysOp: role.trim().toLowerCase() === 's',
       };
-    });
+    }) : [];
+    return { page: res.page, totalPages: res.totalPages, entries };
   }
 
   async isSysOp(sendLine?: BbsTransport['sendLine']): Promise<boolean> {

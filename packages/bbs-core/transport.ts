@@ -322,8 +322,11 @@ export class MockTransport implements BbsTransport {
   private nodeName = 'V43-Repeater';
 
   private readonly mailPaging: boolean;
+  /** Board posts per reply; the firmware sends 2. Unlimited by default. */
+  private readonly postsPerPage: number;
 
-  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean; mailPaging?: boolean } = {}) {
+  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean; mailPaging?: boolean; postsPerPage?: number } = {}) {
+    this.postsPerPage = options.postsPerPage ?? Number.MAX_SAFE_INTEGER;
     this.mailPaging = options.mailPaging ?? false;
     if (this.mailPaging) {
       this.mail.unshift({ id: 8, unread: false, from: 'EA5RCA', text: 'Primera página, fixture' });
@@ -604,11 +607,17 @@ export class MockTransport implements BbsTransport {
           if (!b) {
             this.emitReply(false, seq, '0/0', 'NOT_FOUND');
           } else {
+            const total = Math.max(1, Math.ceil(b.posts.length / this.postsPerPage));
+            const page = Math.min(total, Math.max(1, Number(parts[4]) || 1));
+            const start = (page - 1) * this.postsPerPage;
             this.emitReply(
               true,
               seq,
-              '1/1',
-              b.posts.map((p) => `${p.seq}${p.pinned ? '*' : ''}@${p.author}:${p.text}`).join('|'),
+              `${page}/${total}`,
+              b.posts
+                .slice(start, start + this.postsPerPage)
+                .map((p) => `${p.seq}${p.pinned ? '*' : ''}@${p.author}:${p.text}`)
+                .join('|'),
             );
           }
         } else if (what === 'bulletin') {

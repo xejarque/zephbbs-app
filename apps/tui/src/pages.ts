@@ -1,0 +1,52 @@
+/** The BBS answers a couple of entries at a time (a LoRa packet is tiny), so lists come in pages. */
+export interface Page<T> {
+  totalPages: number;
+  entries: T[];
+}
+
+/** Told before asking for each further page; answering false stops the reading. */
+export type OnPage = (page: number, totalPages: number) => boolean;
+
+/** Everything read so far, and how to read on while there are pages left. */
+export interface Batch<T> {
+  entries: T[];
+  more?: (onPage: OnPage) => Promise<Batch<T>>;
+  /** Why reading stopped early, when the BBS failed halfway. */
+  failure?: string;
+}
+
+/** The BBS allows 12 requests per 30 s, so one go reads only this many pages. */
+export const PAGES_PER_BATCH = 5;
+
+export async function readPages<T>(
+  readPage: (page: number) => Promise<Page<T>>,
+  onPage: OnPage = () => true,
+  from = 1,
+  alreadyRead: T[] = [],
+): Promise<Batch<T>> {
+  const entries = [...alreadyRead];
+  const resumeAt = (page: number) => (next: OnPage) => readPages(readPage, next, page, entries);
+  let totalPages = from;
+  let page = from;
+  for (; page <= totalPages && page < from + PAGES_PER_BATCH; page++) {
+    if (page > from && !onPage(page, totalPages)) break;
+    try {
+      const reply = await readPage(page);
+      entries.push(...reply.entries);
+      totalPages = reply.totalPages;
+    } catch (err) {
+      // With nothing on screen yet this is a plain failure; later on, keep what was read.
+      if (page === 1) throw err;
+      return { entries, more: resumeAt(page), failure: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  return page <= totalPages ? { entries, more: resumeAt(page) } : { entries };
+}
+
+export function mapBatch<T, U>({ entries, more, failure }: Batch<T>, toItem: (entry: T) => U): Batch<U> {
+  return {
+    entries: entries.map(toItem),
+    failure,
+    more: more && (async (onPage) => mapBatch(await more(onPage), toItem)),
+  };
+}

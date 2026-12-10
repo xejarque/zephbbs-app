@@ -1,5 +1,6 @@
 import { StyledText, bg, fg } from '@opentui/core';
 import { clipLine, parseAnsi } from './ansi.ts';
+import { t } from './i18n.ts';
 import { wrap } from './text.ts';
 import { theme } from './theme.ts';
 import type { Detail, Message } from './views.ts';
@@ -30,6 +31,7 @@ export function layoutDetail(detail: Detail, width: number): StyledLine[] {
         ]);
       }
     });
+    if (detail.more) lines.push([], [{ text: ` ▼ m  ${t('load more')}`, fg: theme.key }]);
     return lines;
   }
   for (const text of wrap(detail.body ?? '', Math.max(10, width - 1))) {

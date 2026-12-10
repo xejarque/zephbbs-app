@@ -1,5 +1,6 @@
-import { type BbsClient, utf8Decode } from 'bbs-core';
+import { type BbsClient, type BbsPostItem, utf8Decode } from 'bbs-core';
 import { type Locale, getLocale, t } from './i18n.ts';
+import { type Batch, type OnPage, mapBatch, readPages } from './pages.ts';
 import { type LanguageChoice, chooseLanguage, isLanguageOverridden, languageChoice, systemLocale } from './settings.ts';
 import type { Column } from './text.ts';
 
@@ -25,6 +26,10 @@ export interface Detail {
   ansi?: boolean;
   messages?: Message[];
   actions?: ViewAction[];
+  /** Reads the following pages; the result holds everything read so far. */
+  more?: (onPage: OnPage) => Promise<Detail>;
+  /** Why reading stopped early, when the BBS failed halfway. */
+  failure?: string;
 }
 
 export interface Row {
@@ -66,11 +71,56 @@ export interface ResourceView {
   aliases: string[];
   columns: Column[];
   actions?: ViewAction[];
-  load(client: BbsClient): Promise<Row[]>;
-  open?(client: BbsClient, row: Row): Promise<Detail>;
+  load(client: BbsClient, onPage?: OnPage): Promise<Batch<Row>>;
+  open?(client: BbsClient, row: Row, onPage?: OnPage): Promise<Detail>;
 }
 
 const isYes = (answer: string | undefined): boolean => /^(y|yes|s|si|sí)$/i.test(answer?.trim() ?? '');
+
+function boardDetail(board: Row, posts: Batch<BbsPostItem>, sysOp: boolean): Detail {
+  const { entries, more, failure } = posts;
+  const boardName = board.cells[1]!;
+  const title = t('board / {name}', { name: boardName });
+  if (entries.length === 0) return { title, body: t('(empty board)') };
+  const detail: Detail = {
+    title,
+    messages: entries.map((p) => ({
+      badge: `#${p.seq}`,
+      author: `@${p.author}`,
+      flags: p.pinned ? [`★ ${t('pinned')}`] : [],
+      accent: p.pinned,
+      text: p.text,
+    })),
+    failure,
+    more: more && (async (onPage) => boardDetail(board, await more(onPage), sysOp)),
+  };
+  if (!sysOp) return detail;
+  const selectedPost = (input: string | undefined) => {
+    const id = input?.trim().replace(/^#/, '');
+    const post = entries.find((item) => String(item.seq) === id);
+    if (!post) throw new Error(t('Choose a post number shown in this board.'));
+    return post;
+  };
+  return {
+    ...detail,
+    actions: [{
+      key: 'd',
+      label: t('delete post'),
+      needsRow: false,
+      prompts: [t('Post number')],
+      confirmation: ([id]) => t('Delete post #{id} from {board}? (y/N)', {
+        id: selectedPost(id).seq,
+        board: boardName,
+      }),
+      async run(client, _row, [id, answer]) {
+        if (!isYes(answer)) return null;
+        const post = selectedPost(id);
+        await client.deleteBoardPost(Number(board.id), post.seq);
+        return t('post #{id} deleted', { id: post.seq });
+      },
+    }],
+  };
+}
 
 const boards: ResourceView = {
   name: 'boards',
@@ -96,47 +146,12 @@ const boards: ResourceView = {
   ],
   async load(client) {
     const items = await client.listBoards();
-    return items.map((b) => ({ id: b.id, cells: [String(b.id), b.name, String(b.postCount)] }));
+    return { entries: items.map((b) => ({ id: b.id, cells: [String(b.id), b.name, String(b.postCount)] })) };
   },
-  async open(client, row) {
-    const posts = await client.readBoard(Number(row.id));
-    const title = t('board / {name}', { name: row.cells[1]! });
-    if (posts.length === 0) return { title, body: t('(empty board)') };
-    const messages = posts.map((p) => ({
-      badge: `#${p.seq}`,
-      author: `@${p.author}`,
-      flags: p.pinned ? [`★ ${t('pinned')}`] : [],
-      accent: p.pinned,
-      text: p.text,
-    }));
-    const sysOp = await client.isSysOp().catch(() => false);
-    if (!sysOp) return { title, messages };
-    const selectedPost = (input: string | undefined) => {
-      const id = input?.trim().replace(/^#/, '');
-      const post = posts.find((item) => String(item.seq) === id);
-      if (!post) throw new Error(t('Choose a post number shown in this board.'));
-      return post;
-    };
-    return {
-      title,
-      messages,
-      actions: [{
-        key: 'd',
-        label: t('delete post'),
-        needsRow: false,
-        prompts: [t('Post number')],
-        confirmation: ([id]) => t('Delete post #{id} from {board}? (y/N)', {
-          id: selectedPost(id).seq,
-          board: row.cells[1]!,
-        }),
-        async run(client, _row, [id, answer]) {
-          if (!isYes(answer)) return null;
-          const post = selectedPost(id);
-          await client.deleteBoardPost(Number(row.id), post.seq);
-          return t('post #{id} deleted', { id: post.seq });
-        },
-      }],
-    };
+  async open(client, row, onPage) {
+    const posts = await readPages((page) => client.readBoardPage(Number(row.id), page), onPage);
+    const sysOp = posts.entries.length > 0 && (await client.isSysOp().catch(() => false));
+    return boardDetail(row, posts, sysOp);
   },
 };
 
@@ -149,9 +164,9 @@ const bulletins: ResourceView = {
     { title: 'KEY', width: 12 },
     { title: 'TITLE', width: 0 },
   ],
-  async load(client) {
-    const items = await client.listBulletins();
-    return items.map((b) => ({ id: b.id, cells: [String(b.id), b.key, b.title] }));
+  async load(client, onPage) {
+    const items = await readPages((page) => client.listBulletinsPage(page), onPage);
+    return mapBatch(items, (b) => ({ id: b.id, cells: [String(b.id), b.key, b.title] }));
   },
   async open(client, row) {
     const b = await client.readBulletin(Number(row.id));
@@ -176,7 +191,7 @@ const mail: ResourceView = {
       label: 'new',
       needsRow: false,
       prompts: ['To (user)', 'Message'],
-      suggestions: [async (client) => (await client.listUsers()).map((u) => u.handle)],
+      suggestions: [async (client) => (await readPages((page) => client.listUsersPage(page))).entries.map((u) => u.handle)],
       async run(client, _row, [target, message]) {
         if (!target?.trim() || !message?.trim()) return null;
         const id = await client.sendMail(target.trim(), message.trim());
@@ -195,9 +210,9 @@ const mail: ResourceView = {
       },
     },
   ],
-  async load(client) {
-    const items = await client.listMail();
-    return items.map((m) => ({
+  async load(client, onPage) {
+    const items = await readPages((page) => client.listMailPage(page), onPage);
+    return mapBatch(items, (m) => ({
       id: m.id,
       accent: m.unread,
       cells: [String(m.id), m.unread ? '*' : '', m.from, m.preview],
@@ -218,9 +233,9 @@ const users: ResourceView = {
     { title: 'HANDLE', width: 0 },
     { title: 'ROLE', width: 8 },
   ],
-  async load(client) {
-    const items = await client.listUsers();
-    return items.map((u) => ({ id: u.handle, cells: [u.handle, u.isSysOp ? t('SYSOP') : t('user')] }));
+  async load(client, onPage) {
+    const items = await readPages((page) => client.listUsersPage(page), onPage);
+    return mapBatch(items, (u) => ({ id: u.handle, cells: [u.handle, u.isSysOp ? t('SYSOP') : t('user')] }));
   },
 };
 
@@ -247,9 +262,12 @@ const media: ResourceView = {
       },
     },
   ],
-  async load(client) {
-    const items = await client.mediaList();
-    return items.map((m) => ({
+  async load(client, onPage) {
+    const items = await readPages(async (page) => {
+      const { totalPages, items } = await client.mediaListPage(page);
+      return { totalPages, entries: items };
+    }, onPage);
+    return mapBatch(items, (m) => ({
       id: m.id,
       cells: [String(m.id), m.kind, `${m.sizeBytes} B`, m.title],
     }));
@@ -311,7 +329,7 @@ const feeds: ResourceView = {
         detail: { title: t('feeds / news ({source})', { source: f.news.source }), body: h.title },
       });
     }
-    return rows;
+    return { entries: rows };
   },
 };
 
@@ -326,7 +344,7 @@ const hof: ResourceView = {
   ],
   async load(client) {
     const items = await client.listHof();
-    return items.map((e, i) => ({ id: e.handle, cells: [String(i + 1), e.handle, String(e.score)] }));
+    return { entries: items.map((e, i) => ({ id: e.handle, cells: [String(i + 1), e.handle, String(e.score)] })) };
   },
 };
 
@@ -354,7 +372,7 @@ const settings: ResourceView = {
   ],
   async load() {
     const current = languageChoice();
-    return LANGUAGE_CHOICES.map((choice) => ({
+    const entries = LANGUAGE_CHOICES.map((choice) => ({
       id: choice,
       accent: choice === current,
       onSelect: () => selectLanguage(choice),
@@ -366,6 +384,7 @@ const settings: ResourceView = {
           : LANGUAGE_NAMES[choice],
       ],
     }));
+    return { entries };
   },
 };
 
@@ -382,12 +401,13 @@ export const MENU_VIEW: ResourceView = {
     { title: 'DESCRIPTION', width: 0 },
   ],
   async load() {
-    return VIEWS.map((v, i) => ({
+    const entries = VIEWS.map((v, i) => ({
       id: v.name,
       target: v.name,
       hotkey: String(i + 1),
       cells: [`${i + 1}`, t(v.name), t(v.description)],
     }));
+    return { entries };
   },
 };
 

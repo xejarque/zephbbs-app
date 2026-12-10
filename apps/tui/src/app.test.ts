@@ -376,6 +376,46 @@ describe('loading over a slow radio', () => {
   });
 });
 
+describe('boards that span several pages', () => {
+  /** A BBS that sends one post per reply, with `extra` posts on top of the two it starts with. */
+  async function openLongBoard(extra: number) {
+    const transport = new MockTransport({ postsPerPage: 1 });
+    const writer = new BbsClient(transport);
+    await writer.connect();
+    for (let i = 1; i <= extra; i++) await writer.postBoard(1, `extra post ${i}`);
+    await writer.disconnect();
+    const t = await boots({ transport });
+    t.mockInput.pressEnter();
+    await t.frame();
+    return t;
+  }
+
+  const bottom = async (t: Awaited<ReturnType<typeof boots>>) => {
+    t.mockInput.pressKey('END');
+    return t.frame();
+  };
+
+  test('shows the posts from every page', async () => {
+    const t = await openLongBoard(2);
+    const frame = await bottom(t);
+    expect(frame).toContain('extra post 1');
+    expect(frame).toContain('extra post 2');
+  });
+
+  test('a long board offers the rest with m', async () => {
+    const t = await openLongBoard(5);
+    const first = await bottom(t);
+    expect(first).toContain('extra post 3');
+    expect(first).not.toContain('extra post 4');
+    expect(first).toContain('load more');
+    await t.type('m');
+    await t.frame();
+    const all = await bottom(t);
+    expect(all).toContain('extra post 5');
+    expect(all).not.toContain('load more');
+  });
+});
+
 describe('writing mail', () => {
   test('suggests users and enter takes the highlighted one', async () => {
     const t = await boots({ startView: 'mail' });

@@ -7,6 +7,7 @@ import { helpDetail } from './help.ts';
 import { hintBar } from './hint-bar.ts';
 import { t } from './i18n.ts';
 import { menuLines } from './menu-render.ts';
+import type { Batch, OnPage } from './pages.ts';
 import { type InputPrompt, Popup, busyView, inputView, noticeView } from './popup.ts';
 import { keepPlaying, play } from './sound.ts';
 import { SPLASH_MS, splashScreen } from './splash.ts';
@@ -57,6 +58,7 @@ export class App {
   private view: ResourceView = MENU_VIEW;
   private readonly history: ResourceView[] = [];
   private rows: Row[] = [];
+  private moreRows: Batch<Row>['more'];
   private filter = '';
   private selected = 0;
   private detail: Detail | null = null;
@@ -64,7 +66,7 @@ export class App {
   private actionRunning = false;
   private prompt: Prompt | null = null;
   /** What the radio is being asked for right now; the body shows a spinner meanwhile. */
-  private loading: { message: string; isDetail: boolean } | null = null;
+  private loading: { message: string; cancellable: boolean } | null = null;
   private loadFailed = false;
   private spinnerFrame = 0;
   private spinnerTimer: ReturnType<typeof setInterval> | null = null;
@@ -178,22 +180,74 @@ export class App {
     const token = ++this.loadToken;
     this.view = view;
     this.detail = null;
+    this.moreRows = undefined;
     this.loadFailed = false;
     const message = t('loading {name}…', { name: t(view.name) });
-    this.setLoading({ message, isDetail: false });
+    this.setLoading({ message, cancellable: false });
     this.setStatus(message, 'busy');
     try {
-      const rows = await view.load(this.client);
+      const batch = await view.load(this.client, this.pageProgress(token, false));
       if (token !== this.loadToken || this.stopped) return;
       this.setLoading(null);
-      this.rows = rows;
-      this.selected = Math.min(this.selected, Math.max(0, this.visibleRows().length - 1));
-      this.setStatus(t('{n} {name}', { n: rows.length, name: t(view.name) }), 'info');
+      this.showRows(batch);
     } catch (err) {
       if (token !== this.loadToken || this.stopped) return;
       this.setLoading(null);
       this.rows = [];
       this.loadFailed = true;
+      this.reportError(errorMessage(err));
+    }
+  }
+
+  private showRows({ entries, more, failure }: Batch<Row>): void {
+    this.rows = entries;
+    this.moreRows = more;
+    this.selected = Math.min(this.selected, Math.max(0, this.visibleRows().length - 1));
+    this.setStatus(t('{n} {name}', { n: entries.length, name: t(this.view.name) }), 'info');
+    this.reportPartialRead(failure);
+  }
+
+  private reportPartialRead(failure: string | undefined): void {
+    if (failure) this.reportError(t('could not read everything (m to retry): {message}', { message: failure }));
+  }
+
+  /** Shows which page is on its way, and stops the reading once nobody waits for it. */
+  private pageProgress(token: number, cancellable: boolean): OnPage {
+    return (page, total) => {
+      if (token !== this.loadToken || this.stopped) return false;
+      this.setLoading({ message: t('reading page {page} of {total}…', { page, total }), cancellable });
+      this.render();
+      return true;
+    };
+  }
+
+  private canReadMore(): boolean {
+    return !this.loading && Boolean(this.detail ? this.detail.more : this.moreRows);
+  }
+
+  private async readMore(): Promise<void> {
+    if (this.detail?.more) {
+      await this.extend(this.detail.more, (detail) => {
+        this.detail = detail;
+        this.reportPartialRead(detail.failure);
+      });
+    } else if (this.moreRows) {
+      await this.extend(this.moreRows, (batch) => this.showRows(batch));
+    }
+  }
+
+  /** Reads further pages; esc cancels and keeps what was already on screen. */
+  private async extend<T>(read: (onPage: OnPage) => Promise<T>, show: (result: T) => void): Promise<void> {
+    const token = ++this.loadToken;
+    this.setLoading({ message: t('reading more…'), cancellable: true });
+    try {
+      const result = await read(this.pageProgress(token, true));
+      if (token !== this.loadToken || this.stopped) return;
+      this.setLoading(null);
+      show(result);
+    } catch (err) {
+      if (token !== this.loadToken || this.stopped) return;
+      this.setLoading(null);
       this.reportError(errorMessage(err));
     }
   }
@@ -218,10 +272,10 @@ export class App {
     }
     if (!this.view.open) return;
     const token = ++this.loadToken;
-    this.setLoading({ message: t('reading…'), isDetail: true });
+    this.setLoading({ message: t('reading…'), cancellable: true });
     this.setStatus(t('reading…'), 'busy');
     try {
-      const detail = await this.view.open(this.client, row);
+      const detail = await this.view.open(this.client, row, this.pageProgress(token, true));
       if (token !== this.loadToken || this.stopped) return;
       this.showDetail(detail);
     } catch (err) {
@@ -236,6 +290,7 @@ export class App {
     this.detail = detail;
     this.detailScroll = 0;
     this.setStatus(detail.title, 'info');
+    this.reportPartialRead(detail.failure);
   }
 
   private refreshHeader(): void {
@@ -439,6 +494,8 @@ export class App {
         onSubmit: () => undefined,
         onCancel: () => this.setFilter(''),
       });
+    } else if (sequence === 'm' && this.canReadMore()) {
+      void this.readMore().then(() => this.render());
     } else if (sequence === '?') {
       this.showDetail(helpDetail());
     } else {
@@ -458,7 +515,7 @@ export class App {
   }
 
   private goBack(): void {
-    if (this.loading?.isDetail) {
+    if (this.loading?.cancellable) {
       this.cancelReading();
     } else if (this.detail) {
       this.detail = null;
@@ -532,6 +589,10 @@ export class App {
   }
 
   private moveTo(index: number): void {
+    if (this.detail) {
+      this.detailScroll = index; // rendering clamps it to the last screenful
+      return;
+    }
     this.selected = Math.max(0, Math.min(index, this.visibleRows().length - 1));
   }
 
@@ -614,12 +675,14 @@ export class App {
 
   private listTitle(): string {
     const filterTag = this.filter ? ` /${this.filter}` : '';
-    return ` ${t(this.view.name)} · ${this.visibleRows().length}${filterTag} `;
+    const unread = this.moreRows ? '+' : '';
+    return ` ${t(this.view.name)} · ${this.visibleRows().length}${unread}${filterTag} `;
   }
 
   private hintItems(): Hint[] {
     const actions = [...(this.detail?.actions ?? []), ...(this.view.actions ?? [])].map((a): Hint => [a.key, t(a.label)]);
-    return [...actions, ...BASE_HINTS.map(([key, label]): Hint => [key, t(label)])];
+    const more: Hint[] = this.canReadMore() ? [['m', t('load more')]] : [];
+    return [...more, ...actions, ...BASE_HINTS.map(([key, label]): Hint => [key, t(label)])];
   }
 
   private renderBody(content: string | StyledText, title: string): void {

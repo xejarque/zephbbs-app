@@ -97,6 +97,7 @@ son también SysOp de la BBS.
 | `/` | Filtrar la lista |
 | `:` | Ir a una vista (`:correo`, `:tablones`, `:menu`…) |
 | `r` | Refrescar |
+| `m` | Ver más, cuando un tablón o una lista tiene más páginas |
 | `?` | Ayuda |
 | `q` | Salir |
 
