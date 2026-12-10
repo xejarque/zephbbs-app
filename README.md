@@ -4,7 +4,7 @@ Cliente para el **Repeater-Native BBS** de [ZephCore / ZephtaCore](../ZephCore).
 
 ## Arquitectura en dos capas
 
-1. **`bbs-core/` (TypeScript puro)**
+1. **`packages/bbs-core/` (TypeScript puro)**
    - Parser y constructor de tramas del protocolo `@B1:` (`HELLO`, `NODE`, `LIST`, `READ`, `POST`, `MAIL_*`, `GAME_*`, `DOOR`, `FEEDS`, `MEDIA_*`).
    - Reensamblado y envío por chunks Base64 (64 B/chunk) con verificación **CRC-16/CCITT** para medios (`/bbs/media/`).
    - Transporte desacoplado (`BbsTransport`):
@@ -85,7 +85,7 @@ bun exact.mjs android --no-install
 export PATH="$HOME/.bun-1.4.2/bin:$HOME/.cargo/bin:$PATH"
 
 # Tests unitarios de protocolo y cliente (@B1:, CRC-16, MockTransport, NativeBleTransport)
-"$HOME/.bun-1.4.2/bin/bun" test bbs-core/bbs-core.test.ts
+"$HOME/.bun-1.4.2/bin/bun" test packages/bbs-core/bbs-core.test.ts
 
 # Tests E2E Web de Contract (app.test.contract)
 bun exact.mjs test web

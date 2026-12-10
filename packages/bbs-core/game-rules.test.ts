@@ -19,7 +19,7 @@ interface Fixture {
   moves: Record<string, [string, number]>;
 }
 
-// Generado con el motor real del firmware: bbs-core/rules-fixtures/generate.sh
+// Generado con el motor real del firmware: packages/bbs-core/rules-fixtures/generate.sh
 const fixtures: Fixture[] = readFileSync(new URL('./rules-fixtures/rules.jsonl', import.meta.url), 'utf8')
   .split('\n')
   .filter(Boolean)

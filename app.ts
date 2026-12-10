@@ -8,9 +8,9 @@ import {
   NativeBleTransport,
   utf8Decode,
   utf8Encode,
-} from './bbs-core/index.ts';
-import { mediaPreviewSource } from './bbs-core/media-preview.ts';
-import { buildGameView } from './bbs-core/game-view.ts';
+} from './packages/bbs-core/index.ts';
+import { mediaPreviewSource } from './packages/bbs-core/media-preview.ts';
+import { buildGameView } from './packages/bbs-core/game-view.ts';
 import {
   applyBlackjackReply,
   applyHangmanReply,
@@ -21,9 +21,9 @@ import {
   newHangmanSession,
   newWordleSession,
   wordleView,
-} from './bbs-core/doors-view.ts';
+} from './packages/bbs-core/doors-view.ts';
 
-import { BbsCommunity, BbsCommunityError, type ProfileField } from './bbs-core/community.ts';
+import { BbsCommunity, BbsCommunityError, type ProfileField } from './packages/bbs-core/community.ts';
 
 export const grants = 'device.bluetooth purpose.bluetooth\nfs.read app:/tmp/picked';
 

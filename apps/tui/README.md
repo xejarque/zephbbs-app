@@ -1,7 +1,7 @@
 # zephbbs-tui
 
 Cliente de terminal retro (verde fosforo, navegacion tipo k9s) para ZephBBS.
-Bun + TypeScript + [OpenTUI](https://github.com/sst/opentui). Reutiliza `bbs-core`
+Bun + TypeScript + [OpenTUI](https://github.com/sst/opentui). Reutiliza `packages/bbs-core`
 (protocolo y cliente); solo el transport BLE es propio (`src/noble-ble-transport.ts`, noble).
 
 ## Uso

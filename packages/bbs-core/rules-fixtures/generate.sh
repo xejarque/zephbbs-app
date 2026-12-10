@@ -1,6 +1,6 @@
 #!/bin/sh
 # Regenera rules.jsonl con el motor de reglas real del firmware ZephCore.
-# Uso: bbs-core/rules-fixtures/generate.sh /ruta/a/zephcore/helpers/bbs
+# Uso: packages/bbs-core/rules-fixtures/generate.sh /ruta/a/zephcore/helpers/bbs
 set -eu
 BBS_DIR="${1:?ruta a zephcore/helpers/bbs}"
 HERE="$(cd "$(dirname "$0")" && pwd)"

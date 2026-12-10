@@ -1,7 +1,7 @@
 // Genera los fixtures de reglas de ajedrez y damas a partir del motor REAL del firmware
 // (ZephCore: BbsChess.cpp / BbsCheckers.cpp), jugando partidas aleatorias con semilla fija.
 // Cada línea JSON: posición, jugadas legales y la posición resultante de cada una.
-// Uso: bbs-core/rules-fixtures/generate.sh <ruta a zephcore/helpers/bbs>
+// Uso: packages/bbs-core/rules-fixtures/generate.sh <ruta a zephcore/helpers/bbs>
 #include "BbsChess.h"
 #include "BbsCheckers.h"
 

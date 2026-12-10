@@ -9,7 +9,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["bun"],
-    "paths": { "bbs-core": ["../../bbs-core/index.ts"] }
+    "paths": { "bbs-core": ["../../packages/bbs-core/index.ts"] }
   },
   "include": ["src"]
 }
