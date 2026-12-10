@@ -281,35 +281,6 @@ const feeds: ResourceView = {
   },
 };
 
-const GAME_STATES = ['active', 'white', 'black', 'draw'];
-
-const games: ResourceView = {
-  name: 'games',
-  description: 'Chess and checkers matches',
-  aliases: ['g', 'juegos'],
-  columns: [
-    { title: 'ID', width: 4 },
-    { title: 'GAME', width: 9 },
-    { title: 'OPPONENT', width: 0 },
-    { title: 'TURN', width: 6 },
-    { title: 'STATE', width: 8 },
-  ],
-  async load(client) {
-    const items = await client.listGames();
-    return items.map((g) => ({
-      id: `${g.kind}${g.id}`,
-      accent: g.myTurn,
-      cells: [
-        String(g.id),
-        t(g.kind === 'c' ? 'chess' : 'checkers'),
-        g.opponent,
-        g.myTurn ? t('YOU') : '-',
-        t(GAME_STATES[g.status] ?? '?'),
-      ],
-    }));
-  },
-};
-
 const hof: ResourceView = {
   name: 'hof',
   description: 'Hall of fame: top scores',
@@ -364,7 +335,7 @@ const settings: ResourceView = {
   },
 };
 
-export const VIEWS: ResourceView[] = [boards, bulletins, mail, media, feeds, games, hof, users, settings];
+export const VIEWS: ResourceView[] = [boards, bulletins, mail, media, feeds, hof, users, settings];
 
 /** Home screen: one row per destination; Enter or its number key jumps there. */
 export const MENU_VIEW: ResourceView = {

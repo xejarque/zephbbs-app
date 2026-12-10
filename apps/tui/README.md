@@ -41,7 +41,7 @@ Para anadir textos: se envuelven con `t('English text')` y se agrega su traducci
 | `→` o `Enter` / `←` o `Esc` | abrir / volver (como k9s) |
 | `1`-`9` (en el menu) | ir directo a esa seccion |
 | `:menu` | volver al menu de inicio |
-| `:vista` | cambiar de vista: `boards`, `bulletins`, `mail`, `media`, `feeds`, `games`, `hof`, `users`, `settings` |
+| `:vista` | cambiar de vista: `boards`, `bulletins`, `mail`, `media`, `feeds`, `hof`, `users`, `settings` |
 | `/texto` | filtrar filas (`Esc` limpia) |
 | `r`, `?`, `q` | refrescar, ayuda, salir |
 | segun vista | `p` postear (boards), `n` nuevo mail, `d` borrar (mail, media) |

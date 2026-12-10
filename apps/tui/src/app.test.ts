@@ -103,8 +103,8 @@ describe('home menu', () => {
   test('lists every destination with its description', async () => {
     const t = await boots({ startView: 'menu' });
     const frame = await t.frame();
-    expect(frame).toContain('menu(all)[9]');
-    for (const name of ['boards', 'bulletins', 'mail', 'media', 'feeds', 'games', 'hof', 'users', 'settings']) {
+    expect(frame).toContain('menu(all)[8]');
+    for (const name of ['boards', 'bulletins', 'mail', 'media', 'feeds', 'hof', 'users', 'settings']) {
       expect(frame).toContain(name);
     }
     expect(frame).toContain('Message boards: read and post');
@@ -124,7 +124,7 @@ describe('home menu', () => {
   test('number keys jump straight to a destination', async () => {
     const t = await boots({ startView: 'menu' });
     await t.frame();
-    await t.type('7');
+    await t.type('6');
     const frame = await t.frame();
     expect(frame).toContain('hof(all)');
     expect(frame).toContain('EA3ZEP');
@@ -278,7 +278,7 @@ describe('spanish interface', () => {
   test('translates the header, menu and hints', async () => {
     const t = await boots({ startView: 'menu', locale: 'es' });
     const frame = await t.frame();
-    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio(todos)[9]', 'ajustes', 'tablones', 'Tablones de mensajes: leer y publicar', '<enter>  Abrir', 'IR A', 'DESCRIPCIÓN']) {
+    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio(todos)[8]', 'ajustes', 'tablones', 'Tablones de mensajes: leer y publicar', '<enter>  Abrir', 'IR A', 'DESCRIPCIÓN']) {
       expect(frame).toContain(text);
     }
     expect(frame).toContain('1 sin leer');
@@ -432,10 +432,10 @@ describe('message headers', () => {
 });
 
 describe('settings', () => {
-  test('is reachable from the menu with key 9 and lists the language choices', async () => {
+  test('is reachable from the menu with key 8 and lists the language choices', async () => {
     const t = await boots({ startView: 'menu' });
     await t.frame();
-    await t.type('9');
+    await t.type('8');
     const frame = await t.frame();
     expect(frame).toContain('settings(all)[3]');
     expect(frame).toContain('Language');
@@ -475,14 +475,14 @@ describe('settings', () => {
   test('menu entries are retranslated after changing the language', async () => {
     const t = await boots({ startView: 'menu' });
     await t.frame();
-    await t.type('9');
+    await t.type('8');
     await t.frame();
     t.mockInput.pressArrow('down');
     t.mockInput.pressEnter();
     await t.frame();
     t.mockInput.pressEscape();
     const menu = await t.frame();
-    expect(menu).toContain('inicio(todos)[9]');
+    expect(menu).toContain('inicio(todos)[8]');
     expect(menu).toContain('Tablones de mensajes: leer y publicar');
     expect(menu).toContain('Ajustes: idioma y preferencias');
   });
