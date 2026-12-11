@@ -13,6 +13,8 @@ export interface Batch<T> {
   more?: (onPage: OnPage) => Promise<Batch<T>>;
   /** Why reading stopped early, when the BBS failed halfway. */
   failure?: string;
+  /** Something to tell about these entries, e.g. that they are a saved copy. */
+  notice?: string;
 }
 
 /** The BBS allows 12 requests per 30 s, so one go reads only this many pages. */
@@ -23,12 +25,14 @@ export async function readPages<T>(
   onPage: OnPage = () => true,
   from = 1,
   alreadyRead: T[] = [],
+  /** Stop once this many new entries are in, even with page requests to spare. */
+  enough = Number.POSITIVE_INFINITY,
 ): Promise<Batch<T>> {
   const entries = [...alreadyRead];
-  const resumeAt = (page: number) => (next: OnPage) => readPages(readPage, next, page, entries);
+  const resumeAt = (page: number) => (next: OnPage) => readPages(readPage, next, page, entries, enough);
   let totalPages = from;
   let page = from;
-  for (; page <= totalPages && page < from + PAGES_PER_BATCH; page++) {
+  for (; page <= totalPages && page < from + PAGES_PER_BATCH && entries.length - alreadyRead.length < enough; page++) {
     if (page > from && !onPage(page, totalPages)) break;
     try {
       const reply = await readPage(page);

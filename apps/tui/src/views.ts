@@ -1,8 +1,22 @@
 import { type BbsClient, type BbsPostItem, utf8Decode } from 'bbs-core';
 import { type Locale, getLocale, t } from './i18n.ts';
 import { type Batch, type OnPage, mapBatch, readPages } from './pages.ts';
-import { type LanguageChoice, chooseLanguage, isLanguageOverridden, languageChoice, systemLocale } from './settings.ts';
+import { newsView } from './news.ts';
+import { NODE_VIEWS } from './node-views.ts';
+import { remembered } from './offline.ts';
+import {
+  type LanguageChoice,
+  chooseLanguage,
+  chooseTheme,
+  crtEnabled,
+  enableCrt,
+  isLanguageOverridden,
+  languageChoice,
+  systemLocale,
+  themeChoice,
+} from './settings.ts';
 import type { Column } from './text.ts';
+import { THEME_NAMES, type ThemeName } from './theme.ts';
 
 /** One message in a detail view: a header (who, which one, marks) above its text. */
 export interface Message {
@@ -43,6 +57,8 @@ export interface Row {
   target?: string;
   /** Single key that opens this row directly. */
   hotkey?: string;
+  /** Key of the view action that choosing this row starts. */
+  enter?: string;
   /** Runs when the row is chosen (settings); returns the status message. */
   onSelect?: () => string;
 }
@@ -57,6 +73,10 @@ export interface ViewAction {
   needsRow: boolean;
   /** One prompt per answer collected before `run`; empty means run immediately. */
   prompts: string[];
+  /** The first answer is a password. */
+  secret?: boolean;
+  /** Text the first prompt starts with. */
+  initial?: (row: Row | undefined) => string;
   /** Autocomplete values for the prompt at the same position. */
   suggestions?: (((client: BbsClient) => Promise<string[]>) | undefined)[];
   confirmation?: (answers: string[]) => string;
@@ -67,6 +87,8 @@ export interface ViewAction {
 /** `name`, `description` and column titles are i18n keys; `aliases` are accepted commands. */
 export interface ResourceView {
   name: string;
+  /** Key in the home menu; by default its position. */
+  hotkey?: string;
   description: string;
   aliases: string[];
   columns: Column[];
@@ -122,6 +144,9 @@ function boardDetail(board: Row, posts: Batch<BbsPostItem>, sysOp: boolean): Det
   };
 }
 
+/** Whole messages take several radio packets each page, so a board is read a few at a time. */
+const POSTS_PER_BATCH = 10;
+
 const boards: ResourceView = {
   name: 'boards',
   description: 'Message boards: read and post',
@@ -149,7 +174,7 @@ const boards: ResourceView = {
     return { entries: items.map((b) => ({ id: b.id, cells: [String(b.id), b.name, String(b.postCount)] })) };
   },
   async open(client, row, onPage) {
-    const posts = await readPages((page) => client.readBoardPage(Number(row.id), page), onPage);
+    const posts = await readPages((page) => client.readBoardPage(Number(row.id), page), onPage, 1, [], POSTS_PER_BATCH);
     const sysOp = posts.entries.length > 0 && (await client.isSysOp().catch(() => false));
     return boardDetail(row, posts, sysOp);
   },
@@ -361,6 +386,46 @@ function selectLanguage(choice: LanguageChoice): string {
   return isLanguageOverridden() ? `${message} · ${t('--lang / ZEPHBBS_LANG still override it on startup')}` : message;
 }
 
+/** Runs a settings change and says how it went. */
+function applying(change: () => void, done: string): string {
+  try {
+    change();
+  } catch (err) {
+    return t('could not save settings: {message}', { message: err instanceof Error ? err.message : String(err) });
+  }
+  return done;
+}
+
+const THEME_LABELS: Record<ThemeName, () => string> = {
+  phosphor: () => t('Green phosphor'),
+  amber: () => t('Amber'),
+  ice: () => t('Ice blue'),
+  synthwave: () => t('Synthwave'),
+  paper: () => t('White'),
+};
+
+function themeRows(): Row[] {
+  return THEME_NAMES.map((name) => {
+    const active = name === themeChoice();
+    return {
+      id: `theme:${name}`,
+      accent: active,
+      cells: [active ? '●' : '', t('Theme'), THEME_LABELS[name]()],
+      onSelect: () => applying(() => chooseTheme(name), t('theme: {name}', { name: THEME_LABELS[name]() })),
+    };
+  });
+}
+
+function crtRow(): Row {
+  const on = crtEnabled();
+  return {
+    id: 'crt',
+    accent: on,
+    cells: [on ? '●' : '', t('CRT effect'), on ? t('On') : t('Off')],
+    onSelect: () => applying(() => enableCrt(!on), on ? t('CRT effect off') : t('CRT effect on')),
+  };
+}
+
 const settings: ResourceView = {
   name: 'settings',
   description: 'Settings: language and preferences',
@@ -384,11 +449,30 @@ const settings: ResourceView = {
           : LANGUAGE_NAMES[choice],
       ],
     }));
-    return { entries };
+    return { entries: [...entries, ...themeRows(), crtRow()] };
   },
 };
 
-export const VIEWS: ResourceView[] = [boards, bulletins, mail, media, feeds, hof, users, settings];
+const savedBoards = remembered(boards);
+
+/** Choosing a message in "latest" opens its board, where the texts are whole. */
+const latest: ResourceView = {
+  ...newsView,
+  open: (client, row, onPage) => savedBoards.open!(client, { id: row.id, cells: [String(row.id), row.cells[0]!] }, onPage),
+};
+
+export const VIEWS: ResourceView[] = [
+  savedBoards,
+  remembered(bulletins),
+  remembered(mail),
+  media,
+  remembered(feeds),
+  remembered(hof),
+  remembered(users),
+  settings,
+  latest,
+  ...NODE_VIEWS,
+];
 
 /** Home screen: one row per destination; Enter or its number key jumps there. */
 export const MENU_VIEW: ResourceView = {
@@ -401,12 +485,10 @@ export const MENU_VIEW: ResourceView = {
     { title: 'DESCRIPTION', width: 0 },
   ],
   async load() {
-    const entries = VIEWS.map((v, i) => ({
-      id: v.name,
-      target: v.name,
-      hotkey: String(i + 1),
-      cells: [`${i + 1}`, t(v.name), t(v.description)],
-    }));
+    const entries = VIEWS.map((v, i) => {
+      const hotkey = v.hotkey ?? String(i + 1);
+      return { id: v.name, target: v.name, hotkey, cells: [hotkey, t(v.name), t(v.description)] };
+    });
     return { entries };
   },
 };

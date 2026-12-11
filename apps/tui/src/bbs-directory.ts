@@ -28,7 +28,8 @@ export function rankContacts(contacts: ModemContact[], wanted?: string): ModemCo
 
 export function describeRoute(c: ModemContact): string {
   if (c.pathLen === undefined) return t('route unknown');
-  return c.pathLen === 0 ? t('direct') : t('{n} hops', { n: c.pathLen });
+  if (c.pathLen === 0) return t('direct');
+  return c.pathLen === 1 ? t('1 hop') : t('{n} hops', { n: c.pathLen });
 }
 
 export function describeAge(lastAdvert: number | undefined, nowSecs: number): string {

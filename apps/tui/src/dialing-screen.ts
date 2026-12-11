@@ -14,7 +14,7 @@ export interface DialModel {
 }
 
 const TRACK_WIDTH = 30;
-const WAVE_COLORS = [theme.fg, theme.dim, theme.faint];
+const waveColors = (): string[] => [theme.fg, theme.dim, theme.faint];
 const BAR_WIDTH = 30;
 const STATION_WIDTH = 9;
 
@@ -26,7 +26,7 @@ function ringingTrack(frame: number): Line {
   return Array.from({ length: TRACK_WIDTH }, (_, i): Line[number] => {
     const behind = outbound ? head - i : i - head;
     if (behind === 0) return ['●', theme.amber];
-    const wave = WAVE_COLORS[behind - 1];
+    const wave = waveColors()[behind - 1];
     return wave ? [outbound ? ')' : '(', wave] : ['·', theme.faint];
   });
 }

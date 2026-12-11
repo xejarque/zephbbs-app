@@ -35,6 +35,12 @@ interface Call {
   timeoutMs: number;
 }
 
+/** The BBS modem drops a reply that arrives while it is still sending the contact list. */
+async function waitUntilModemCanListen(link: GattBbsTransport): Promise<void> {
+  const deadline = Date.now() + CONTACTS_WAIT_MS;
+  while (link.mode === 'ble-modem' && !link.hasSyncedContacts() && Date.now() < deadline) await sleep(POLL_MS);
+}
+
 /** Introduces ourselves and asks the BBS for HELLO: only an answer proves it is reachable. */
 function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { result: Promise<DialResult>; cancel: () => void } {
   link.setTargetContact(bbs.pkHex);
@@ -48,6 +54,8 @@ function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { 
     };
   });
   const greet = async (): Promise<DialResult> => {
+    await waitUntilModemCanListen(link);
+    if (hungUp) return 'cancelled';
     await link.sendSelfAdvert(bbs.pathLen !== 0);
     await sleep(settleMs);
     if (hungUp) return 'cancelled';

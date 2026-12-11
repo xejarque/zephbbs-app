@@ -1,5 +1,5 @@
 import { BoxRenderable, type CliRenderer, type KeyEvent, StyledText, TextRenderable, bg, fg } from '@opentui/core';
-import type { BbsClient, BbsHelloInfo, BbsNodeTelemetry } from 'bbs-core';
+import { type BbsClient, type BbsHelloInfo, type BbsNodeTelemetry, RepeaterError, type RepeaterFailure } from 'bbs-core';
 import { HEADER_HEIGHT, Header, type Hint } from './header.ts';
 import { layoutDetail, toStyledText } from './detail-render.ts';
 import { type Line, center, spinner, toStyled } from './full-screen.ts';
@@ -7,19 +7,28 @@ import { helpDetail } from './help.ts';
 import { hintBar } from './hint-bar.ts';
 import { t } from './i18n.ts';
 import { menuLines } from './menu-render.ts';
+import { newsPanel } from './news.ts';
+import { showCrtEffect } from './crt.ts';
+import { currentNode } from './node-service.ts';
+import { nodeSummary, sideBySide } from './node-summary.ts';
 import type { Batch, OnPage } from './pages.ts';
 import { type InputPrompt, Popup, busyView, inputView, noticeView } from './popup.ts';
 import { keepPlaying, play } from './sound.ts';
-import { SPLASH_MS, splashScreen } from './splash.ts';
+import { crtEnabled } from './settings.ts';
 import { type Suggestions, completion, moveHighlight } from './suggestions.ts';
 import { contentWidth, fit, formatRow } from './text.ts';
 import { theme } from './theme.ts';
 import { type Detail, MENU_VIEW, type ResourceView, type Row, VIEWS, type ViewAction, findView } from './views.ts';
+import { NewsWatcher } from './watcher.ts';
 
 const MAX_VISIBLE_ROWS = 80;
 /** Big terminals get a centred window of this size instead of text stretched edge to edge. */
-const MAX_WINDOW_WIDTH = 100;
-const MAX_WINDOW_HEIGHT = 32;
+const MAX_WINDOW_WIDTH = 150;
+const MAX_WINDOW_HEIGHT = 48;
+/** The home menu keeps this width; the panels use what is left, when it is enough. */
+const HOME_MENU_WIDTH = 72;
+const HOME_GAP = 2;
+const PANEL_WIDTH = { min: 40, max: 64 };
 const HINT_ROWS = 2;
 const FOOTER_HEIGHT = 1 + HINT_ROWS;
 const TABLE_HEAD_HEIGHT = 2;
@@ -48,7 +57,8 @@ interface Prompt extends InputPrompt {
 }
 
 export interface AppOptions {
-  splash?: boolean;
+  /** How often to look for new mail and messages; never by default. */
+  watchMs?: number;
   /** View to open first (name or alias); defaults to the home menu. */
   startView?: string;
 }
@@ -73,7 +83,7 @@ export class App {
   private stopWaitingSound: (() => void) | null = null;
   private noticeOpen = false;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
-  private splash: string | null = null;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
   private status: { text: string; tone: Tone } = { text: '', tone: 'info' };
   private hello: BbsHelloInfo | null = null;
   private telemetry: BbsNodeTelemetry | null = null;
@@ -138,33 +148,61 @@ export class App {
     root.add(this.window);
     this.popup = new Popup(renderer);
 
-    renderer.setBackgroundColor(theme.bg);
+    this.paint();
     renderer.keyInput.on('keypress', (key: KeyEvent) => this.onKey(key));
     renderer.on('resize', () => this.render());
   }
 
   async start(): Promise<void> {
     this.view = (this.options.startView && findView(this.options.startView)) || MENU_VIEW;
-    const showSplash = this.options.splash ?? true;
-    if (showSplash) {
-      const { width, height } = this.windowSize();
-      this.splash = splashScreen(width - 2 * BOX_PADDING.x, height - HEADER_HEIGHT - 6, this.client.transport.mode);
-    }
     this.render();
     this.refreshHeader();
-    await Promise.all([
-      this.loadView(this.view),
-      showSplash ? new Promise((resolve) => setTimeout(resolve, SPLASH_MS)) : Promise.resolve(),
-    ]);
-    this.splash = null;
+    await this.loadView(this.view);
     this.render();
+    if (this.options.watchMs) this.watch(this.options.watchMs);
   }
 
   stop(): void {
     this.stopped = true;
+    if (this.watchTimer) clearInterval(this.watchTimer);
     this.setLoading(null);
     this.closeNotice();
     this.popup.hide();
+  }
+
+  /** Applies the theme to what does not redraw itself. */
+  private paint(): void {
+    this.window.backgroundColor = theme.bg;
+    this.tableBox.backgroundColor = theme.bg;
+    this.tableBox.borderColor = theme.dim;
+    this.body.fg = theme.fg;
+    this.header.paint();
+    this.popup.paint();
+    this.renderer.setBackgroundColor(theme.bg);
+    showCrtEffect(this.renderer, crtEnabled());
+  }
+
+  // ---- news -------------------------------------------------------------
+
+  private watch(everyMs: number): void {
+    const watcher = new NewsWatcher(this.client);
+    const look = () => void this.lookForNews(watcher);
+    look();
+    this.watchTimer = setInterval(look, everyMs);
+    this.watchTimer.unref?.();
+  }
+
+  /** Stays out of the way: not while the user waits or types, and silent if the radio does not answer. */
+  private async lookForNews(watcher: NewsWatcher): Promise<void> {
+    if (this.loading || this.prompt || this.actionRunning) return;
+    const look = await watcher.look().catch(() => null);
+    if (!look || this.stopped) return;
+    this.hello = look.hello;
+    if (look.news.length > 0) {
+      play('success');
+      this.setStatus(look.news.join('  '), 'busy');
+    }
+    this.render();
   }
 
   // ---- data -------------------------------------------------------------
@@ -199,11 +237,11 @@ export class App {
     }
   }
 
-  private showRows({ entries, more, failure }: Batch<Row>): void {
+  private showRows({ entries, more, failure, notice }: Batch<Row>): void {
     this.rows = entries;
     this.moreRows = more;
     this.selected = Math.min(this.selected, Math.max(0, this.visibleRows().length - 1));
-    this.setStatus(t('{n} {name}', { n: entries.length, name: t(this.view.name) }), 'info');
+    this.setStatus(notice ?? t('{n} {name}', { n: entries.length, name: t(this.view.name) }), notice ? 'busy' : 'info');
     this.reportPartialRead(failure);
   }
 
@@ -215,7 +253,7 @@ export class App {
   private pageProgress(token: number, cancellable: boolean): OnPage {
     return (page, total) => {
       if (token !== this.loadToken || this.stopped) return false;
-      this.setLoading({ message: t('reading page {page} of {total}…', { page, total }), cancellable });
+      this.setLoading({ message: t('reading {page} of {total}…', { page, total }), cancellable });
       this.render();
       return true;
     };
@@ -255,6 +293,11 @@ export class App {
   private async openSelected(): Promise<void> {
     const row = this.visibleRows()[this.selected];
     if (!row) return;
+    if (row.enter) {
+      const action = this.view.actions?.find((a) => a.key === row.enter);
+      if (action) this.startAction(action);
+      return;
+    }
     const target = row.target ? findView(row.target) : undefined;
     if (target) {
       this.navigate(target);
@@ -262,6 +305,8 @@ export class App {
     }
     if (row.onSelect) {
       const message = row.onSelect();
+      // A setting may have changed the colours.
+      this.paint();
       await this.loadView(this.view);
       this.setStatus(message, 'info');
       return;
@@ -336,7 +381,8 @@ export class App {
     this.openPrompt({
       title: t(action.label),
       label: t(label),
-      buffer: '',
+      buffer: answers.length === 0 ? (action.initial?.(row) ?? '') : '',
+      secret: action.secret && answers.length === 0,
       suggestions: suggest ? this.loadSuggestions(suggest) : undefined,
       onSubmit: (value) => this.collectAnswers(action, row, [...answers, value]),
       onCancel: () => this.setStatus(t('cancelled'), 'info'),
@@ -390,9 +436,7 @@ export class App {
       if (key.name === 'return' || key.name === 'escape') return;
     }
     if (this.actionRunning) return;
-    if (this.splash) {
-      this.splash = null;
-    } else if (this.prompt) {
+    if (this.prompt) {
       this.onPromptKey(key, this.prompt);
     } else {
       this.onNormalKey(key);
@@ -657,9 +701,7 @@ export class App {
   }
 
   private renderContent(width: number, height: number): void {
-    if (this.splash) {
-      this.renderBody(this.splash, '');
-    } else if (this.loading) {
+    if (this.loading) {
       const line: Line = [[`${spinner(this.spinnerFrame)}  `, theme.amber], [this.loading.message, theme.value]];
       this.renderMessage(line, width, height);
     } else if (this.detail) {
@@ -667,10 +709,23 @@ export class App {
     } else if (this.visibleRows().length === 0) {
       this.renderMessage([[this.emptyReason(), theme.dim]], width, height);
     } else if (this.view === MENU_VIEW) {
-      this.renderBody(toStyled(menuLines(this.visibleRows(), this.selected, width, height)), this.listTitle());
+      this.renderBody(toStyled(this.homeLines(width, height)), this.listTitle());
     } else {
       this.renderTable(width, height);
     }
+  }
+
+  /** The menu, with the repeater and the latest messages beside it on wide terminals. */
+  private homeLines(width: number, height: number): Line[] {
+    const room = width - HOME_MENU_WIDTH - HOME_GAP;
+    if (room < PANEL_WIDTH.min) return menuLines(this.visibleRows(), this.selected, width, height);
+    const menu = menuLines(this.visibleRows(), this.selected, HOME_MENU_WIDTH, height);
+    return sideBySide(menu, this.homePanels(Math.min(room, PANEL_WIDTH.max)).slice(0, height), HOME_MENU_WIDTH + HOME_GAP);
+  }
+
+  private homePanels(width: number): Line[] {
+    const service = currentNode();
+    return [...(service ? nodeSummary(service, width) : []), ...newsPanel(width)];
   }
 
   private listTitle(): string {
@@ -748,6 +803,14 @@ export class App {
   }
 }
 
+const REPEATER_FAILURES: Record<RepeaterFailure, () => string> = {
+  timeout: () => t('the repeater did not answer'),
+  refused: () => t('your Companion refused the request'),
+  login: () => t('wrong password, or the repeater did not answer'),
+  firmware: () => t('update your Companion firmware to reach repeaters over this connection'),
+};
+
 function errorMessage(err: unknown): string {
-  return t('error: {message}', { message: err instanceof Error ? err.message : String(err) });
+  const reason = err instanceof RepeaterError ? REPEATER_FAILURES[err.failure]() : err instanceof Error ? err.message : String(err);
+  return t('error: {message}', { message: reason });
 }

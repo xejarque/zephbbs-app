@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createTestRenderer } from '@opentui/core/testing';
-import { CMD_SEND_SELF_ADVERT, CMD_SEND_TXT_MSG, GattBbsTransport, PACKET_CONTACT, PACKET_CONTACT_END, PACKET_CONTACT_MSG_V2 } from 'bbs-core';
+import { CMD_SEND_SELF_ADVERT, CMD_SEND_TXT_MSG, GattBbsTransport, MODEM_CMD_SEND_DM, MODEM_EVT_CONTACTS, PACKET_CONTACT, PACKET_CONTACT_END, PACKET_CONTACT_MSG_V2 } from 'bbs-core';
 import { type SelectOptions, selectBbs } from './bbs-flow.ts';
 import { FullScreen } from './full-screen.ts';
 import { setLocale } from './i18n.ts';
@@ -52,6 +52,29 @@ class FakeCompanion extends GattBbsTransport {
     frame.fill(key, 1, 7);
     frame.set(reply, 13);
     setTimeout(() => this.handleNusPacket(frame), 10);
+  }
+}
+
+/** A Companion reached through its BBS modem, still sending its contact list. */
+class FakeModem extends GattBbsTransport {
+  readonly commands: number[] = [];
+
+  async connect(): Promise<void> {}
+  async disconnect(): Promise<void> {
+    this.clearLink();
+  }
+
+  start(): Promise<void> {
+    return this.startModemSession(async (bytes) => void this.commands.push(bytes[0]!));
+  }
+
+  hear(name: string): void {
+    const bytes = new TextEncoder().encode(name);
+    this.handleModemPacket(Uint8Array.of(MODEM_EVT_CONTACTS, 0, 1, 1, 1, 1, 1, 1, 1, 1, bytes.length, ...bytes));
+  }
+
+  finishSync(): void {
+    this.handleModemPacket(Uint8Array.of(MODEM_EVT_CONTACTS, 1, 0));
   }
 }
 
@@ -177,6 +200,25 @@ describe('choosing a BBS', () => {
     expect(await ui.frame()).toContain('CALLING');
     ui.mockInput.pressKey('ESCAPE');
     expect(await ui.frame()).toContain('enter connect');
+  });
+
+  test('over the BBS modem, the call waits for the whole contact list', async () => {
+    const { renderer } = await createTestRenderer({ width: 100, height: 30 });
+    const screen = new FullScreen(renderer);
+    cleanup = () => {
+      screen.close();
+      renderer.destroy();
+    };
+    const modem = new FakeModem();
+    await modem.start();
+    modem.hear('ZBBS Hill');
+    void selectBbs(screen, modem, { wanted: 'hill', advertSettleMs: 0, dialTimeoutMs: 5000 });
+    await Bun.sleep(300);
+    expect(modem.commands).not.toContain(MODEM_CMD_SEND_DM);
+
+    modem.finishSync();
+    await Bun.sleep(400);
+    expect(modem.commands).toContain(MODEM_CMD_SEND_DM);
   });
 
   test('a BBS named on the command line is dialled without the list', async () => {

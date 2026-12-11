@@ -23,6 +23,8 @@ export interface InputPrompt {
   title: string;
   label: string;
   buffer: string;
+  /** Passwords: shown as dots. */
+  secret?: boolean;
   placement?: PopupView['placement'];
   suggestions?: Suggestions;
 }
@@ -53,6 +55,11 @@ export class Popup {
     renderer.root.add(this.shadow);
     renderer.root.add(this.box);
     renderer.on('resize', () => this.redraw());
+  }
+
+  paint(): void {
+    this.shadow.backgroundColor = theme.shadow;
+    this.box.backgroundColor = theme.panel;
   }
 
   show(view: PopupView): void {
@@ -135,7 +142,7 @@ export function inputView(prompt: InputPrompt): PopupView {
       return [
         [],
         ...wrap(prompt.label, width - 4).map((row): Line => [[`  ${row}`, theme.value]]),
-        ...field(prompt.buffer + cursor, width - 8),
+        ...field((prompt.secret ? '•'.repeat(prompt.buffer.length) : prompt.buffer) + cursor, width - 8),
         ...(prompt.suggestions ? suggestionLines(prompt.suggestions, prompt.buffer, frame, width) : []),
         [],
         center([[prompt.suggestions ? t('↑↓ choose · tab complete · enter accept · esc cancel') : t('enter accept · esc cancel'), theme.dim]], width),

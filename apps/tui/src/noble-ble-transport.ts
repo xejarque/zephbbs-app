@@ -30,6 +30,8 @@ function looksLikeCompanion(p: Peripheral): boolean {
 }
 
 const STEP_TIMEOUT_MS = 15000;
+/** Hanging up a link that never came up may not be answered at all. */
+const HANG_UP_TIMEOUT_MS = 3000;
 
 /** Rejects with the name of the step that never answered, so a stuck BLE link is not a silent hang. */
 function withTimeout<T>(step: string, work: Promise<T>, ms = STEP_TIMEOUT_MS): Promise<T> {
@@ -95,7 +97,7 @@ export class NobleBleTransport extends GattBbsTransport {
     this.status = 'connecting';
     this.resetSession();
     try {
-      await withTimeout('connect', peripheral.connectAsync());
+      await this.link(peripheral);
       this.peripheral = peripheral;
       this.deviceName = peripheral.advertisement.localName || 'Companion';
       peripheral.once('disconnect', () => this.clearLink());
@@ -113,7 +115,7 @@ export class NobleBleTransport extends GattBbsTransport {
       }
     } catch (err) {
       this.status = 'disconnected';
-      await peripheral.disconnectAsync().catch(() => undefined);
+      await withTimeout('disconnect', peripheral.disconnectAsync(), HANG_UP_TIMEOUT_MS).catch(() => undefined);
       throw err;
     }
   }
@@ -124,6 +126,19 @@ export class NobleBleTransport extends GattBbsTransport {
     } finally {
       this.peripheral = null;
       this.clearLink();
+    }
+  }
+
+  /** A computer holding keys the Companion has forgotten is refused without ever asking for the PIN. */
+  private async link(peripheral: Peripheral): Promise<void> {
+    try {
+      await withTimeout('connect', peripheral.connectAsync());
+    } catch {
+      throw new Error(
+        t('Could not connect to {name}. If this computer was paired with it before, forget it in the Bluetooth settings and try again.', {
+          name: this.describe(peripheral).name,
+        }),
+      );
     }
   }
 

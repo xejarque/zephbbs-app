@@ -11,7 +11,7 @@ malla [MeshCore](https://meshcore.co.uk), sin Internet.
  ███████╗██████╔╝██████╔╝███████║    Radio:    SNR 8.5 dB  RSSI -79
  ╚══════╝╚═════╝ ╚═════╝ ╚══════╝    Batería:  4.12 V
      ZephCore  ·  LoRa mesh          Activo:   30m · 5 vecinos
-╭───────────────────────────────── inicio · 8 ─────────────────────────────────╮
+╭──────────────────────────────── inicio · 16 ─────────────────────────────────╮
 │                                                                              │
 │   ▸ 1   Tablones     Tablones de mensajes: leer y publicar                   │
 │     2   Boletines    Avisos oficiales y normas del BBS                       │
@@ -21,6 +21,14 @@ malla [MeshCore](https://meshcore.co.uk), sin Internet.
 │     6   Récords      Salón de la fama: mejores puntuaciones                  │
 │     7   Usuarios     Usuarios registrados del BBS                            │
 │     8   Ajustes      Ajustes: idioma y preferencias                          │
+│     n   Novedades    Los últimos mensajes de cada tablón                     │
+│     9   Nodo         Mi repetidor: batería, radio y tráfico                  │
+│     v   Vecinos      Nodos que oye tu repetidor, con su señal                │
+│     t   Trace        Medir el camino a un repetidor, salto a salto           │
+│     p   Mapa         Árbol de la malla: por dónde se llega a cada nodo       │
+│     h   Gráficas     Evolución de batería, señal y tráfico                   │
+│     a   Admin        Configurar tu repetidor (pide su contraseña)            │
+│     x   Terminal     Mandar comandos a tu repetidor, con ayuda de cada uno   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -83,6 +91,43 @@ son también SysOp de la BBS.
 3. Elige con las flechas y pulsa `Enter`. Oirás el módem mientras conecta.
 4. Navega por el menú.
 
+En una terminal ancha (a partir de unas 120 columnas), junto al menú salen paneles con tu repetidor,
+sus vecinos y los últimos mensajes.
+
+### Tu repetidor y la malla
+
+En **Nodo** (tecla `9`) eliges tu repetidor de la lista: nunca se elige solo. El que parece alojar la BBS
+aparece el primero. Se entra como invitado, sin contraseña.
+
+| Sección | Qué ofrece |
+|---|---|
+| **Nodo** | Batería, temperatura, señal, ruido, tiempo de aire y paquetes. `c` cambia de repetidor |
+| **Vecinos** | Los nodos que oye, con su SNR. `Enter` hace un trace a un repetidor |
+| **Trace** | El camino de ida y vuelta a cualquier repetidor, con el SNR de cada salto |
+| **Mapa** | Árbol de la malla según las rutas que conoce tu Companion |
+| **Gráficas** | Evolución de batería, señal y tráfico. Cada `r` añade una lectura, y se guardan |
+| **Admin** | Con la contraseña: ver y cambiar ajustes, mandar un anuncio o reiniciar |
+| **Terminal** | Cualquier comando del repetidor, con la explicación de los más usados |
+
+**Con el móvil conectado a la vez:** si tu Companion tiene la segunda conexión Bluetooth (firmware
+ZephtaCore compilado con `bbs_modem.conf`), la app entra por ella y el móvil sigue en la principal.
+Para usar ahí estas pantallas hace falta un firmware del Companion actualizado.
+
+Si tu repetidor tiene contraseña de invitado, entra por **Admin** con la de administrador.
+
+### Novedades, avisos y sin cobertura
+
+- **Novedades** (`n`) reúne los últimos mensajes de cada tablón.
+- Con un repetidor actualizado, los mensajes largos llegan enteros (en varios paquetes). Con uno anterior,
+  los de los tablones salen recortados.
+- Cada 5 minutos la app mira si hay correo o mensajes nuevos, y avisa con un sonido.
+- Lo que lees se guarda en tu ordenador: si la BBS no responde, se muestra la copia y se indica de cuándo es.
+
+### Aspecto
+
+En **Ajustes** puedes elegir tema (fósforo verde, ámbar, azul hielo, synthwave o blanco) y activar el
+efecto de monitor CRT.
+
 ### Teclas
 
 | Tecla | Acción |
@@ -90,7 +135,7 @@ son también SysOp de la BBS.
 | `↑` `↓` o `j` `k` | Moverse y desplazarse al leer |
 | `Enter` o `→` | Abrir |
 | `Esc` o `←` | Volver (o dejar de esperar una respuesta) |
-| `1`–`8` | En el menú, ir directo a una sección |
+| `1`–`9` y letras | En el menú, ir directo a la sección con esa tecla |
 | `p` | Publicar en el tablón seleccionado |
 | `n` | Escribir un correo (sugiere usuarios: `↑` `↓` para elegir, `Tab` para completar) |
 | `d` | Borrar (correo, medios y, si eres SysOp, publicaciones) |
@@ -130,7 +175,7 @@ El idioma también se cambia dentro de la app, en **Ajustes**.
 
 | Problema | Qué mirar |
 |---|---|
-| No encuentra ningún Companion | Bluetooth encendido, permiso concedido y el Companion **no** conectado al móvil u otro programa |
+| No encuentra ningún Companion | Bluetooth encendido, permiso concedido y el Companion **no** conectado al móvil u otro programa (salvo que tenga la segunda conexión Bluetooth) |
 | No aparece ninguna BBS | El nombre contiene `ZBBS`, `mc.bbs.enable` está en `on` y has mandado `advert` desde el repetidor |
 | `NO CARRIER` | La BBS no contesta: acércate, comprueba los parámetros de radio y pulsa `Enter` para reintentar |
 | Va lento | Es normal: LoRa envía muy pocos datos por segundo |

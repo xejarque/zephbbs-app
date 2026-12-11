@@ -7,7 +7,7 @@ import { BbsClient, MockTransport } from 'bbs-core';
 import { App } from './app.ts';
 import { initSettings } from './settings.ts';
 
-interface BootOptions { splash?: boolean; startView?: string; locale?: 'en' | 'es'; transport?: MockTransport }
+interface BootOptions { startView?: string; locale?: 'en' | 'es'; transport?: MockTransport }
 
 async function boot(options: BootOptions = {}) {
   const configPath = join(mkdtempSync(join(tmpdir(), 'zephbbs-tui-test-')), 'config.json');
@@ -26,10 +26,9 @@ async function boot(options: BootOptions = {}) {
     () => {
       quit = true;
     },
-    { splash: options.splash ?? false, startView: options.startView ?? 'boards' },
+    { startView: options.startView ?? 'boards' },
   );
-  const started = app.start();
-  if (!options.splash) await started;
+  await app.start();
   const frame = async () => {
     await new Promise((r) => setTimeout(r, 30));
     await renderOnce();
@@ -38,7 +37,7 @@ async function boot(options: BootOptions = {}) {
   const type = async (text: string) => {
     await mockInput.typeText(text);
   };
-  return { app, renderer, mockInput, frame, type, started, configPath, wasQuit: () => quit };
+  return { app, renderer, mockInput, frame, type, configPath, wasQuit: () => quit };
 }
 
 let current: Awaited<ReturnType<typeof boot>> | null = null;
@@ -140,7 +139,7 @@ describe('home menu', () => {
   test('lists every destination with its description', async () => {
     const t = await boots({ startView: 'menu' });
     const frame = await t.frame();
-    expect(frame).toContain('menu · 8');
+    expect(frame).toContain('menu · 16');
     for (const name of ['boards', 'bulletins', 'mail', 'media', 'feeds', 'hof', 'users', 'settings']) {
       expect(frame.toLowerCase()).toContain(name);
     }
@@ -462,20 +461,11 @@ describe('other views', () => {
   });
 });
 
-describe('splash', () => {
-  test('shows the boot screen first', async () => {
-    const t = await boots({ splash: true });
-    expect(await t.frame()).toContain('HANDSHAKING');
-    await t.started;
-    expect(await t.frame()).not.toContain('HANDSHAKING');
-  });
-});
-
 describe('spanish interface', () => {
   test('translates the header, menu and hints', async () => {
     const t = await boots({ startView: 'menu', locale: 'es' });
     const frame = await t.frame();
-    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio · 8', 'Ajustes', 'Tablones', 'Tablones de mensajes: leer y publicar', '<enter> Abrir']) {
+    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio · 16', 'Ajustes', 'Tablones', 'Tablones de mensajes: leer y publicar', '<enter> Abrir']) {
       expect(frame).toContain(text);
     }
     expect(frame).toContain('1 sin leer');
@@ -540,12 +530,6 @@ describe('spanish interface', () => {
     await t.type(':nada');
     t.mockInput.pressEnter();
     expect(await t.frame()).toContain('vista desconocida: nada');
-  });
-
-  test('splash is translated', async () => {
-    const t = await boots({ splash: true, locale: 'es' });
-    expect(await t.frame()).toContain('NEGOCIANDO');
-    await t.started;
   });
 });
 
@@ -635,7 +619,7 @@ describe('settings', () => {
     await t.frame();
     await t.type('8');
     const frame = await t.frame();
-    expect(frame).toContain('settings · 3');
+    expect(frame).toContain('settings · 9');
     expect(frame).toContain('Language');
     expect(frame).toContain('Auto (system: English)');
     expect(frame).toContain('Español');
@@ -648,7 +632,7 @@ describe('settings', () => {
     t.mockInput.pressArrow('down');
     t.mockInput.pressEnter();
     const frame = await t.frame();
-    expect(frame).toContain('ajustes · 3');
+    expect(frame).toContain('ajustes · 9');
     expect(frame).toContain('Idioma');
     expect(frame).toContain('Nodo:');
     expect(frame).toContain('idioma cambiado a Español');
@@ -680,7 +664,7 @@ describe('settings', () => {
     await t.frame();
     t.mockInput.pressEscape();
     const menu = await t.frame();
-    expect(menu).toContain('inicio · 8');
+    expect(menu).toContain('inicio · 16');
     expect(menu).toContain('Tablones de mensajes: leer y publicar');
     expect(menu).toContain('Ajustes: idioma y preferencias');
   });

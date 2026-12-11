@@ -1,10 +1,15 @@
+import { dirname, join } from 'node:path';
 import { type CliRenderer, createCliRenderer } from '@opentui/core';
-import { BbsClient, MockTransport } from 'bbs-core';
+import { BbsClient, GattBbsTransport, MockRepeaterLink, MockTransport, mockContacts } from 'bbs-core';
 import { App } from './app.ts';
+import { playBoot } from './boot-screen.ts';
 import { connectBle } from './ble-session.ts';
+import { showCrtEffect } from './crt.ts';
 import { FullScreen } from './full-screen.ts';
 import { type Locale, getLocale, macSystemLanguage } from './i18n.ts';
-import { initSettings } from './settings.ts';
+import { type Mesh, useMesh } from './node-service.ts';
+import { ReadingCache, useReadingCache } from './reading-cache.ts';
+import { crtEnabled, defaultConfigPath, initSettings } from './settings.ts';
 import { enableSound } from './sound.ts';
 
 const USAGE: Record<Locale, string> = {
@@ -29,6 +34,15 @@ function option(args: string[], flag: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 
+/** Each look costs two radio requests, so not too often. */
+const NEWS_CHECK_MS = 5 * 60_000;
+
+async function boot(renderer: CliRenderer): Promise<void> {
+  const screen = new FullScreen(renderer);
+  await playBoot(screen);
+  screen.close();
+}
+
 /** Over BLE, the link-up and the BBS choice happen on full-screen views before the app opens. */
 async function createClient(args: string[], renderer: CliRenderer): Promise<BbsClient> {
   if (args.includes('--mock')) {
@@ -49,6 +63,23 @@ async function createClient(args: string[], renderer: CliRenderer): Promise<BbsC
   }
 }
 
+/** How the repeater sections reach the mesh: through the same Companion, or the pretend one. */
+function meshFor({ transport }: BbsClient): Mesh {
+  if (transport instanceof GattBbsTransport) {
+    return {
+      link: transport,
+      contacts: () => transport.getContacts(),
+      bbsName: () => transport.getContacts().find((c) => c.pkHex === transport.getTargetContact())?.name ?? '',
+    };
+  }
+  return { link: new MockRepeaterLink({ latencyMs: 120 }), contacts: mockContacts, bbsName: () => 'V43-Repeater BBS' };
+}
+
+/** Each BBS keeps its own saved copies. */
+function bbsKey({ transport }: BbsClient): string {
+  return (transport instanceof GattBbsTransport && transport.getTargetContact()) || 'default';
+}
+
 async function main(): Promise<void> {
   const args = Bun.argv.slice(2);
   initSettings({ flag: option(args, '--lang'), env: process.env, system: macSystemLanguage });
@@ -59,16 +90,22 @@ async function main(): Promise<void> {
 
   enableSound(!args.includes('--mute'));
   const renderer = await createCliRenderer({ exitOnCtrlC: true });
+  showCrtEffect(renderer, crtEnabled());
+  await boot(renderer);
   const client = await createClient(args, renderer);
   await client.connect();
+  const mock = args.includes('--mock');
+  // Pretend readings are not worth keeping.
+  const dataFile = (name: string) => (mock ? undefined : join(dirname(defaultConfigPath(process.env)), name));
+  useMesh(meshFor(client), { historyPath: dataFile('history.json') });
+  useReadingCache(new ReadingCache(dataFile(`cache-${bbsKey(client)}.json`)));
 
   const quit = (): void => {
     app.stop();
     renderer.destroy();
     void client.disconnect().finally(() => process.exit(0));
   };
-  // Over BLE the dialing screen already played the intro, so the splash is only for the mock.
-  const app = new App(renderer, client, quit, { splash: args.includes('--mock') });
+  const app = new App(renderer, client, quit, { watchMs: NEWS_CHECK_MS });
   await app.start();
 }
 

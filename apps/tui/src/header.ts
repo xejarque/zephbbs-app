@@ -49,6 +49,10 @@ export class Header {
     this.root.add(this.info);
   }
 
+  paint(): void {
+    this.root.backgroundColor = theme.bg;
+  }
+
   update(state: HeaderState): void {
     this.logo.visible = state.width >= LOGO_WIDTH + INFO_WIDTH;
     this.logo.content = this.logoLines();
