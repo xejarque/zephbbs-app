@@ -4,8 +4,11 @@ import {
   CMD_SEND_SELF_ADVERT,
   CMD_SEND_TXT_MSG,
   CMD_SYNC_NEXT_MSG,
+  MODEM_CMD_COMPANION,
   MODEM_CMD_LIST_CONTACTS,
   MODEM_CMD_SELF_INFO,
+  MODEM_CONTACTS_FULL,
+  MODEM_FRAME_MAX_BYTES,
   PACKET_CHANNEL_MSG_V2,
   PACKET_CHANNEL_MSG_V3,
   PACKET_CONTACT,
@@ -23,6 +26,7 @@ import {
   utf8Decode,
   utf8Encode,
 } from './protocol.ts';
+import { RepeaterError, TXT_TYPE_CLI } from './repeater.ts';
 import type { BbsTransport, BbsTransportStatus } from './transport.ts';
 
 export type GattWriter = (bytes: Uint8Array) => Promise<void>;
@@ -46,10 +50,12 @@ export abstract class GattBbsTransport implements BbsTransport {
   private contactsSynced = false;
   private syncingContacts = false;
   private messageWaiting = false;
+  private modemCarriesCompanionFrames = false;
   private targetPkHex = '';
   private lastTimestamp = 0;
   private lineListeners = new Set<(line: string) => void>();
   private contactListeners = new Set<(contacts: ModemContact[]) => void>();
+  private frameListeners = new Set<(frame: Uint8Array) => void>();
 
   abstract connect(): Promise<void>;
   abstract disconnect(): Promise<void>;
@@ -76,10 +82,32 @@ export abstract class GattBbsTransport implements BbsTransport {
     return () => this.lineListeners.delete(cb);
   }
 
+  /** Every raw Companion frame, for requests that aren't BBS lines (repeater status, trace...). */
+  onFrame(cb: (frame: Uint8Array) => void): () => void {
+    this.frameListeners.add(cb);
+    return () => this.frameListeners.delete(cb);
+  }
+
+  async sendFrame(frame: Uint8Array): Promise<void> {
+    if (!this.writer || this.status !== 'connected') {
+      throw new Error('BLE Companion is not connected.');
+    }
+    if (this.mode === 'ble-nus') {
+      await this.writer(frame);
+      return;
+    }
+    if (!this.modemCarriesCompanionFrames) {
+      throw new RepeaterError('firmware');
+    }
+    if (frame.length >= MODEM_FRAME_MAX_BYTES) {
+      throw new Error('Command too long for this connection.');
+    }
+    await this.writer(Uint8Array.of(MODEM_CMD_COMPANION, ...frame));
+  }
+
   async refreshContacts(): Promise<void> {
     if (!this.writer || this.status !== 'connected') return;
-    const cmd = this.mode === 'ble-modem' ? MODEM_CMD_LIST_CONTACTS : CMD_GET_CONTACTS;
-    await this.writer(new Uint8Array([cmd]));
+    await this.writer(this.mode === 'ble-modem' ? listModemContacts() : Uint8Array.of(CMD_GET_CONTACTS));
   }
 
   async sendLine(line: string): Promise<void> {
@@ -101,8 +129,9 @@ export abstract class GattBbsTransport implements BbsTransport {
    * it booted, so this goes out before the first message. `flood` reaches nodes beyond one hop.
    */
   async sendSelfAdvert(flood: boolean): Promise<void> {
-    if (!this.writer || this.status !== 'connected' || this.mode !== 'ble-nus') return;
-    await this.writer(new Uint8Array([CMD_SEND_SELF_ADVERT, flood ? 1 : 0]));
+    const reachesCompanion = this.mode === 'ble-nus' || this.modemCarriesCompanionFrames;
+    if (this.status !== 'connected' || !reachesCompanion) return;
+    await this.sendFrame(Uint8Array.of(CMD_SEND_SELF_ADVERT, flood ? 1 : 0));
   }
 
   /** True once the Companion has finished dumping its contact list. */
@@ -116,6 +145,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     this.contactsSynced = false;
     this.syncingContacts = false;
     this.messageWaiting = false;
+    this.modemCarriesCompanionFrames = false;
   }
 
   protected clearLink(): void {
@@ -128,7 +158,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     this.mode = 'ble-modem';
     this.status = 'connected';
     await this.writer(new Uint8Array([MODEM_CMD_SELF_INFO]));
-    await this.writer(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+    await this.writer(listModemContacts());
   }
 
   protected async startNusSession(writer: GattWriter): Promise<void> {
@@ -140,11 +170,23 @@ export abstract class GattBbsTransport implements BbsTransport {
 
   protected handleModemPacket(u8: Uint8Array): void {
     const ev = decodeModemEvent(u8);
-    if (ev.type === 'contacts') {
+    if (ev.type === 'self') {
+      this.modemCarriesCompanionFrames = ev.carriesCompanionFrames;
+    } else if (ev.type === 'companion') {
+      this.handleModemCompanionFrame(ev.frame);
+    } else if (ev.type === 'contacts') {
       for (const c of ev.contacts) this.addOrUpdateContact(c);
-      this.contactsSynced = true;
+      this.contactsSynced ||= ev.done;
     } else if (ev.type === 'rxDm') {
       this.emitLine(ev.text, ev.fromPkHex);
+    }
+  }
+
+  private handleModemCompanionFrame(frame: Uint8Array): void {
+    if (frame[0] === PACKET_CONTACT && frame.length >= 132) {
+      this.addOrUpdateContact(this.decodeNusContact(frame));
+    } else {
+      this.emitFrame(frame);
     }
   }
 
@@ -155,6 +197,7 @@ export abstract class GattBbsTransport implements BbsTransport {
    */
   protected handleNusPacket(u8: Uint8Array): void {
     if (!u8 || u8.length === 0) return;
+    this.emitFrame(u8);
     const code = u8[0]!;
     if (code === PACKET_SELF_INFO) {
       this.syncingContacts = true;
@@ -170,7 +213,8 @@ export abstract class GattBbsTransport implements BbsTransport {
     } else if (code === PACKET_CONTACT_MSG_V3 || code === PACKET_CONTACT_MSG_V2) {
       const keyOffset = code === PACKET_CONTACT_MSG_V3 ? 4 : 1;
       const textOffset = keyOffset + 12;
-      if (u8.length > textOffset) {
+      const isCliReply = u8[keyOffset + 7] === TXT_TYPE_CLI;
+      if (u8.length > textOffset && !isCliReply) {
         this.emitLine(utf8Decode(u8.subarray(textOffset)), bytesToHex(u8.subarray(keyOffset, keyOffset + 6)));
       }
       this.drainNextMessage();
@@ -197,7 +241,11 @@ export abstract class GattBbsTransport implements BbsTransport {
     const pathLen = rawPathLen === 0xff ? undefined : rawPathLen & 0x3f;
     const lastAdvert =
       u8.length >= 136 ? (u8[132]! | (u8[133]! << 8) | (u8[134]! << 16) | (u8[135]! << 24)) >>> 0 : undefined;
-    return { pkHex, type, name, pathLen, lastAdvert };
+    const publicKey = bytesToHex(u8.subarray(1, 33));
+    // The top two bits of the length byte give the size of each hop's hash.
+    const hashSize = (rawPathLen >> 6) + 1;
+    const path = Array.from({ length: pathLen ?? 0 }, (_, i) => bytesToHex(u8.subarray(36 + i * hashSize, 37 + i * hashSize)));
+    return { pkHex, type, name, pathLen, lastAdvert, publicKey, path };
   }
 
   private encodeNusTextMessage(line: string): Uint8Array {
@@ -223,6 +271,10 @@ export abstract class GattBbsTransport implements BbsTransport {
     return this.lastTimestamp;
   }
 
+  private emitFrame(frame: Uint8Array): void {
+    for (const cb of [...this.frameListeners]) cb(frame);
+  }
+
   private emitLine(line: string, fromPk: string): void {
     if (fromPk !== this.targetPkHex.toLowerCase().slice(0, 12) &&
         (isSysOpReply(line, true) || isSysOpReply(line, false))) return;
@@ -237,6 +289,8 @@ export abstract class GattBbsTransport implements BbsTransport {
     for (const cb of this.contactListeners) cb(this.getContacts());
   }
 }
+
+const listModemContacts = (): Uint8Array => Uint8Array.of(MODEM_CMD_LIST_CONTACTS, MODEM_CONTACTS_FULL);
 
 /** GATT allows one write in flight; chain them so overlapping callers queue instead of failing. */
 function serializeWrites(writer: GattWriter): GattWriter {

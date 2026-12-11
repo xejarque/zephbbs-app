@@ -12,10 +12,17 @@ export const NUS_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 export const MODEM_CMD_LIST_CONTACTS = 0x01;
 export const MODEM_CMD_SEND_DM = 0x02;
 export const MODEM_CMD_SELF_INFO = 0x03;
+/** Carries a Companion frame to the node, and its replies back in MODEM_EVT_COMPANION. */
+export const MODEM_CMD_COMPANION = 0x04;
 export const MODEM_EVT_CONTACTS = 0x81;
 export const MODEM_EVT_SEND_ACK = 0x82;
 export const MODEM_EVT_RX_DM = 0x83;
 export const MODEM_EVT_SELF_INFO = 0x84;
+export const MODEM_EVT_COMPANION = 0x85;
+/** Bit of the last SELF_INFO byte: the modem takes MODEM_CMD_COMPANION. */
+export const MODEM_CAP_COMPANION = 0x01;
+/** Second byte of LIST_CONTACTS: send whole contact records. Older firmware ignores it. */
+export const MODEM_CONTACTS_FULL = 0x01;
 
 // MeshCore Companion NUS fallback opcodes
 export const CMD_APP_START = 0x01;
@@ -108,12 +115,17 @@ export interface ModemContact {
   name: string;
   /** Hops on the stored route: 0 is a direct link. Undefined when the route is unknown (flood). */
   pathLen?: number;
+  /** Whole 32-byte key in hex: the Companion needs it to log in or send requests. */
+  publicKey?: string;
+  /** First key byte of each repeater on the stored route, nearest first. */
+  path?: string[];
   /** Unix seconds of the last advert heard from this contact, when the Companion reports it. */
   lastAdvert?: number;
 }
 
 export type ModemEvent =
-  | { type: 'self'; pkHex: string; name: string }
+  | { type: 'self'; pkHex: string; name: string; carriesCompanionFrames: boolean }
+  | { type: 'companion'; frame: Uint8Array }
   | { type: 'contacts'; done: boolean; contacts: ModemContact[] }
   | { type: 'sendAck'; status: number }
   | { type: 'rxDm'; fromPkHex: string; snrDb: number; text: string }
@@ -249,7 +261,11 @@ export function decodeModemEvent(u8: Uint8Array): ModemEvent {
       type: 'self',
       pkHex: bytesToHex(u8.subarray(1, 7)),
       name: utf8Decode(u8.subarray(8, Math.min(u8.length, 8 + nlen))),
+      carriesCompanionFrames: ((u8[8 + nlen] ?? 0) & MODEM_CAP_COMPANION) !== 0,
     };
+  }
+  if (op === MODEM_EVT_COMPANION && u8.length >= 2) {
+    return { type: 'companion', frame: u8.slice(1) };
   }
   if (op === MODEM_EVT_CONTACTS && u8.length >= 3) {
     const done = u8[1] !== 0;

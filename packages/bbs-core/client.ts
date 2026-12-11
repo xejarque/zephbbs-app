@@ -20,6 +20,7 @@ import {
   sanitizeMediaTitle,
   splitMediaChunks,
 } from './protocol.ts';
+import { B1Reassembler, parseB1Part } from './multipart.ts';
 import { checkMove, parseCheckersBoard, parseChessFen } from './game-rules.ts';
 import type { BbsTransport } from './transport.ts';
 
@@ -280,13 +281,26 @@ function unvalidatedMove(kind: 'c' | 'k', move: string): string {
   return kind === 'k' ? typed.toLowerCase().replace(/[-x\s]/g, '') : typed;
 }
 
+interface PendingRequest {
+  answer(res: B1Response): void;
+  /** Part of a long answer arrived: the rest gets the full waiting time again. */
+  keepWaiting(): void;
+}
+
+/**
+ * Asks READ for whole texts. A firmware that can sends them in several parts; an older one
+ * ignores this and answers with its shortened single reply.
+ */
+const WHOLE_TEXT = 'full';
+
 export class BbsClient {
   /** Last state read or answered per game on this link; stale after the rival moves until refreshed. */
   private readonly knownGames = new Map<string, BbsGameState>();
 
   private seq = 1;
   private readonly nextSequence: () => number;
-  private pending = new Map<number, (res: B1Response) => void>();
+  private pending = new Map<number, PendingRequest>();
+  private readonly reassembler = new B1Reassembler();
   private unsub: (() => void) | null = null;
   private readonly timeoutMs: number;
   private authenticatedSession = false;
@@ -321,19 +335,19 @@ export class BbsClient {
 
   async connect(): Promise<void> {
     if (!this.unsub) {
-      this.unsub = this.transport.onLine((line) => {
-        const res = parseB1Response(line);
-        if (!res) return;
-        const waiter = this.pending.get(res.seq);
-        if (waiter) {
-          this.pending.delete(res.seq);
-          waiter(res);
-        }
-      });
+      this.unsub = this.transport.onLine((line) => this.receive(line));
     }
     if (this.transport.status !== 'connected') {
       await this.transport.connect();
     }
+  }
+
+  private receive(line: string): void {
+    const part = parseB1Part(line);
+    if (part && !this.pending.has(part.seq)) return;
+    if (part) this.pending.get(part.seq)!.keepWaiting();
+    const res = part ? this.reassembler.add(part) : parseB1Response(line);
+    if (res) this.pending.get(res.seq)?.answer(res);
   }
 
   async disconnect(): Promise<void> {
@@ -363,19 +377,31 @@ export class BbsClient {
     const line = formatB1Command(cmd, seq, args);
 
     return new Promise<B1Response>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(seq);
-        reject(new Error(`Timeout waiting for ${cmd} (seq=${seq})`));
-      }, this.timeoutMs);
-
-      this.pending.set(seq, (res) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const forget = () => {
         clearTimeout(timer);
-        resolve(res);
+        this.pending.delete(seq);
+        this.reassembler.drop(seq);
+      };
+      const keepWaiting = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          forget();
+          reject(new Error(`Timeout waiting for ${cmd} (seq=${seq})`));
+        }, this.timeoutMs);
+      };
+
+      this.pending.set(seq, {
+        keepWaiting,
+        answer: (res) => {
+          forget();
+          resolve(res);
+        },
       });
+      keepWaiting();
 
       (sendLine ? sendLine(line) : this.transport.sendLine(line)).catch((err) => {
-        clearTimeout(timer);
-        this.pending.delete(seq);
+        forget();
         reject(err);
       });
     });
@@ -466,8 +492,15 @@ export class BbsClient {
     return (await this.readBoardPage(boardId, page)).entries;
   }
 
-  async readBoardPage(boardId: number, page = 1, sendLine?: BbsTransport['sendLine']): Promise<BbsBoardPage> {
-    const res = await this.requireOk('READ', `board:${boardId}:${page}`, sendLine);
+  /** With `preview`, the texts come shortened in a single reply, which costs much less airtime. */
+  async readBoardPage(
+    boardId: number,
+    page = 1,
+    sendLine?: BbsTransport['sendLine'],
+    { preview = false } = {},
+  ): Promise<BbsBoardPage> {
+    const size = preview ? '' : `:${WHOLE_TEXT}`;
+    const res = await this.requireOk('READ', `board:${boardId}:${page}${size}`, sendLine);
     const entries = res.payload ? res.payload.split('|').map((item) => {
       const at = item.indexOf('@');
       const head = at >= 0 ? item.slice(0, at) : '0';
@@ -506,7 +539,7 @@ export class BbsClient {
   }
 
   async readBulletin(id: number): Promise<BbsBulletinDetail> {
-    const res = await this.requireOk('READ', `bulletin:${id}`);
+    const res = await this.requireOk('READ', `bulletin:${id}:1:${WHOLE_TEXT}`);
     const colon = res.payload.indexOf(':');
     return {
       id,
@@ -539,7 +572,7 @@ export class BbsClient {
   }
 
   async readMail(id: number): Promise<BbsMailDetail> {
-    const res = await this.requireOk('READ', `mail:${id}`);
+    const res = await this.requireOk('READ', `mail:${id}:1:${WHOLE_TEXT}`);
     const at = res.payload.indexOf('@');
     const rest = at >= 0 ? res.payload.slice(at + 1) : res.payload;
     const colon = rest.indexOf(':');

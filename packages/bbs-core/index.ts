@@ -4,3 +4,6 @@ export * from './web-ble-transport.ts';
 export * from './native-ble-transport.ts';
 export * from './client.ts';
 export * from './gatt-bbs-transport.ts';
+export * from './repeater.ts';
+export * from './multipart.ts';
+export * from './mock-repeater.ts';

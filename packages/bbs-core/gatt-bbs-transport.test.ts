@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { GattBbsTransport } from './gatt-bbs-transport.ts';
+import { RepeaterClient } from './repeater.ts';
 import {
   CMD_APP_START,
   CMD_GET_CONTACTS,
@@ -13,6 +14,12 @@ import {
   MODEM_CMD_LIST_CONTACTS,
   MODEM_CMD_SELF_INFO,
   MODEM_CMD_SEND_DM,
+  MODEM_CMD_COMPANION,
+  MODEM_CONTACTS_FULL,
+  MODEM_EVT_COMPANION,
+  MODEM_EVT_CONTACTS,
+  MODEM_EVT_SELF_INFO,
+  CMD_SEND_SELF_ADVERT,
   PACKET_CONTACT,
   PACKET_CONTACT_MSG_V3,
   utf8Encode,
@@ -40,6 +47,9 @@ class FakeGattTransport extends GattBbsTransport {
   feedNus(u8: Uint8Array): void {
     this.handleNusPacket(u8);
   }
+  feedModem(u8: Uint8Array): void {
+    this.handleModemPacket(u8);
+  }
 }
 
 function nusContactPacket(pk: number[], name: string): Uint8Array {
@@ -52,6 +62,18 @@ function nusContactPacket(pk: number[], name: string): Uint8Array {
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** SELF_INFO of a modem named "C"; older firmware sends no capability byte. */
+const modemSelfInfo = (...capabilities: number[]) =>
+  Uint8Array.of(MODEM_EVT_SELF_INFO, 1, 2, 3, 4, 5, 6, 1, 0x43, ...capabilities);
+const tunnelled = (frame: ArrayLike<number>) => Uint8Array.of(MODEM_EVT_COMPANION, ...Array.from(frame));
+
+async function modemWithTunnel(): Promise<FakeGattTransport> {
+  const t = new FakeGattTransport();
+  await t.openModem();
+  t.feedModem(modemSelfInfo(1));
+  return t;
+}
 
 describe('GattBbsTransport', () => {
   test('modem session announces itself and requests contacts', async () => {
@@ -140,6 +162,64 @@ describe('GattBbsTransport', () => {
     await flush();
     expect(t.hasSyncedContacts()).toBe(true);
     expect(t.written.slice(1).map((w) => w[0])).toEqual([CMD_GET_CONTACTS, CMD_SYNC_NEXT_MSG]);
+  });
+
+  test('modem contacts are requested as full records and arrive with their whole key', async () => {
+    const t = await modemWithTunnel();
+    expect([...t.written[1]!]).toEqual([MODEM_CMD_LIST_CONTACTS, MODEM_CONTACTS_FULL]);
+
+    const key = Array.from({ length: 32 }, (_, i) => i + 1);
+    t.feedModem(tunnelled(nusContactPacket(key, 'Repeater')));
+    expect(t.hasSyncedContacts()).toBe(false);
+    t.feedModem(Uint8Array.of(MODEM_EVT_CONTACTS, 1, 0));
+
+    expect(t.hasSyncedContacts()).toBe(true);
+    expect(t.getContacts()[0]!.name).toBe('Repeater');
+    expect(t.getContacts()[0]!.publicKey).toHaveLength(64);
+  });
+
+  test('companion frames travel wrapped through a modem that offers it', async () => {
+    const t = await modemWithTunnel();
+    const frames: number[][] = [];
+    t.onFrame((frame) => frames.push([...frame]));
+
+    await t.sendFrame(Uint8Array.of(0x1b, 9, 9));
+    await t.sendSelfAdvert(true);
+    t.feedModem(tunnelled([0x87, 0, 1]));
+
+    expect(t.written.slice(2).map((w) => [...w])).toEqual([
+      [MODEM_CMD_COMPANION, 0x1b, 9, 9],
+      [MODEM_CMD_COMPANION, CMD_SEND_SELF_ADVERT, 1],
+    ]);
+    expect(frames).toEqual([[0x87, 0, 1]]);
+  });
+
+  test('a modem with older firmware asks for an update and sends no advert', async () => {
+    const t = new FakeGattTransport();
+    await t.openModem();
+    t.feedModem(modemSelfInfo());
+
+    const repeater = new RepeaterClient(t, 'ab'.repeat(32));
+    await expect(repeater.status()).rejects.toMatchObject({ failure: 'firmware' });
+    await expect(repeater.login('secret')).rejects.toMatchObject({ failure: 'firmware' });
+    await t.sendSelfAdvert(true);
+    expect(t.written).toHaveLength(2);
+  });
+
+  test('a frame too long for the modem is refused', async () => {
+    const t = await modemWithTunnel();
+    await expect(t.sendFrame(new Uint8Array(176))).rejects.toThrow('too long');
+  });
+
+  test('a repeater CLI command gets its reply through the modem', async () => {
+    const t = await modemWithTunnel();
+    const key = 'ab'.repeat(32);
+    const reply = new RepeaterClient(t, key).run('ver');
+    await flush();
+    const header = [PACKET_CONTACT_MSG_V2, ...Array(6).fill(0xab), 0xff, 1, 0, 0, 0, 0];
+    t.feedModem(tunnelled([...header, ...utf8Encode('1.19.0')]));
+
+    expect(await reply).toBe('1.19.0');
   });
 
   test('legacy v2 direct messages become lines', async () => {
