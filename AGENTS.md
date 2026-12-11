@@ -33,3 +33,13 @@ command confused you, record it: `bun exact.mjs feedback note "<what happened>"`
 exact2's commit and the last exit code, never output or code. `bun exact.mjs feedback status` says
 whether notes are sent and whether to keep a diary; under `never`, skip all of this.
 <!-- exact:end -->
+
+## Worktrees (keep disk usage down)
+
+- Run `git worktree list` first and reuse an existing worktree for the same task or branch.
+- Create one with `orca worktree create --repo path:$HOME/git/zephbbs-app --name <name> --setup run`.
+- Rust `target/` directories (also under `.exact/`) take several GB. Delete the ones you created when the task
+  is done.
+- Firmware changes go in a ZephtaCore worktree: follow the "Worktrees" section of
+  `$HOME/git/ZephtaCore/AGENTS.md` before creating one.
+- Remove a worktree only if nothing is uncommitted or unpushed; otherwise ask.
