@@ -1,12 +1,13 @@
 import { BoxRenderable, type CliRenderer, type KeyEvent, StyledText, TextRenderable, bg, fg } from '@opentui/core';
 import { LOGO, theme } from './theme.ts';
+import { clip } from './text.ts';
 
 export type Part = readonly [text: string, color: string, background?: string];
 export type Line = Part[];
 
 /** What a full-screen view draws on each animation frame, and how it reacts to keys. */
 export interface ScreenView {
-  lines(frame: number, width: number): Line[];
+  lines(frame: number, width: number, height: number): Line[];
   onKey?(key: KeyEvent): void;
 }
 
@@ -15,8 +16,30 @@ const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', 
 
 export const spinner = (frame: number): string => SPINNER[frame % SPINNER.length]!;
 
-const lineWidth = (line: Line): number => line.reduce((sum, [text]) => sum + Bun.stringWidth(text), 0);
+export const lineWidth = (line: Line): number => line.reduce((sum, [text]) => sum + Bun.stringWidth(text), 0);
 const margin = (columns: number): Part => [' '.repeat(Math.max(0, Math.floor(columns))), theme.bg];
+
+export function fitLine(line: Line, width: number, ellipsis = false): Line {
+  if (width <= 0) return [];
+  const truncate = ellipsis && lineWidth(line) > width;
+  if (truncate) width--;
+  const result: Line = [];
+  for (const [text, color, background] of line) {
+    const clipped = clip(text, width);
+    result.push([clipped, color, background]);
+    width -= Bun.stringWidth(clipped);
+    if (clipped !== text || width <= 0) break;
+  }
+  if (truncate) result.push(['…', result.at(-1)?.[1] ?? theme.dim]);
+  return result;
+}
+
+export function focusLine(line: Line, selected: boolean, width: number): Line {
+  const fitted = fitLine([[selected ? '▸ ' : '  ', theme.amber], ...line], width);
+  if (!selected) return fitted;
+  fitted.push(margin(width - lineWidth(fitted)));
+  return fitted.map(([text, color]) => [text, color, theme.selectedBg]);
+}
 
 export function center(line: Line, width: number): Line {
   return [margin((width - lineWidth(line)) / 2), ...line];
@@ -84,7 +107,8 @@ export class FullScreen {
 
   private draw(): void {
     if (!this.view) return;
-    const lines = this.view.lines(this.frame, this.renderer.width);
+    const lines = this.view.lines(this.frame, this.renderer.width, this.renderer.height)
+      .map((line) => fitLine(line, this.renderer.width));
     const top = Math.max(0, Math.floor((this.renderer.height - lines.length) / 2) - 1);
     this.text.content = toStyled([...Array.from({ length: top }, (): Line => []), ...lines]);
     this.renderer.requestRender();

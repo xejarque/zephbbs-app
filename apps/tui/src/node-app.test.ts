@@ -5,16 +5,27 @@ import { join } from 'node:path';
 import { createTestRenderer } from '@opentui/core/testing';
 import { BbsClient, MockRepeaterLink, MockTransport, mockContacts } from 'bbs-core';
 import { App } from './app.ts';
+import { showCrtEffect } from './crt.ts';
+import { sparkline } from './gauges.ts';
 import { type NodeOptions, NodeService, useMesh } from './node-service.ts';
 import { meshTree } from './node-views.ts';
 import { initSettings } from './settings.ts';
+import { THEME_NAMES, type ThemeName, applyTheme } from './theme.ts';
 
 const mesh = () => ({ link: new MockRepeaterLink(), contacts: mockContacts, bbsName: () => 'V43-Repeater BBS' });
 
-async function boot({ width = 100, height = 32 } = {}, options: NodeOptions = {}) {
-  initSettings({ path: join(mkdtempSync(join(tmpdir(), 'zephbbs-node-test-')), 'config.json'), env: {}, system: () => 'en' });
+interface Viewport {
+  width?: number;
+  height?: number;
+  locale?: 'en' | 'es';
+  theme?: ThemeName;
+}
+
+async function boot({ width = 100, height = 32, locale = 'en', theme }: Viewport = {}, options: NodeOptions = {}) {
+  initSettings({ path: join(mkdtempSync(join(tmpdir(), 'zephbbs-node-test-')), 'config.json'), env: {}, system: () => locale });
+  if (theme) applyTheme(theme);
   const service = useMesh(mesh(), options)!;
-  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width, height });
+  const { renderer, mockInput, renderOnce, captureCharFrame, captureSpans } = await createTestRenderer({ width, height });
   const client = new BbsClient(new MockTransport());
   await client.connect();
   const app = new App(renderer, client, () => {}, { startView: 'menu' });
@@ -35,7 +46,7 @@ async function boot({ width = 100, height = 32 } = {}, options: NodeOptions = {}
     }
     return frame();
   };
-  return { app, renderer, service, press, frame };
+  return { app, renderer, service, press, frame, captureSpans };
 }
 
 let current: Awaited<ReturnType<typeof boot>> | null = null;
@@ -65,7 +76,7 @@ describe('choosing a repeater', () => {
   });
 
   test('enter chooses it and shows its numbers', async () => {
-    const ui = await boots();
+    const ui = await boots({ height: 36 });
     const frame = await chooseRepeater(ui);
     expect(ui.service.repeater?.name).toBe('V43-Repeater');
     for (const label of ['Firmware', 'Battery', 'Noise floor', 'Packets received', 'Neighbours']) expect(frame).toContain(label);
@@ -74,32 +85,33 @@ describe('choosing a repeater', () => {
   test('c goes back to the list', async () => {
     const ui = await boots();
     await chooseRepeater(ui);
-    expect(await ui.press('c')).toContain('looks like the one of this BBS');
+    expect(await ui.press('c', 'escape')).toContain('looks like the one of this BBS');
     expect(ui.service.repeater).toBeNull();
   });
 });
 
-describe('home panels', () => {
-  test('a wide terminal shows the menu and, beside it, how to get the node data', async () => {
+describe('mesh overview', () => {
+  test('mesh shares the persistent monitors with the rest of the console', async () => {
     const ui = await boots({ width: 150, height: 45 });
-    const frame = await ui.frame();
-    expect(frame).toContain('Message boards: read and post');
-    expect(frame).toContain('choose your repeater');
+    const frame = await ui.press(':mesh', 'enter');
+    expect(frame).toContain('My repeater: battery, radio and traffic');
+    expect(frame).toContain('╭─ BBS');
+    expect(frame).toContain('╭─ Companion');
   });
 
-  test('once a repeater is chosen the panels show its battery and neighbours', async () => {
+  test('the repeater selector does not replace the Companion or BBS identities', async () => {
     const ui = await boots({ width: 150, height: 45 });
     await chooseRepeater(ui);
-    const frame = await ui.press('escape');
-    for (const text of ['╭─ node', '╭─ radio', 'neighbours · 5', 'Collserola-RPT', 'Message boards: read and post']) {
+    const frame = await ui.press(':mesh', 'enter');
+    for (const text of ['╭─ Companion', 'Demo Companion', 'Known contacts · 7', '╭─ BBS', 'V43-Repeater', 'My repeater: battery, radio and traffic']) {
       expect(frame).toContain(text);
     }
   });
 
   test('a narrow terminal keeps the menu alone', async () => {
     const ui = await boots();
-    const frame = await ui.frame();
-    expect(frame).toContain('Message boards: read and post');
+    const frame = await ui.press(':mesh', 'enter');
+    expect(frame).toContain('My repeater: battery, radio and traffic');
     expect(frame).not.toContain('╭─ node');
   });
 });
@@ -112,6 +124,17 @@ describe('mesh sections', () => {
     const trace = await ui.press('enter');
     expect(trace).toContain('trace / Collserola-RPT');
     expect(trace).toContain('Round trip');
+  });
+
+  test('compact Vecinos keeps names and SNR visible before the gauge', async () => {
+    const ui = await boots({ width: 44, height: 18, locale: 'es' });
+    await chooseRepeater(ui);
+    const frame = await ui.press('escape', 'v');
+    const focused = frame.split('\n').find((line) => line.includes('▸'));
+    expect(focused).toContain('Collserola-RPT');
+    expect(focused).toContain('11.5 dB');
+    expect(focused).not.toContain('█');
+    expect(frame).toContain('<esc> Volver');
   });
 
   test('trace works without choosing a repeater', async () => {
@@ -140,6 +163,10 @@ describe('mesh sections', () => {
     expect(frame).toMatch(/[▁▂▃▄▅▆▇█]{3}/);
   });
 
+  test('a flat series uses a horizontal line', () => {
+    expect(sparkline([4120, 4120, 4120])).toBe('───');
+  });
+
   test('readings are kept between runs', async () => {
     const historyPath = join(mkdtempSync(join(tmpdir(), 'zephbbs-history-')), 'history.json');
     const first = new NodeService(mesh(), { historyPath });
@@ -149,6 +176,33 @@ describe('mesh sections', () => {
     second.choose(second.repeaters()[0]!);
     expect(second.history()).toHaveLength(1);
   });
+});
+
+function luminance([r, g, b]: number[]): number {
+  const linear = (value: number) => value / 255 <= 0.04045 ? value / 3294.6 : ((value / 255 + 0.055) / 1.055) ** 2.4;
+  return 0.2126 * linear(r!) + 0.7152 * linear(g!) + 0.0722 * linear(b!);
+}
+
+test.each(THEME_NAMES)('%s keeps focus, measurements and footer readable with or without CRT', async (theme) => {
+  const ui = await boots({ width: 80, height: 24, theme });
+  await chooseRepeater(ui);
+  await ui.press('escape', 'v', 'down');
+  for (const crt of [false, true]) {
+    showCrtEffect(ui.renderer, crt);
+    const frame = await ui.frame();
+    const focused = frame.split('\n').find((line) => line.includes('▸'));
+    expect(focused).toContain('Tibidabo');
+    expect(focused).toContain('█');
+    expect(focused).toContain('·');
+    const lines = ui.captureSpans().lines.filter(({ spans }) => /Tibidabo|Collserola-RPT|<esc> Back/.test(spans.map((span) => span.text).join('')));
+    expect(lines).toHaveLength(3);
+    for (const span of lines.flatMap(({ spans }) => spans).filter((span) => /[\p{L}\p{N}▸█·]/u.test(span.text))) {
+      const foreground = luminance(span.fg.toInts());
+      const background = luminance(span.bg.toInts());
+      const contrast = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
+    }
+  }
 });
 
 describe('administration', () => {

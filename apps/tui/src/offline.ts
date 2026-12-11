@@ -6,7 +6,7 @@ import type { Detail, ResourceView, Row } from './views.ts';
 
 /** Only what can be saved: rows and messages, not the functions attached to them. */
 const plainRow = ({ id, cells, accent }: Row): Row => ({ id, cells, accent });
-const plainDetail = ({ title, body, messages }: Detail): Detail => ({ title, body, messages });
+const plainDetail = ({ title, crumb, body, messages }: Detail): Detail => ({ title, crumb, body, messages });
 
 const age = (savedAt: number): string => ago(Math.round((Date.now() - savedAt) / 1000));
 

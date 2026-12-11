@@ -23,7 +23,7 @@ export function bootLines(frame: number, width: number): Line[] {
     [],
     center([['█'.repeat(filled), theme.fg], ['░'.repeat(BAR_WIDTH - filled), theme.faint]], width),
     [],
-    center([[t('press a key to skip'), theme.faint]], width),
+    center([[t('press a key to skip'), theme.dim]], width),
   ];
 }
 
@@ -32,10 +32,11 @@ export function playBoot(screen: FullScreen): Promise<void> {
   return new Promise((resolve) => {
     let start: number | undefined;
     screen.show({
-      lines: (frame, width) => {
+      lines: (frame, width, height) => {
         const elapsed = frame - (start ??= frame);
         if (elapsed >= BOOT_FRAMES) resolve();
-        return bootLines(elapsed, width);
+        const lines = bootLines(elapsed, width);
+        return lines.slice(Math.max(0, lines.length - height));
       },
       onKey: () => resolve(),
     });

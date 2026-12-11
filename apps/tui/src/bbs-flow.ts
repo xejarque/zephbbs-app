@@ -77,7 +77,7 @@ async function callBbs(screen: FullScreen, link: GattBbsTransport, contact: Mode
     let outcome: DialOutcome = 'ringing';
     let onKey = (_key: KeyEvent): void => undefined;
     screen.show({
-      lines: (frame, width) =>
+      lines: (frame, width, height) =>
         dialingLines(
           {
             bbs: contact.name,
@@ -89,6 +89,7 @@ async function callBbs(screen: FullScreen, link: GattBbsTransport, contact: Mode
           },
           frame,
           width,
+          height,
         ),
       onKey: (key) => onKey(key),
     });

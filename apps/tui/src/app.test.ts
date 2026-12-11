@@ -3,19 +3,20 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestRenderer } from '@opentui/core/testing';
-import { BbsClient, MockTransport } from 'bbs-core';
+import { BbsClient, CompanionChannelError, type CompanionChannelMessage, MockTransport } from 'bbs-core';
 import { App } from './app.ts';
+import { RadioSession } from './radio.ts';
 import { initSettings } from './settings.ts';
 
-interface BootOptions { startView?: string; locale?: 'en' | 'es'; transport?: MockTransport }
+interface BootOptions { startView?: string; locale?: 'en' | 'es'; transport?: MockTransport; width?: number; height?: number; radio?: RadioSession }
 
 async function boot(options: BootOptions = {}) {
   const configPath = join(mkdtempSync(join(tmpdir(), 'zephbbs-tui-test-')), 'config.json');
   const locale = options.locale ?? 'en';
   initSettings({ path: configPath, env: {}, system: () => locale });
-  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({
-    width: 100,
-    height: 28,
+  const { renderer, mockInput, renderOnce, captureCharFrame, resize } = await createTestRenderer({
+    width: options.width ?? 100,
+    height: options.height ?? 28,
   });
   const client = new BbsClient(options.transport ?? new MockTransport());
   await client.connect();
@@ -26,7 +27,7 @@ async function boot(options: BootOptions = {}) {
     () => {
       quit = true;
     },
-    { startView: options.startView ?? 'boards' },
+    { startView: options.startView ?? 'boards', radio: options.radio },
   );
   await app.start();
   const frame = async () => {
@@ -37,7 +38,7 @@ async function boot(options: BootOptions = {}) {
   const type = async (text: string) => {
     await mockInput.typeText(text);
   };
-  return { app, renderer, mockInput, frame, type, configPath, wasQuit: () => quit };
+  return { app, renderer, mockInput, frame, resize, type, configPath, wasQuit: () => quit };
 }
 
 let current: Awaited<ReturnType<typeof boot>> | null = null;
@@ -56,7 +57,7 @@ describe('navigation', () => {
   test('shows boards from the mock BBS', async () => {
     const t = await boots();
     const frame = await t.frame();
-    expect(frame).toContain('Node:');
+    expect(frame).toContain('╭─ BBS');
     expect(frame).toContain('general');
     expect(frame).toContain('V43-Repeater');
   });
@@ -136,14 +137,14 @@ test('SysOp can confirm deletion from board detail, with an explicit post number
 });
 
 describe('home menu', () => {
-  test('lists every destination with its description', async () => {
+  test('shows BBS activity and groups the secondary destinations', async () => {
     const t = await boots({ startView: 'menu' });
     const frame = await t.frame();
-    expect(frame).toContain('menu · 16');
-    for (const name of ['boards', 'bulletins', 'mail', 'media', 'feeds', 'hof', 'users', 'settings']) {
+    for (const name of ['boards', 'bulletins', 'mail', 'radio', 'explore', 'mesh', 'settings']) {
       expect(frame.toLowerCase()).toContain(name);
     }
-    expect(frame).toContain('Message boards: read and post');
+    expect(frame).toContain('1 unread');
+    expect(frame).toContain('Bienvenidos a ZephCore BBS!');
   });
 
   test('arrows + enter open a destination and esc returns to the menu', async () => {
@@ -154,12 +155,14 @@ describe('home menu', () => {
     t.mockInput.pressEnter();
     expect(await t.frame()).toContain('mail ·');
     t.mockInput.pressEscape();
-    expect(await t.frame()).toContain('menu ·');
+    expect(await t.frame()).toContain('▸ 3 Mail');
   });
 
   test('number keys jump straight to a destination', async () => {
     const t = await boots({ startView: 'menu' });
     await t.frame();
+    await t.type('6');
+    expect(await t.frame()).toContain('explore · 4');
     await t.type('6');
     const frame = await t.frame();
     expect(frame).toContain('hof ·');
@@ -171,7 +174,156 @@ describe('home menu', () => {
     await t.frame();
     await t.type(':menu');
     t.mockInput.pressEnter();
-    expect(await t.frame()).toContain('menu ·');
+    expect(await t.frame()).toContain('1 Boards');
+  });
+
+  test('left climbs from a directly addressed tool to its section and then to the sidebar', async () => {
+    const ui = await boots({ startView: 'users', width: 80, height: 24 });
+    expect(await ui.frame()).toContain('│ 6 Explore');
+    ui.mockInput.pressArrow('left');
+    const parent = await ui.frame();
+    expect(parent).toContain('explore · 4');
+    expect(parent).toContain('Users');
+    ui.mockInput.pressArrow('left');
+    expect(await ui.frame()).toContain('▸ 6 Explore');
+  });
+
+  test('restores a filtered list and its focus without re-reading it', async () => {
+    let lists = 0;
+    class CountingTransport extends MockTransport {
+      override async sendLine(line: string): Promise<void> {
+        if (line.startsWith('@B1:LIST:')) lists++;
+        await super.sendLine(line);
+      }
+    }
+    const ui = await boots({ transport: new CountingTransport() });
+    await ui.frame();
+    await ui.type('/radio');
+    ui.mockInput.pressEnter();
+    await ui.type(':explore');
+    ui.mockInput.pressEnter();
+    expect(await ui.frame()).toContain('explore · 4');
+    ui.mockInput.pressEscape();
+    const frame = await ui.frame();
+    expect(frame).toContain('/radio');
+    expect(frame.split('\n').find((line) => line.includes('▸'))).toContain('radio');
+    expect(lists).toBe(1);
+  });
+
+  test('resizing preserves monitoring and keeps the selected section reachable', async () => {
+    const ui = await boots({ startView: 'menu', width: 132, height: 32 });
+    const wide = (await ui.frame()).split('\n');
+    expect(wide[1]).toContain('███████╗');
+    const menuNumbers = wide.flatMap((line) => Array.from(line.slice(0, 34).matchAll(/\b[1-8](?= [A-Z])/g), (match) => match[0]));
+    expect(menuNumbers).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
+    ui.resize(44, 18);
+    const frame = await ui.frame();
+    expect(frame).toContain('Companion  ');
+    expect(frame).toContain('BBS  V43-Repeater');
+    expect(frame).toContain('<enter> Open');
+    for (let i = 0; i < 7; i++) ui.mockInput.pressArrow('down');
+    expect(await ui.frame()).toContain('▸ 8 Settings');
+    ui.mockInput.pressArrow('right');
+    expect(await ui.frame()).toContain('settings · 9');
+    ui.mockInput.pressArrow('left');
+    expect(await ui.frame()).toContain('▸ 8 Settings');
+  });
+});
+
+function radioFixture(mode = 'ble-nus') {
+  let onMessage: (message: CompanionChannelMessage) => void = () => undefined;
+  const sent: { channel: number; text: string }[] = [];
+  let refuse = false;
+  const radio = new RadioSession({
+    mode,
+    status: 'connected',
+    listChannels: async () => [{ id: 0, name: 'Public' }, { id: 3, name: '#sierra' }],
+    onChannelMessage: (listener) => {
+      onMessage = listener;
+      return () => { onMessage = () => undefined; };
+    },
+    onDisconnect: () => () => undefined,
+    async sendChannelText(channel, text) {
+      if (refuse) throw new CompanionChannelError('unconfirmed');
+      sent.push({ channel, text });
+      return 1_800_000_000;
+    },
+  });
+  return {
+    radio, sent, refuse: () => { refuse = true; },
+    receive: (channel: number, text: string, timestamp = 1_800_000_001) => onMessage({ channel, text, timestamp }),
+  };
+}
+
+describe('Radio workspace', () => {
+  test('shows new counts outside Radio, opens a single channel, and updates it live', async () => {
+    const fixture = radioFixture();
+    fixture.receive(0, 'EA3A: tráfico público');
+    fixture.receive(3, 'EA3B: vista desde la cima');
+    fixture.receive(3, 'EA3B: vista desde la cima');
+    const ui = await boots({ startView: 'menu', width: 44, height: 18, locale: 'es', radio: fixture.radio });
+    expect(await ui.frame()).toContain('F4 Radio · 2 nuevos');
+    ui.mockInput.pressKey('F4');
+    let frame = await ui.frame();
+    expect(frame.split('\n').some((line) => line.includes('▸') && line.includes('Public'))).toBe(true);
+    expect(frame).toContain('#sierra');
+    ui.mockInput.pressArrow('down');
+    ui.mockInput.pressEnter();
+    frame = await ui.frame();
+    expect(frame).toContain('vista desde la cima');
+    expect(frame).not.toContain('tráfico público');
+    expect(frame).toContain('F4 Radio · 1 nuevo');
+    fixture.receive(3, 'EA3C: respuesta en directo', 1_800_000_002);
+    expect(await ui.frame()).toContain('respuesta en directo');
+    expect(fixture.radio.unread).toBe(1);
+    ui.mockInput.pressEscape();
+    expect((await ui.frame()).split('\n').some((line) => line.includes('▸') && line.includes('#sierra'))).toBe(true);
+    ui.mockInput.pressEscape();
+    expect(await ui.frame()).toContain('Actividad de tablones');
+  });
+
+  test('sends to the selected channel and labels what the Companion confirmed', async () => {
+    const fixture = radioFixture();
+    const ui = await boots({ startView: 'radio', radio: fixture.radio });
+    ui.mockInput.pressArrow('down');
+    ui.mockInput.pressEnter();
+    await ui.type('n');
+    expect(await ui.frame()).toContain('Message to #sierra');
+    ui.renderer.keyInput.processPaste(new TextEncoder().encode('73 📡'));
+    expect(await ui.frame()).toContain('7/127 bytes');
+    ui.mockInput.pressEnter();
+    const frame = await ui.frame();
+    expect(fixture.sent).toEqual([{ channel: 3, text: '73 📡' }]);
+    expect(frame).toContain('73 📡');
+    expect(frame).toContain('accepted by Companion');
+  });
+
+  test('keeps an unconfirmed draft and prevents sending beyond the byte limit', async () => {
+    const fixture = radioFixture();
+    fixture.refuse();
+    const ui = await boots({ startView: 'radio', radio: fixture.radio });
+    ui.mockInput.pressEnter();
+    await ui.type('n');
+    ui.renderer.keyInput.processPaste(new TextEncoder().encode('a'.repeat(128)));
+    ui.mockInput.pressEnter();
+    expect(await ui.frame()).toContain('128/127 bytes');
+    expect(fixture.radio.channel(0)?.draft).toBeUndefined();
+    ui.mockInput.pressEscape();
+    expect(await ui.frame()).not.toContain('128/127 bytes');
+    await ui.type('n73 desde casa');
+    ui.mockInput.pressEnter();
+    expect(await ui.frame()).toContain('did not confirm the send');
+    ui.mockInput.pressEscape();
+    await ui.frame();
+    await ui.type('n');
+    expect(await ui.frame()).toContain('73 desde casa');
+    expect(fixture.radio.channel(0)?.messages).toEqual([]);
+  });
+
+  test('explains why channels are unavailable on the secondary BLE connection', async () => {
+    const fixture = radioFixture('ble-modem');
+    const ui = await boots({ startView: 'radio', radio: fixture.radio });
+    expect(await ui.frame()).toContain('Channel chat needs the main BLE connection');
   });
 });
 
@@ -199,17 +351,41 @@ describe('cursor keys', () => {
   });
 });
 
-describe('header', () => {
-  test('shows node info, key hints and the logo', async () => {
+describe('console shell', () => {
+  test('shows both sources, workspace key hints and a compact wordmark', async () => {
     const t = await boots();
     const frame = await t.frame();
-    expect(frame).toContain('Node:');
-    expect(frame).toContain('V43-Repeater [open]');
-    expect(frame).toContain('Battery:');
+    expect(frame).toContain('╭─ BBS');
+    expect(frame).toContain('╭─ Companion');
+    expect(frame).toContain('V43-Repeater');
     expect(frame).toContain('<enter>');
     expect(frame).toContain('<p>');
-    expect(frame).toContain('███████╗');
-    expect(frame).toContain('<boards>');
+    expect(frame).toContain('ZBBS');
+    expect(frame).toContain('boards  ·');
+  });
+
+  test('both monitors stay mounted when navigating from a board to mail', async () => {
+    const fixture = radioFixture();
+    fixture.receive(3, 'EA3B: ridge beacon');
+    const ui = await boots({ width: 132, height: 32, radio: fixture.radio });
+    const check = (frame: string) => {
+      const lines = frame.split('\n');
+      const companion = lines.findIndex((line) => line.includes('╭─ Companion'));
+      const bbs = lines.findIndex((line) => line.includes('╭─ BBS'));
+      expect(companion).toBeGreaterThanOrEqual(0);
+      expect(bbs).toBeGreaterThan(companion);
+      expect(lines.slice(companion, bbs).join('\n')).toContain('ridge beacon');
+      expect(lines.slice(bbs).join('\n')).not.toContain('ridge beacon');
+      return [companion, bbs];
+    };
+    const positions = check(await ui.frame());
+    ui.mockInput.pressEnter();
+    expect(await ui.frame()).toContain('Welcome to ZephCore Repeater BBS!');
+    expect(check(await ui.frame())).toEqual(positions);
+    ui.mockInput.pressKey('TAB');
+    await ui.type('3');
+    expect(await ui.frame()).toContain('mail ·');
+    expect(check(await ui.frame())).toEqual(positions);
   });
 });
 
@@ -308,6 +484,14 @@ describe('popups', () => {
     expectCentred(frame, 'THE-END');
   });
 
+  test('a short window preserves the input and both footer actions', async () => {
+    const ui = await boots({ width: 44, height: 12, startView: 'mail', locale: 'es' });
+    await ui.type('n');
+    const frame = await ui.frame();
+    expect(frame).toContain('Para (usuario)');
+    expect(frame).toContain('intro aceptar · esc cancelar');
+  });
+
   test('the result is shown in the middle and enter only closes it', async () => {
     const t = await boots();
     await t.frame();
@@ -343,7 +527,7 @@ describe('loading over a slow radio', () => {
     await t.type(':mail');
     t.mockInput.pressEnter();
     const waiting = await t.frame();
-    expect(waiting).toContain('loading mail…');
+    expect(waiting).toContain('Waiting for radio · mail…');
     expect(waiting).not.toContain('general');
     await answer();
     expect(await t.frame()).toContain('73! Companion');
@@ -465,7 +649,7 @@ describe('spanish interface', () => {
   test('translates the header, menu and hints', async () => {
     const t = await boots({ startView: 'menu', locale: 'es' });
     const frame = await t.frame();
-    for (const text of ['Nodo:', 'Enlace:', 'Correo:', 'Batería:', 'inicio · 16', 'Ajustes', 'Tablones', 'Tablones de mensajes: leer y publicar', '<enter> Abrir']) {
+    for (const text of ['╭─ BBS', 'conectado', 'Correo', '8 Ajustes', '1 Tablones', '2 tablones', '<enter> Abrir']) {
       expect(frame).toContain(text);
     }
     expect(frame).toContain('1 sin leer');
@@ -479,7 +663,7 @@ describe('spanish interface', () => {
     const frame = await t.frame();
     expect(frame).toContain('correo · 2');
     expect(frame).toContain('<n> nuevo');
-    expect(frame).toContain('<correo>');
+    expect(frame).toContain('correo  ·');
   });
 
   test('English names keep working in Spanish', async () => {
@@ -621,7 +805,7 @@ describe('settings', () => {
     const frame = await t.frame();
     expect(frame).toContain('settings · 9');
     expect(frame).toContain('Language');
-    expect(frame).toContain('Auto (system: English)');
+    expect(frame).toContain('Automatic (English)');
     expect(frame).toContain('Español');
     expect(frame).toContain('English');
   });
@@ -634,9 +818,22 @@ describe('settings', () => {
     const frame = await t.frame();
     expect(frame).toContain('ajustes · 9');
     expect(frame).toContain('Idioma');
-    expect(frame).toContain('Nodo:');
+    expect(frame).toContain('╭─ BBS');
     expect(frame).toContain('idioma cambiado a Español');
     expect(JSON.parse(readFileSync(t.configPath, 'utf8'))).toEqual({ language: 'es' });
+  });
+
+  test('keeps the active setting readable in a narrow terminal and scrolls to the CRT control', async () => {
+    const ui = await boots({ startView: 'settings', locale: 'es', width: 44, height: 18 });
+    let frame = await ui.frame();
+    expect(frame).toContain('Idioma');
+    expect(frame).toContain('Tema');
+    expect(frame.split('\n').find((line) => line.includes('▸ ●'))).toContain('En uso');
+    expect(frame).toContain('<enter> Cambiar');
+    ui.mockInput.pressKey('END');
+    frame = await ui.frame();
+    expect(frame).toContain('Pantalla');
+    expect(frame.split('\n').find((line) => line.includes('▸'))).toContain('Efecto CRT');
   });
 
   test('the active choice is marked and Automatico goes back to the system language', async () => {
@@ -650,7 +847,7 @@ describe('settings', () => {
     const frame = await t.frame();
     expect(frame).toContain('settings ·');
     expect(frame).toContain('language set to English');
-    expect(frame.split('\n').find((l) => l.includes('●'))).toContain('Auto (system: English)');
+    expect(frame.split('\n').find((l) => l.includes('●'))).toContain('Automatic (English)');
     expect(JSON.parse(readFileSync(t.configPath, 'utf8'))).toEqual({ language: 'auto' });
   });
 
@@ -664,9 +861,9 @@ describe('settings', () => {
     await t.frame();
     t.mockInput.pressEscape();
     const menu = await t.frame();
-    expect(menu).toContain('inicio · 16');
-    expect(menu).toContain('Tablones de mensajes: leer y publicar');
-    expect(menu).toContain('Ajustes: idioma y preferencias');
+    expect(menu).toContain('8 Ajustes');
+    expect(menu).toContain('Tablones');
+    expect(menu).toContain('Ajustes');
   });
 
   test('does not write any file until a choice is made', async () => {

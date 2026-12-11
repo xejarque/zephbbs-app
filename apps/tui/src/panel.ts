@@ -1,16 +1,19 @@
-import type { Line } from './full-screen.ts';
+import { type Line, fitLine, lineWidth } from './full-screen.ts';
+import { clip } from './text.ts';
 import { theme } from './theme.ts';
 
 /** A titled box made of text, for the home screen. Rows must already fit in `width - 4`. */
-export function panel(title: string, rows: Line[], width: number): Line[] {
-  const heading = `╭─ ${title} `;
-  const inner = width - 4;
+export function panel(title: string, rows: Line[], width: number, focused = false): Line[] {
+  const heading = clip(`╭─ ${title} `, width - 1);
+  const inner = Math.max(0, width - 4);
+  const edge = focused ? theme.amber : theme.dim;
   return [
-    [[heading + '─'.repeat(Math.max(0, width - heading.length - 1)) + '╮', theme.dim]],
+    [[heading + '─'.repeat(Math.max(0, width - Bun.stringWidth(heading) - 1)) + '╮', edge]],
     ...rows.map((row): Line => {
-      const used = row.reduce((sum, [text]) => sum + Bun.stringWidth(text), 0);
-      return [['│ ', theme.dim], ...row, [' '.repeat(Math.max(0, inner - used)), theme.bg], [' │', theme.dim]];
+      const fitted = fitLine(row, inner, true);
+      const content: Line = [...fitted, [' '.repeat(Math.max(0, inner - lineWidth(fitted))), theme.bg]];
+      return [['│ ', edge], ...(focused ? content.map(([text, color]): Line[number] => [text, color, theme.selectedBg]) : content), [' │', edge]];
     }),
-    [[`╰${'─'.repeat(width - 2)}╯`, theme.dim]],
+    [[`╰${'─'.repeat(width - 2)}╯`, edge]],
   ];
 }

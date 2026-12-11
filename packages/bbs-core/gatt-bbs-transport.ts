@@ -26,11 +26,36 @@ import {
   utf8Decode,
   utf8Encode,
 } from './protocol.ts';
+import {
+  CMD_DEVICE_QUERY,
+  CMD_GET_CHANNEL,
+  CMD_GET_DEVICE_TIME,
+  PACKET_CHANNEL_DATA,
+  PACKET_CHANNEL_INFO,
+  PACKET_DEVICE_INFO,
+  PACKET_DEVICE_TIME,
+  PACKET_ERROR,
+  PACKET_OK,
+  CompanionChannelError,
+  type CompanionChannel,
+  type CompanionChannelMessage,
+  decodeChannelInfo,
+  decodeChannelMessage,
+  encodeChannelText,
+} from './companion-channels.ts';
 import { RepeaterError, TXT_TYPE_CLI } from './repeater.ts';
+import {
+  CMD_GET_COMPANION_STATS, COMPANION_STATS_SIZE, PACKET_COMPANION_STATS, type CompanionTelemetry,
+  decodeCompanionIdentity, decodeCompanionStats, decodeObservedRx,
+} from './companion-telemetry.ts';
 import type { BbsTransport, BbsTransportStatus } from './transport.ts';
 
 export type GattWriter = (bytes: Uint8Array) => Promise<void>;
 export type GattBleMode = 'ble-modem' | 'ble-nus';
+
+const CHANNEL_REPLY_MS = 3000;
+const CLIENT_PROTOCOL_VERSION = 3;
+type WriteQueue = ReturnType<typeof serializeWrites>;
 
 /**
  * Platform-independent half of a BLE Companion link.
@@ -56,12 +81,39 @@ export abstract class GattBbsTransport implements BbsTransport {
   private lineListeners = new Set<(line: string) => void>();
   private contactListeners = new Set<(contacts: ModemContact[]) => void>();
   private frameListeners = new Set<(frame: Uint8Array) => void>();
+  private channelListeners = new Set<(message: CompanionChannelMessage) => void>();
+  private disconnectListeners = new Set<() => void>();
+  private nusWrites: WriteQueue | null = null;
+  private consumeNusReply?: (frame: Uint8Array) => boolean;
+  private cancelNusReply?: () => void;
+  private companion: CompanionTelemetry = { observedRx: 0 };
 
   abstract connect(): Promise<void>;
   abstract disconnect(): Promise<void>;
 
   getContacts(): ModemContact[] {
     return [...this.contacts];
+  }
+
+  getCompanionTelemetry(): Readonly<CompanionTelemetry> {
+    return this.companion;
+  }
+
+  /** Local read-only BLE diagnostics. The modem tunnel doesn't expose these commands. */
+  async refreshCompanionTelemetry(): Promise<void> {
+    if (this.mode !== 'ble-nus' || this.status !== 'connected') return;
+    const queue = this.channelQueue();
+    for (const type of [0, 1, 2] as const) {
+      try {
+        const reply = await this.channelCommand(queue, (write) => this.nusReply(write,
+          Uint8Array.of(CMD_GET_COMPANION_STATS, type),
+          (packet) => packet[0] === PACKET_COMPANION_STATS && packet[1] === type && packet.length >= COMPANION_STATS_SIZE[type]));
+        Object.assign(this.companion, decodeCompanionStats(reply));
+      } catch {
+        // Older firmware may lack local diagnostics. Keep the passive data.
+        return;
+      }
+    }
   }
 
   getTargetContact(): string {
@@ -86,6 +138,99 @@ export abstract class GattBbsTransport implements BbsTransport {
   onFrame(cb: (frame: Uint8Array) => void): () => void {
     this.frameListeners.add(cb);
     return () => this.frameListeners.delete(cb);
+  }
+
+  onChannelMessage(cb: (message: CompanionChannelMessage) => void): () => void {
+    this.channelListeners.add(cb);
+    return () => this.channelListeners.delete(cb);
+  }
+
+  onDisconnect(cb: () => void): () => void {
+    this.disconnectListeners.add(cb);
+    return () => this.disconnectListeners.delete(cb);
+  }
+
+  async listChannels(): Promise<CompanionChannel[]> {
+    const queue = this.channelQueue();
+    const info = await this.channelCommand(queue, (write) => this.nusReply(write,
+      Uint8Array.of(CMD_DEVICE_QUERY, CLIENT_PROTOCOL_VERSION),
+      (frame) => frame[0] === PACKET_DEVICE_INFO && frame.length >= 4));
+    const channels: CompanionChannel[] = [];
+    for (let slot = 0; slot < info[3]!; slot++) {
+      const frame = await this.channelCommand(queue, (write) => this.nusReply(write,
+        Uint8Array.of(CMD_GET_CHANNEL, slot),
+        (reply) => reply[0] === PACKET_CHANNEL_INFO && reply[1] === slot && reply.length >= 34));
+      const channel = decodeChannelInfo(frame);
+      if (channel) channels.push(channel);
+    }
+    return channels;
+  }
+
+  /** The Companion's OK confirms acceptance for transmission, not delivery to any receiver. */
+  async sendChannelText(channel: number, text: string): Promise<number> {
+    const queue = this.channelQueue();
+    const frame = encodeChannelText(channel, 0, text);
+    return this.channelCommand(queue, async (write) => {
+      // Earlier writes may also produce an untagged OK/ERROR. A typed, ordered
+      // response puts those behind us, and the write queue holds other callers.
+      await this.nusReply(write, Uint8Array.of(CMD_GET_DEVICE_TIME),
+        (reply) => reply[0] === PACKET_DEVICE_TIME && reply.length >= 5);
+      const timestamp = this.nextTimestamp();
+      new DataView(frame.buffer).setUint32(3, timestamp, true);
+      const reply = await this.nusReply(write, frame,
+        (response) => (response[0] === PACKET_OK && response.length === 1) || response[0] === PACKET_ERROR,
+        'unconfirmed');
+      if (reply[0] === PACKET_ERROR) throw new CompanionChannelError('refused');
+      return timestamp;
+    });
+  }
+
+  private channelQueue(): WriteQueue {
+    if (this.mode !== 'ble-nus') throw new CompanionChannelError('main-link');
+    if (!this.nusWrites || this.status !== 'connected') throw new CompanionChannelError('disconnected');
+    return this.nusWrites;
+  }
+
+  private channelCommand<T>(queue: WriteQueue, command: (write: GattWriter) => Promise<T>): Promise<T> {
+    return queue.run((write) => {
+      if (queue !== this.channelQueue()) throw new CompanionChannelError('disconnected');
+      return command(write);
+    });
+  }
+
+  private nusReply(
+    write: GattWriter,
+    command: Uint8Array,
+    matches: (frame: Uint8Array) => boolean,
+    failure: 'timeout' | 'unconfirmed' = 'timeout',
+  ): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      let written = false;
+      let response: Uint8Array | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (settle: () => void) => {
+        if (this.consumeNusReply !== consume) return;
+        this.consumeNusReply = undefined;
+        this.cancelNusReply = undefined;
+        clearTimeout(timer);
+        settle();
+      };
+      const consume = (frame: Uint8Array) => {
+        if (!matches(frame)) return false;
+        response = frame;
+        if (written) finish(() => resolve(frame));
+        return true;
+      };
+      this.consumeNusReply = consume;
+      this.cancelNusReply = () => finish(() => reject(new CompanionChannelError(
+        failure === 'unconfirmed' ? 'unconfirmed' : 'disconnected')));
+      write(command).then(() => {
+        if (this.consumeNusReply !== consume) return;
+        written = true;
+        if (response) finish(() => resolve(response!));
+        else timer = setTimeout(() => finish(() => reject(new CompanionChannelError(failure))), CHANNEL_REPLY_MS);
+      }, this.cancelNusReply);
+    });
   }
 
   async sendFrame(frame: Uint8Array): Promise<void> {
@@ -140,6 +285,7 @@ export abstract class GattBbsTransport implements BbsTransport {
   }
 
   protected resetSession(): void {
+    this.companion = { observedRx: 0 };
     this.contacts = [];
     this.targetPkHex = '';
     this.contactsSynced = false;
@@ -149,12 +295,16 @@ export abstract class GattBbsTransport implements BbsTransport {
   }
 
   protected clearLink(): void {
+    const wasOpen = this.writer !== null;
     this.writer = null;
+    this.nusWrites = null;
     this.status = 'disconnected';
+    this.cancelNusReply?.();
+    if (wasOpen) for (const listener of this.disconnectListeners) listener();
   }
 
   protected async startModemSession(writer: GattWriter): Promise<void> {
-    this.writer = serializeWrites(writer);
+    this.writer = serializeWrites(writer).write;
     this.mode = 'ble-modem';
     this.status = 'connected';
     await this.writer(new Uint8Array([MODEM_CMD_SELF_INFO]));
@@ -162,16 +312,18 @@ export abstract class GattBbsTransport implements BbsTransport {
   }
 
   protected async startNusSession(writer: GattWriter): Promise<void> {
-    this.writer = serializeWrites(writer);
+    this.nusWrites = serializeWrites(writer);
+    this.writer = this.nusWrites.write;
     this.mode = 'ble-nus';
     this.status = 'connected';
-    await this.writer(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]));
+    await this.writer(new Uint8Array([CMD_APP_START, CLIENT_PROTOCOL_VERSION, 0, 0, 0, 0, 0, 0x5a]));
   }
 
   protected handleModemPacket(u8: Uint8Array): void {
     const ev = decodeModemEvent(u8);
     if (ev.type === 'self') {
       this.modemCarriesCompanionFrames = ev.carriesCompanionFrames;
+      this.companion.name = ev.name;
     } else if (ev.type === 'companion') {
       this.handleModemCompanionFrame(ev.frame);
     } else if (ev.type === 'contacts') {
@@ -197,18 +349,27 @@ export abstract class GattBbsTransport implements BbsTransport {
    */
   protected handleNusPacket(u8: Uint8Array): void {
     if (!u8 || u8.length === 0) return;
+    if (this.consumeNusReply?.(u8)) return;
     this.emitFrame(u8);
     const code = u8[0]!;
+    const rx = decodeObservedRx(u8);
+    if (rx) Object.assign(this.companion, rx, { observedRx: this.companion.observedRx + 1 });
     if (code === PACKET_SELF_INFO) {
+      Object.assign(this.companion, decodeCompanionIdentity(u8));
       this.syncingContacts = true;
       void this.writer?.(new Uint8Array([CMD_GET_CONTACTS]));
     } else if (code === PACKET_CONTACT && u8.length >= 132) {
       this.addOrUpdateContact(this.decodeNusContact(u8));
     } else if (code === PACKET_CONTACT_END) {
+      const initialSync = !this.contactsSynced;
       this.syncingContacts = false;
       this.contactsSynced = true;
-      if (this.messageWaiting) this.drainNextMessage();
-    } else if (code === PUSH_MSG_WAITING || code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
+      if ((initialSync && this.channelListeners.size > 0) || this.messageWaiting) this.drainNextMessage();
+    } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
+      const message = decodeChannelMessage(u8);
+      if (message) for (const listener of [...this.channelListeners]) listener(message);
+      this.drainNextMessage();
+    } else if (code === PUSH_MSG_WAITING || code === PACKET_CHANNEL_DATA) {
       this.drainNextMessage();
     } else if (code === PACKET_CONTACT_MSG_V3 || code === PACKET_CONTACT_MSG_V2) {
       const keyOffset = code === PACKET_CONTACT_MSG_V3 ? 4 : 1;
@@ -227,7 +388,7 @@ export abstract class GattBbsTransport implements BbsTransport {
       return;
     }
     this.messageWaiting = false;
-    void this.writer?.(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    void this.writer?.(new Uint8Array([CMD_SYNC_NEXT_MSG])).catch(() => undefined);
   }
 
   private decodeNusContact(u8: Uint8Array): ModemContact {
@@ -293,11 +454,12 @@ export abstract class GattBbsTransport implements BbsTransport {
 const listModemContacts = (): Uint8Array => Uint8Array.of(MODEM_CMD_LIST_CONTACTS, MODEM_CONTACTS_FULL);
 
 /** GATT allows one write in flight; chain them so overlapping callers queue instead of failing. */
-function serializeWrites(writer: GattWriter): GattWriter {
+function serializeWrites(writer: GattWriter) {
   let chain: Promise<void> = Promise.resolve();
-  return (bytes) => {
-    const result = chain.then(() => writer(bytes));
-    chain = result.catch(() => undefined);
+  function run<T>(operation: (write: GattWriter) => Promise<T>): Promise<T> {
+    const result = chain.then(() => operation(writer));
+    chain = result.then(() => undefined, () => undefined);
     return result;
-  };
+  }
+  return { run, write: (bytes: Uint8Array): Promise<void> => run((send) => send(bytes)) };
 }

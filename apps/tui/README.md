@@ -4,32 +4,39 @@ Una BBS retro por radio LoRa, desde tu terminal: tablones, correo, boletines y a
 malla [MeshCore](https://meshcore.co.uk), sin Internet.
 
 ```
- ███████╗██████╗ ██████╗ ███████╗    Nodo:     V43-Repeater [open]
- ╚══███╔╝██╔══██╗██╔══██╗██╔════╝    Enlace:   ble-nus · conectado
-   ███╔╝ ██████╔╝██████╔╝███████╗    Correo:   1 sin leer
-  ███╔╝  ██╔══██╗██╔══██╗╚════██║    Tablones: 2
- ███████╗██████╔╝██████╔╝███████║    Radio:    SNR 8.5 dB  RSSI -79
- ╚══════╝╚═════╝ ╚═════╝ ╚══════╝    Batería:  4.12 V
-     ZephCore  ·  LoRa mesh          Activo:   30m · 5 vecinos
-╭──────────────────────────────── inicio · 16 ─────────────────────────────────╮
-│                                                                              │
-│   ▸ 1   Tablones     Tablones de mensajes: leer y publicar                   │
-│     2   Boletines    Avisos oficiales y normas del BBS                       │
-│     3   Correo       Correo privado: leer, enviar, borrar                    │
-│     4   Medios       Galería de arte ANSI y medios                           │
-│     5   Datos        Tiempo, actividad solar y noticias                      │
-│     6   Récords      Salón de la fama: mejores puntuaciones                  │
-│     7   Usuarios     Usuarios registrados del BBS                            │
-│     8   Ajustes      Ajustes: idioma y preferencias                          │
-│     n   Novedades    Los últimos mensajes de cada tablón                     │
-│     9   Nodo         Mi repetidor: batería, radio y tráfico                  │
-│     v   Vecinos      Nodos que oye tu repetidor, con su señal                │
-│     t   Trace        Medir el camino a un repetidor, salto a salto           │
-│     p   Mapa         Árbol de la malla: por dónde se llega a cada nodo       │
-│     h   Gráficas     Evolución de batería, señal y tráfico                   │
-│     a   Admin        Configurar tu repetidor (pide su contraseña)            │
-│     x   Terminal     Mandar comandos a tu repetidor, con ayuda de cada uno   │
-╰──────────────────────────────────────────────────────────────────────────────╯
+  ZBBS  Demo · conectado                                                                                        F4 Radio · 2 nuevos
+ ███████╗██████╗ ██████╗ ███████╗  ╭───────────────────── tablones · 2 ──────────────────────╮ ╭─ Companion · Estado ──────────────╮
+ ╚══███╔╝██╔══██╗██╔══██╗██╔════╝  │                                                         │ │ Equipo     Companion de demo      │
+   ███╔╝ ██████╔╝██████╔╝███████╗  │    ID   TABLÓN    MENSAJES                              │ │ Radio      —                      │
+  ███╔╝  ██╔══██╗██╔══██╗╚════██║  │  ─────────────────────────────────────────────────────  │ │ Batería    —  ·  —                │
+ ███████╗██████╔╝██████╔╝███████║  │  ▸ 1    general   2                                     │ │ RX  SNR — · RSSI —                │
+ ╚══════╝╚═════╝ ╚═════╝ ╚══════╝  │    2    radio     1                                     │ │ Tráfico    0 tramas observadas    │
+     ZephCore  ·  LoRa mesh        │                                                         │ │                                   │
+                                   │                                                         │ │                                   │
+ BBS                               │                                                         │ ╰───────────────────────────────────╯
+│ 1 Tablones                       │                                                         │
+  2 Boletines                      │                                                         │ ╭─ Companion · Malla local · RX ────╮
+  3 Correo                         │                                                         │ │ Contactos conocidos · 7           │
+  4 Novedades                      │                                                         │ │ V43-Repeater BBS  directo         │
+ Companion                         │                                                         │ │ Canales LoRa  ·  2 nuevos         │
+  5 Radio                          │                                                         │ │ #montaña  EA3MNT: Probando la co… │
+ Herramientas                      │                                                         │ │ Public  EA3ZEP: 73 desde el repe… │
+  6 Explorar                       │                                                         │ ╰───────────────────────────────────╯
+  7 Malla                          │                                                         │
+  8 Ajustes                        │                                                         │ ╭─ BBS · Estación ──────────────────╮
+                                   │                                                         │ │ Estación   V43-Repeater [abierta] │
+                                   │                                                         │ │ 2 tablones · 1 sin leer           │
+                                   │                                                         │ │ Batería    4.12 V  ·  30m         │
+                                   │                                                         │ │ SNR 8.5 dB · RSSI -79 dBm         │
+                                   │                                                         │ │ Malla      5 vecinos · directo    │
+                                   │                                                         │ ╰───────────────────────────────────╯
+                                   │                                                         │
+                                   │                                                         │ ╭─ BBS · Actividad de tablones ─────╮
+                                   │                                                         │ │ Ver lo último                     │
+                                   │                                                         │ ╰───────────────────────────────────╯
+                                   ╰─────────────────────────────────────────────────────────╯
+ tablones  ·  2 tablones
+ <enter> Abrir  <esc> Volver  <p> publicar  <←> Menú  <?> Ayuda  <:> Vista  <r> Refrescar  </> Filtro  <q> Salir
 ```
 
 ## Instalación
@@ -89,10 +96,37 @@ son también SysOp de la BBS.
 2. Aparece la lista de BBS, que se va rellenando sola. Los puntos indican lo cerca que está:
    `●●●` enlace directo, `●●○` uno o dos saltos, `●○○` más lejos.
 3. Elige con las flechas y pulsa `Enter`. Oirás el módem mientras conecta.
-4. Navega por el menú.
+4. La consola abre Tablones en el área de trabajo. Desde ahí, `←` enfoca el menú de la izquierda.
+   Elige con `↑` y `↓` y abre con `Enter` o `→`. Desde un lector o una subsección, `←` sube un nivel.
+   `Tab` permite cambiar el foco directamente entre el menú y el contenido.
 
-En una terminal ancha (a partir de unas 120 columnas), junto al menú salen paneles con tu repetidor,
-sus vecinos y los últimos mensajes.
+Los paneles permanecen visibles mientras navegas. En una terminal ancha aparecen a la derecha.
+En una terminal estrecha se condensan arriba y el menú ocupa temporalmente el área de trabajo.
+
+- **Companion · Estado** muestra el equipo local, la configuración de radio, la batería, la señal
+  recibida y el tráfico. En **Malla local** aparecen los contactos conocidos por ese equipo y los
+  últimos mensajes de los canales LoRa.
+- **BBS · Estación** muestra la estación remota, su acceso, correo, tablones y telemetría.
+  **Actividad de tablones** muestra el extracto guardado al consultar Novedades.
+
+Los atajos `1`–`8` siguen el orden del menú y funcionan desde Inicio o con el menú enfocado.
+También puedes ir directamente con `:correo`, `:explorar`, `:malla`, etc.
+
+### Radio en directo
+
+Selecciona la **conexión BLE principal** al conectar el Companion. Abre **Radio** con `5` desde
+Inicio o desde el menú enfocado, `F4` desde cualquier vista o `:radio`. Usa `↑` y `↓` para elegir un canal, `Enter` para
+abrirlo y `n` para escribir. El indicador **F4 Radio** de la cabecera cuenta los mensajes nuevos
+de todos los canales. Un canal se marca como leído al abrirlo o al volver a su último mensaje.
+
+La CLI utiliza los canales configurados en el Companion y guarda en memoria los últimos
+100 mensajes de cada canal durante la sesión. Los envíos admiten hasta 127 bytes UTF-8.
+La indicación «aceptado por el Companion» confirma que el dispositivo aceptó el mensaje
+para transmitirlo por radio. Los envíos sin confirmación conservan el borrador en la sesión.
+
+La conexión principal admite un cliente. Si el móvil está conectado, usa la segunda
+conexión para la BBS y las herramientas compatibles de Malla. La versión actual de esa conexión
+no ofrece chat de canales.
 
 ### Tu repetidor y la malla
 
@@ -105,13 +139,14 @@ aparece el primero. Se entra como invitado, sin contraseña.
 | **Vecinos** | Los nodos que oye, con su SNR. `Enter` hace un trace a un repetidor |
 | **Trace** | El camino de ida y vuelta a cualquier repetidor, con el SNR de cada salto |
 | **Mapa** | Árbol de la malla según las rutas que conoce tu Companion |
-| **Gráficas** | Evolución de batería, señal y tráfico. Cada `r` añade una lectura, y se guardan |
+| **Gráficas** | Batería, señal y tráfico entre lecturas, con valores actuales y extremos. Cada `r` añade una lectura |
 | **Admin** | Con la contraseña: ver y cambiar ajustes, mandar un anuncio o reiniciar |
 | **Terminal** | Cualquier comando del repetidor, con la explicación de los más usados |
 
 **Con el móvil conectado a la vez:** si tu Companion tiene la segunda conexión Bluetooth (firmware
-ZephtaCore compilado con `bbs_modem.conf`), la app entra por ella y el móvil sigue en la principal.
-Para usar ahí estas pantallas hace falta un firmware del Companion actualizado.
+ZephtaCore compilado con `bbs_modem.conf`), al conectar la app te pregunta por cuál entrar. Con la
+segunda, que sale marcada, la principal queda libre para el móvil. Para usar ahí estas pantallas hace
+falta un firmware del Companion actualizado.
 
 Si tu repetidor tiene contraseña de invitado, entra por **Admin** con la de administrador.
 
@@ -125,19 +160,23 @@ Si tu repetidor tiene contraseña de invitado, entra por **Admin** con la de adm
 
 ### Aspecto
 
-En **Ajustes** puedes elegir tema (fósforo verde, ámbar, azul hielo, synthwave o blanco) y activar el
-efecto de monitor CRT.
+En **Ajustes** encontrarás **Idioma**, **Tema** y **Pantalla**. El punto `●` indica el idioma y
+el tema en uso. Pulsa `Enter` sobre una opción para aplicarla. En **Pantalla**, `Enter` alterna el
+efecto CRT y la fila muestra su estado.
 
 ### Teclas
 
 | Tecla | Acción |
 |---|---|
-| `↑` `↓` o `j` `k` | Moverse y desplazarse al leer |
+| `Tab` | Alternar el foco entre secciones y área de trabajo |
+| `↑` `↓` o `j` `k` | Seleccionar filas o desplazar la lectura |
 | `Enter` o `→` | Abrir |
-| `Esc` o `←` | Volver (o dejar de esperar una respuesta) |
-| `1`–`9` y letras | En el menú, ir directo a la sección con esa tecla |
+| `←` | Subir un nivel o enfocar el menú desde la raíz de la sección |
+| `Esc` | Volver (o dejar de esperar una respuesta) |
+| `1`–`8` | Abrir una sección desde Inicio o con el menú enfocado |
+| `F4` | Abrir Radio |
 | `p` | Publicar en el tablón seleccionado |
-| `n` | Escribir un correo (sugiere usuarios: `↑` `↓` para elegir, `Tab` para completar) |
+| `n` | Escribir en el canal abierto o redactar un correo. En Inicio, abre Novedades |
 | `d` | Borrar (correo, medios y, si eres SysOp, publicaciones) |
 | `/` | Filtrar la lista |
 | `:` | Ir a una vista (`:correo`, `:tablones`, `:menu`…) |

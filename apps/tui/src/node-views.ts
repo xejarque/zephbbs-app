@@ -2,10 +2,13 @@
 import type { ModemContact, TraceResult } from 'bbs-core';
 import { describeRoute } from './bbs-directory.ts';
 import { CLI_COMMANDS } from './cli-reference.ts';
-import { ago, bar, duration, snrBar, sparkline, volts } from './gauges.ts';
+import type { Line } from './full-screen.ts';
+import { ago, duration, measurement, meterLine, snrBar, sparkline, volts } from './gauges.ts';
 import { t } from './i18n.ts';
 import { type NodeData, type NodeService, REPEATER_TYPE, type Sample, node } from './node-service.ts';
 import type { Detail, ResourceView, Row, ViewAction } from './views.ts';
+import { fit, wrap } from './text.ts';
+import { theme } from './theme.ts';
 
 const isYes = (answer: string | undefined): boolean => /^(y|yes|s|si|sí)$/i.test(answer?.trim() ?? '');
 
@@ -29,7 +32,7 @@ function repeaterChoices(service: NodeService): Row[] {
 }
 
 function nodeRows(name: string, { stats, owner, sensors, neighbours }: NodeData): Row[] {
-  const rows: [string, string | undefined][] = [
+  const rows: [string, string | undefined, string?][] = [
     [t('Name'), owner?.name || name],
     [t('Firmware'), owner?.firmware],
     [t('Owner'), owner?.owner],
@@ -38,11 +41,11 @@ function nodeRows(name: string, { stats, owner, sensors, neighbours }: NodeData)
     const airtime = (secs: number) => `${duration(secs)}  (${((secs / Math.max(1, stats.uptimeSecs)) * 100).toFixed(1)} %)`;
     rows.push(
       [t('Uptime'), duration(stats.uptimeSecs)],
-      [t('Battery'), `${bar(stats.batteryMv, 3300, 4200, 10)}  ${volts(stats.batteryMv)}`],
-      [t('Temperature'), sensors?.temperatureC === undefined ? undefined : `${sensors.temperatureC} °C`],
-      [t('Last SNR'), `${snrBar(stats.lastSnrDb, 10)}  ${stats.lastSnrDb} dB`],
-      [t('Last RSSI'), `${stats.lastRssiDbm} dBm`],
-      [t('Noise floor'), `${stats.noiseFloorDbm} dBm`],
+      [t('Battery'), volts(stats.batteryMv)],
+      [t('Temperature'), measurement(sensors?.temperatureC ?? NaN, '°C')],
+      [t('Last SNR'), measurement(stats.lastSnrDb, 'dB'), snrBar(stats.lastSnrDb)],
+      [t('Last RSSI'), measurement(stats.lastRssiDbm, 'dBm')],
+      [t('Noise floor'), measurement(stats.noiseFloorDbm, 'dBm')],
       [t('Airtime sending'), airtime(stats.txAirtimeSecs)],
       [t('Airtime receiving'), airtime(stats.rxAirtimeSecs)],
       [t('Packets received'), `${stats.packetsReceived}  (flood ${stats.receivedFlood} · ${t('direct')} ${stats.receivedDirect})`],
@@ -53,7 +56,9 @@ function nodeRows(name: string, { stats, owner, sensors, neighbours }: NodeData)
     );
   }
   if (neighbours) rows.push([t('Neighbours'), String(neighbours.length)]);
-  return rows.filter(([, value]) => value).map(([label, value]) => ({ id: label, cells: [label, value!] }));
+  return rows.filter(([, value]) => value).map(([label, value, meter]) => ({
+    id: label, cells: [label, value!], meters: meter ? { 1: meter } : undefined,
+  }));
 }
 
 const nodeView: ResourceView = {
@@ -87,18 +92,30 @@ const nodeView: ResourceView = {
 // ---- neighbours, trace and map -------------------------------------------
 
 export function traceDetail(service: NodeService, target: ModemContact, result: TraceResult): Detail {
-  const hop = (name: string, snr: number, last: boolean) =>
-    `  ${last ? '└' : '├'}─▶ ${name.padEnd(24)} ${snrBar(snr, 10)}  ${snr} dB`;
-  const lines = [
-    `  ${t('YOU')}`,
-    '  │',
-    ...result.hops.map((h) => hop(service.hopName(h.hash), h.snrDb, false)),
-    hop(t('YOU'), result.returnSnrDb, true),
-    '',
-    `  ${t('Round trip: {secs} s', { secs: (result.roundTripMs / 1000).toFixed(1) })}`,
-    `  ${t('The SNR next to each node is how well it heard the previous one.')}`,
-  ];
-  return { title: t('trace / {name}', { name: target.name }), body: lines.join('\n') };
+  const hops = [...result.hops.map((hop) => ({ name: service.hopName(hop.hash), snr: hop.snrDb })),
+    { name: t('YOU'), snr: result.returnSnrDb }];
+  return {
+    title: t('trace / {name}', { name: target.name }),
+    lines: (width) => {
+      const showBar = width >= 46;
+      const values = hops.map(({ snr }) => measurement(snr, 'dB'));
+      const valueWidth = Math.max(...values.map((value) => Bun.stringWidth(value)));
+      const nameWidth = Math.max(1, Math.min(28, width - valueWidth - (showBar ? 16 : 7)));
+      return [
+        [[`  ${t('YOU')}`, theme.value]],
+        [['  │', theme.dim]],
+        ...hops.map(({ name, snr }, index): Line => [
+          [`  ${index === hops.length - 1 ? '└' : '├'}─▶ `, theme.dim],
+          [fit(name, nameWidth) + ' ', theme.value],
+          ...(showBar ? [...meterLine(fit(snrBar(snr), 8)), [' ', theme.dim] as const] : []),
+          [values[index]!, theme.value],
+        ]),
+        [],
+        ...wrap(t('Round trip: {secs} s', { secs: (result.roundTripMs / 1000).toFixed(1) }), width).map((text): Line => [[text, theme.value]]),
+        ...wrap(t('The SNR next to each node is how well it heard the previous one.'), width).map((text): Line => [[text, theme.dim]]),
+      ];
+    },
+  };
 }
 
 async function openTrace(target: ModemContact | undefined): Promise<Detail> {
@@ -114,9 +131,8 @@ const neighboursView: ResourceView = {
   aliases: ['nb', 'vecinos', 'neighbors'],
   columns: [
     { title: 'NODE', width: 0 },
-    { title: 'SIGNAL', width: 8 },
-    { title: 'SNR', width: 9 },
-    { title: 'HEARD', width: 14 },
+    { title: 'SNR', width: 19 },
+    { title: 'HEARD', width: 14, hideBelow: 52 },
   ],
   async load() {
     const service = node();
@@ -124,7 +140,8 @@ const neighboursView: ResourceView = {
     return {
       entries: neighbours.map((n) => ({
         id: n.keyPrefix,
-        cells: [service.contactByPrefix(n.keyPrefix)?.name ?? n.keyPrefix, snrBar(n.snrDb), `${n.snrDb} dB`, ago(n.heardSecsAgo)],
+        cells: [service.contactByPrefix(n.keyPrefix)?.name ?? n.keyPrefix, measurement(n.snrDb, 'dB'), ago(n.heardSecsAgo)],
+        meters: { 1: snrBar(n.snrDb) },
       })),
     };
   },
@@ -194,19 +211,38 @@ const mapView: ResourceView = {
 const GRAPH_POINTS = 40;
 
 function graphRows(samples: Sample[]): Row[] {
-  const recent = samples.slice(-GRAPH_POINTS - 1);
+  const recent = samples.slice(-GRAPH_POINTS);
   const traffic = (read: (s: Sample) => number) => recent.slice(1).map((s, i) => Math.max(0, read(s) - read(recent[i]!)));
   const series: [string, number[], (v: number) => string][] = [
-    [t('Battery'), recent.map((s) => s.batteryMv), volts],
-    [t('Last SNR'), recent.map((s) => s.snrDb), (v) => `${v} dB`],
-    [t('Last RSSI'), recent.map((s) => s.rssiDbm), (v) => `${v} dBm`],
-    [t('Noise floor'), recent.map((s) => s.noiseDbm), (v) => `${v} dBm`],
-    [t('Packets received'), traffic((s) => s.received), (v) => `+${v}`],
-    [t('Packets sent'), traffic((s) => s.sent), (v) => `+${v}`],
+    [t('Battery'), recent.map((s) => s.batteryMv > 0 ? s.batteryMv : NaN), volts],
+    [t('Last SNR'), recent.map((s) => s.snrDb), (v) => measurement(v, 'dB')],
+    [t('Last RSSI'), recent.map((s) => s.rssiDbm), (v) => measurement(v, 'dBm')],
+    [t('Noise floor'), recent.map((s) => s.noiseDbm), (v) => measurement(v, 'dBm')],
+    [t('Received between readings'), traffic((s) => s.received), (v) => measurement(v, t('packets'))],
+    [t('Sent between readings'), traffic((s) => s.sent), (v) => measurement(v, t('packets'))],
   ];
   return series
-    .filter(([, values]) => values.length > 0)
-    .map(([label, values, format]) => ({ id: label, cells: [label, sparkline(values), format(values.at(-1)!)] }));
+    .map(([label, values, format]) => {
+      const readings = values.filter(Number.isFinite);
+      const current = values.at(-1);
+      const now = current !== undefined ? format(current) : '—';
+      const range = readings.length > 1
+        ? `${format(Math.min(...readings))} / ${format(Math.max(...readings))}`
+        : readings.length ? t('1 reading') : '—';
+      return {
+        id: label,
+        cells: [label, now, range],
+        trends: { 3: readings },
+        detail: {
+          title: label,
+          lines: (width): Line[] => [
+            [[`${t('NOW')}  ${now}`, theme.value]],
+            ...wrap(`${t('MIN / MAX')}  ${range}`, width).map((text): Line => [[text, theme.dim]]),
+            [[sparkline(readings, width), theme.fg]],
+          ],
+        },
+      };
+    });
 }
 
 const graphsView: ResourceView = {
@@ -215,14 +251,16 @@ const graphsView: ResourceView = {
   description: 'How battery, signal and traffic change over time',
   aliases: ['graficas', 'gráficas', 'history'],
   columns: [
-    { title: 'METRIC', width: 20 },
-    { title: 'TREND  (r adds a reading)', width: GRAPH_POINTS },
-    { title: 'NOW', width: 10 },
+    { title: 'METRIC', width: 0 },
+    { title: 'NOW', width: 14 },
+    { title: 'MIN / MAX', width: 24, hideBelow: 57 },
+    { title: 'TREND', width: 25, hideBelow: 65 },
   ],
   async load() {
     const service = node();
     await service.readStats();
-    return { entries: graphRows(service.history()) };
+    const history = service.history();
+    return { entries: graphRows(history), notice: history.length === 1 ? t('1 reading') : undefined };
   },
 };
 

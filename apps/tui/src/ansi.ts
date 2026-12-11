@@ -1,4 +1,5 @@
 import { theme } from './theme.ts';
+import { clip } from './text.ts';
 
 export interface AnsiSpan {
   text: string;
@@ -116,8 +117,10 @@ export function clipLine(line: AnsiSpan[], width: number): AnsiSpan[] {
   let left = width;
   for (const span of line) {
     if (left <= 0) break;
-    out.push(span.text.length > left ? { ...span, text: span.text.slice(0, left) } : span);
-    left -= span.text.length;
+    const text = clip(span.text, left);
+    if (text) out.push({ ...span, text });
+    if (text !== span.text) break;
+    left -= Bun.stringWidth(text);
   }
   return out;
 }

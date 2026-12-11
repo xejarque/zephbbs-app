@@ -1,9 +1,11 @@
+import type { KeyEvent } from '@opentui/core';
 import { describe, expect, test } from 'bun:test';
-import { type ConnectModel, connectLines, progressBar } from './connect-screen.ts';
+import { type ConnectModel, ConnectView, connectLines, progressBar } from './connect-screen.ts';
+import type { FullScreen } from './full-screen.ts';
 
 const model = (states: ConnectModel['steps'][number]['state'][], extra: Partial<ConnectModel> = {}): ConnectModel => ({
   steps: states.map((state, i) => ({ label: `step${i}`, detail: '', state })),
-  choices: null,
+  menu: null,
   choice: 0,
   error: null,
   ...extra,
@@ -42,9 +44,30 @@ describe('connectLines', () => {
     expect(text(model(['failed'], { error: 'boom' }))).toContain('boom');
   });
 
-  test('lists the devices to choose from', () => {
-    const out = text(model(['active'], { choices: [{ id: 'a', name: 'Alpha', rssi: -40 }, { id: 'b', name: 'Beta', rssi: -60 }], choice: 1 }));
-    expect(out).toContain('▶ Beta');
+  test('lists the options to choose from under their title', () => {
+    const out = text(model(['active'], { menu: { title: 'Pick one', options: ['Alpha', 'Beta'] }, choice: 1 }));
+    expect(out).toContain('Pick one');
+    expect(out).toContain('▸ Beta');
     expect(out).toContain('Alpha');
+  });
+});
+
+describe('choosing the connection', () => {
+  const press = (view: ConnectView, name: string) => view.onKey({ name } as KeyEvent);
+  const open = () => new ConnectView({ show: () => undefined } as unknown as FullScreen);
+
+  test('enter takes the second one, so the phone keeps the main one', async () => {
+    const view = open();
+    const chosen = view.chooseLink();
+    press(view, 'return');
+    expect(await chosen).toBe('ble-modem');
+  });
+
+  test('the main one is one step down', async () => {
+    const view = open();
+    const chosen = view.chooseLink();
+    press(view, 'down');
+    press(view, 'return');
+    expect(await chosen).toBe('ble-nus');
   });
 });

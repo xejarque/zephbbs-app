@@ -3,6 +3,7 @@ export interface Suggestions {
   /** null while they are still on their way from the BBS. */
   options: string[] | null;
   highlighted: number;
+  offset?: number;
 }
 
 /** Options containing what was typed, those that start with it first. */

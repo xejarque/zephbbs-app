@@ -1,7 +1,9 @@
 import type { KeyEvent } from '@opentui/core';
-import { type FullScreen, type Line, type ScreenView, center, centerBlock, logoLines, spinner } from './full-screen.ts';
+import type { GattBleMode } from 'bbs-core';
+import { type FullScreen, type Line, type ScreenView, center, centerBlock, focusLine, logoLines, spinner } from './full-screen.ts';
 import { t } from './i18n.ts';
 import { theme } from './theme.ts';
+import { wrap } from './text.ts';
 
 export type ConnectStage = 'scan' | 'connect';
 const CONNECT_STAGES: readonly ConnectStage[] = ['scan', 'connect'];
@@ -16,18 +18,30 @@ export interface ConnectDevice {
 export interface ConnectUi {
   stage(stage: ConnectStage, detail?: string): void;
   chooseDevice(devices: ConnectDevice[]): Promise<ConnectDevice>;
+  chooseLink(): Promise<GattBleMode>;
 }
 
 type StepState = 'pending' | 'active' | 'done' | 'failed';
 
+export interface Menu {
+  title: string;
+  options: string[];
+}
+
 export interface ConnectModel {
   steps: { label: string; detail: string; state: StepState }[];
-  choices: ConnectDevice[] | null;
+  menu: Menu | null;
   choice: number;
   error: string | null;
 }
 
 const BAR_WIDTH = 32;
+
+/** The first one is preselected: it leaves the main connection to the phone. */
+const LINKS: readonly { mode: GattBleMode; label: () => string }[] = [
+  { mode: 'ble-modem', label: () => t('Second connection · leaves the main one for your phone') },
+  { mode: 'ble-nus', label: () => t('Main connection · the one your phone uses') },
+];
 
 const STEP_LABELS: Record<ConnectStage, () => string> = {
   scan: () => t('Scanning for BLE Companions'),
@@ -59,35 +73,35 @@ export function progressBar(model: ConnectModel, frame: number): Line {
 function checklist(model: ConnectModel, frame: number): Line[] {
   const labelWidth = Math.max(...model.steps.map((s) => s.label.length));
   return model.steps.map((step): Line => {
-    const color = step.state === 'pending' ? theme.faint : step.state === 'failed' ? theme.red : theme.fg;
+    const color = step.state === 'pending' ? theme.dim : step.state === 'failed' ? theme.red : theme.fg;
     return [glyph(step.state, frame), ['  ', theme.bg], [step.label.padEnd(labelWidth), color], ['  ', theme.bg], [step.detail, theme.dim]];
   });
 }
 
-function deviceList(devices: ConnectDevice[], choice: number): Line[] {
-  return devices.map((d, i): Line => {
-    const on = i === choice;
-    return [[`${on ? '▶' : ' '} ${d.name}  (${d.rssi} dBm)`, on ? theme.value : theme.dim]];
-  });
+function optionList(options: string[], choice: number, width: number, room: number): Line[] {
+  const first = Math.max(0, choice - room + 1);
+  return options.slice(first, first + room)
+    .map((option, i) => focusLine([[option, theme.value]], first + i === choice, width));
 }
 
-/** Logo, step checklist and progress bar, followed by the error or the Companions to choose from. */
-export function connectLines(model: ConnectModel, frame: number, width: number): Line[] {
+/** Logo, step checklist and progress bar, followed by the error or a menu. */
+export function connectLines(model: ConnectModel, frame: number, width: number, height = 28): Line[] {
+  const compact = height < 24;
   const lines: Line[] = [
-    ...logoLines(width),
+    ...(compact ? [center([['ZBBS', theme.amber]], width)] : logoLines(width)),
     [],
-    center([[t('Z E P H C O R E   B B S   T E R M I N A L'), theme.value]], width),
-    [],
+    ...(compact ? [] : [center([[t('Z E P H C O R E   B B S   T E R M I N A L'), theme.value]], width), []]),
     ...centerBlock(checklist(model, frame), width),
     [],
     center(progressBar(model, frame), width),
     [],
   ];
   if (model.error) {
-    lines.push(center([[model.error, theme.red]], width), center([[t('Press any key to exit'), theme.dim]], width));
-  } else if (model.choices) {
-    lines.push(center([[t('Select a Companion (↑/↓, enter)'), theme.amber]], width));
-    lines.push(...centerBlock(deviceList(model.choices, model.choice), width));
+    const error = wrap(model.error, width).slice(0, Math.max(1, height - lines.length - 1));
+    lines.push(...error.map((text) => center([[text, theme.red]], width)), center([[t('Press any key to exit'), theme.value]], width));
+  } else if (model.menu) {
+    lines.push(center([[model.menu.title, theme.amber]], width));
+    lines.push(...centerBlock(optionList(model.menu.options, model.choice, Math.min(68, width), Math.max(1, height - lines.length)), width));
   }
   return lines;
 }
@@ -97,7 +111,7 @@ export class ConnectView implements ConnectUi, ScreenView {
   private keyHandler: ((key: KeyEvent) => void) | null = null;
   private readonly model: ConnectModel = {
     steps: CONNECT_STAGES.map((s) => ({ label: STEP_LABELS[s](), detail: '', state: 'pending' })),
-    choices: null,
+    menu: null,
     choice: 0,
     error: null,
   };
@@ -106,8 +120,8 @@ export class ConnectView implements ConnectUi, ScreenView {
     screen.show(this);
   }
 
-  lines(frame: number, width: number): Line[] {
-    return connectLines(this.model, frame, width);
+  lines(frame: number, width: number, height: number): Line[] {
+    return connectLines(this.model, frame, width, height);
   }
 
   onKey(key: KeyEvent): void {
@@ -122,17 +136,28 @@ export class ConnectView implements ConnectUi, ScreenView {
     });
   }
 
-  chooseDevice(devices: ConnectDevice[]): Promise<ConnectDevice> {
-    this.model.choices = devices;
+  async chooseDevice(devices: ConnectDevice[]): Promise<ConnectDevice> {
+    const options = devices.map((d) => `${d.name}  (${d.rssi} dBm)`);
+    return devices[await this.choose({ title: t('Select a Companion (↑/↓, enter)'), options })]!;
+  }
+
+  async chooseLink(): Promise<GattBleMode> {
+    const options = LINKS.map((link) => link.label());
+    return LINKS[await this.choose({ title: t('Which connection? (↑/↓, enter)'), options })]!.mode;
+  }
+
+  /** Shows the menu and resolves with the index of the chosen option. */
+  private choose(menu: Menu): Promise<number> {
+    this.model.menu = menu;
     this.model.choice = 0;
     return new Promise((resolve) => {
       this.keyHandler = (key) => {
         if (key.name === 'up' || key.name === 'k') this.model.choice = Math.max(0, this.model.choice - 1);
-        else if (key.name === 'down' || key.name === 'j') this.model.choice = Math.min(devices.length - 1, this.model.choice + 1);
+        else if (key.name === 'down' || key.name === 'j') this.model.choice = Math.min(menu.options.length - 1, this.model.choice + 1);
         else if (key.name === 'return') {
-          this.model.choices = null;
+          this.model.menu = null;
           this.keyHandler = null;
-          resolve(devices[this.model.choice]!);
+          resolve(this.model.choice);
         }
       };
     });
@@ -143,7 +168,7 @@ export class ConnectView implements ConnectUi, ScreenView {
     const active = this.model.steps.find((s) => s.state === 'active');
     if (active) active.state = 'failed';
     this.model.error = message;
-    this.model.choices = null;
+    this.model.menu = null;
     this.screen.show(this);
     return new Promise((resolve) => {
       this.keyHandler = () => resolve();

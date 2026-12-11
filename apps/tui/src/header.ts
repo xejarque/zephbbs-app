@@ -1,83 +1,74 @@
-import { BoxRenderable, type CliRenderer, StyledText, TextRenderable, fg } from '@opentui/core';
-import type { BbsHelloInfo, BbsNodeTelemetry } from 'bbs-core';
+import { BoxRenderable, type CliRenderer, TextRenderable } from '@opentui/core';
+import { type Line, fitLine, focusLine, toStyled } from './full-screen.ts';
 import { t } from './i18n.ts';
+import { newMessages } from './radio-view.ts';
+import { fit, scrollOffset } from './text.ts';
 import { LOGO, theme } from './theme.ts';
 
-export const HEADER_HEIGHT = 7;
+export const HEADER_HEIGHT = 1;
 export type Hint = readonly [key: string, description: string];
+export const WIDE_MENU_WIDTH = 34;
+export const COMPACT_MENU_WIDTH = 19;
 
-const INFO_WIDTH = 40;
-const LOGO_WIDTH = LOGO[0]!.length + 4;
-const LABEL_WIDTH = 10;
-
-type Part = readonly [text: string, color: string];
-
-function styled(parts: Part[]): StyledText {
-  return new StyledText(parts.map(([text, color]) => fg(color)(text)));
+export interface NavigationItem {
+  title: string;
+  current: boolean;
+  focused: boolean;
 }
 
-export interface HeaderState {
-  hello: BbsHelloInfo | null;
-  telemetry: BbsNodeTelemetry | null;
-  link: string;
-  width: number;
-}
-
-function formatUptime(secs: number): string {
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-/** Top bar: the logo on the left and what we know about the node next to it. */
+/** The link and unread indicator remain visible on every screen. */
 export class Header {
   readonly root: BoxRenderable;
-  private readonly logo: TextRenderable;
-  private readonly info: TextRenderable;
+  private readonly text: TextRenderable;
 
   constructor(renderer: CliRenderer) {
     this.root = new BoxRenderable(renderer, {
       id: 'header',
       height: HEADER_HEIGHT,
-      flexDirection: 'row',
       backgroundColor: theme.bg,
       paddingLeft: 1,
+      paddingRight: 1,
     });
-    this.logo = new TextRenderable(renderer, { id: 'header-logo', content: '', width: LOGO_WIDTH });
-    this.info = new TextRenderable(renderer, { id: 'header-info', content: '', flexGrow: 1 });
-    this.root.add(this.logo);
-    this.root.add(this.info);
+    this.text = new TextRenderable(renderer, { id: 'header-text', height: HEADER_HEIGHT, content: '' });
+    this.root.add(this.text);
   }
 
   paint(): void {
     this.root.backgroundColor = theme.bg;
   }
 
-  update(state: HeaderState): void {
-    this.logo.visible = state.width >= LOGO_WIDTH + INFO_WIDTH;
-    this.logo.content = this.logoLines();
-    this.info.content = this.infoLines(state);
+  update(width: number, link: string, radioUnread: number | undefined): void {
+    const room = width - 2;
+    const radio = radioUnread === undefined ? '' : radioUnread ? `F4 Radio · ${newMessages(radioUnread)}` : 'F4 Radio';
+    const linkWidth = Math.max(0, room - (radio ? Bun.stringWidth(radio) + 2 : 0));
+    const shortLink = width < 50 ? link.replace(' · ', ' ') : link;
+    const status: Line = [[' ZBBS ', theme.amber, theme.panel], [' ' + fit(shortLink, linkWidth - 7), theme.value]];
+    if (radio) status.push(['  ' + radio, radioUnread ? theme.amber : theme.key]);
+    this.text.content = toStyled([fitLine(status, room, true)]);
   }
+}
 
-  private infoLines({ hello, telemetry, link }: HeaderState): StyledText {
-    const rows: [string, string][] = [
-      [t('Node:'), hello ? `${hello.nodeName} [${hello.access}]` : '…'],
-      [t('Link:'), link],
-      [t('Mail:'), hello ? t('{n} unread', { n: hello.unreadMail }) : '…'],
-      [t('Boards:'), hello ? String(hello.boardsCount) : '…'],
-      [t('Radio:'), telemetry ? `SNR ${telemetry.snrDb} dB  RSSI ${telemetry.rssiDbm}` : '…'],
-      [t('Battery:'), telemetry ? `${(telemetry.batteryMv / 1000).toFixed(2)} V` : '…'],
-      [t('Uptime:'), telemetry ? `${formatUptime(telemetry.uptimeSecs)} · ${t('{n} nbrs', { n: telemetry.neighbors })}` : '…'],
-    ];
-    return styled(
-      rows.flatMap(([label, value], i): Part[] => [
-        [label.padEnd(LABEL_WIDTH), theme.amber],
-        [value + (i < rows.length - 1 ? '\n' : ''), theme.value],
-      ]),
-    );
-  }
+const SMALL_LOGO = ['╺━┓ ┏┓  ┏┓  ┏━╸', '┏━┛ ┣┻┓ ┣┻┓ ┗━┓', '┗━╸ ┗━┛ ┗━┛ ╺━┛'];
 
-  private logoLines(): StyledText {
-    return styled(LOGO.map((line, i): Part => [line + (i < LOGO.length - 1 ? '\n' : ''), i === LOGO.length - 1 ? theme.dim : theme.amber]));
+export function sidebarLines(items: NavigationItem[], width: number, height: number, offset: number) {
+  const logo = width >= WIDE_MENU_WIDTH && height >= 19 ? LOGO : height >= 12 ? SMALL_LOGO : [];
+  const lines: Line[] = logo.map((row): Line => [[' ' + row, theme.amber]]);
+  if (logo.length) lines.push([]);
+  const groups = height - lines.length >= items.length + 3;
+  const room = Math.max(1, height - lines.length - (groups ? 3 : 0));
+  const focused = items.findIndex((item) => item.focused);
+  const selected = Math.max(0, focused < 0 ? items.findIndex((item) => item.current) : focused);
+  const first = scrollOffset(offset, selected, items.length, room);
+  for (const [index, item] of items.slice(first, first + room).entries()) {
+    const group = index + first;
+    if (groups && (group === 0 || group === 4 || group === 5)) {
+      const title = group === 0 ? 'BBS' : group === 4 ? 'Companion' : t('Tools');
+      lines.push([[' ' + title, theme.dim]]);
+    }
+    const label: Line = [[item.title, item.current ? theme.fg : theme.value]];
+    lines.push(item.current && !item.focused
+      ? fitLine([['│ ', theme.amber], ...label], width - 1, true)
+      : focusLine(label, item.focused, width - 1));
   }
+  return { lines: lines.map((line) => fitLine(line, width, true)), offset: first };
 }

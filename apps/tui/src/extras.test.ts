@@ -76,10 +76,11 @@ describe('latest messages', () => {
   test('the home screen shows them once read', async () => {
     useReadingCache(new ReadingCache());
     const ui = await boots({}, { width: 150, height: 45 });
-    expect(await ui.frame()).toContain('Open "latest"');
+    expect(await ui.frame()).toContain('Check for recent messages');
     const home = await ui.press('n', 'escape');
-    expect(home).toContain('latest messages');
-    expect(home).not.toContain('Open "latest"');
+    expect(home).toContain('4 Latest');
+    expect(home).toContain('Saved copy');
+    expect(home).not.toContain('Check for recent messages');
   });
 });
 

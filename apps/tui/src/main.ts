@@ -3,12 +3,13 @@ import { type CliRenderer, createCliRenderer } from '@opentui/core';
 import { BbsClient, GattBbsTransport, MockRepeaterLink, MockTransport, mockContacts } from 'bbs-core';
 import { App } from './app.ts';
 import { playBoot } from './boot-screen.ts';
-import { connectBle } from './ble-session.ts';
+import { type BbsSession, connectBle } from './ble-session.ts';
 import { showCrtEffect } from './crt.ts';
 import { FullScreen } from './full-screen.ts';
 import { type Locale, getLocale, macSystemLanguage } from './i18n.ts';
 import { type Mesh, useMesh } from './node-service.ts';
 import { ReadingCache, useReadingCache } from './reading-cache.ts';
+import { demoRadio } from './radio.ts';
 import { crtEnabled, defaultConfigPath, initSettings } from './settings.ts';
 import { enableSound } from './sound.ts';
 
@@ -44,15 +45,15 @@ async function boot(renderer: CliRenderer): Promise<void> {
 }
 
 /** Over BLE, the link-up and the BBS choice happen on full-screen views before the app opens. */
-async function createClient(args: string[], renderer: CliRenderer): Promise<BbsClient> {
+async function createSession(args: string[], renderer: CliRenderer): Promise<BbsSession> {
   if (args.includes('--mock')) {
-    return new BbsClient(new MockTransport({ latencyMs: 120, mediaFixtures: true }));
+    return { client: new BbsClient(new MockTransport({ latencyMs: 120, mediaFixtures: true })), radio: demoRadio() };
   }
   const screen = new FullScreen(renderer);
   try {
-    const client = await connectBle({ device: option(args, '--device'), bbs: option(args, '--bbs') }, screen);
+    const session = await connectBle({ device: option(args, '--device'), bbs: option(args, '--bbs') }, screen);
     screen.close();
-    if (client) return client;
+    if (session) return session;
     renderer.destroy();
     process.exit(0);
   } catch (err) {
@@ -92,7 +93,7 @@ async function main(): Promise<void> {
   const renderer = await createCliRenderer({ exitOnCtrlC: true });
   showCrtEffect(renderer, crtEnabled());
   await boot(renderer);
-  const client = await createClient(args, renderer);
+  const { client, radio } = await createSession(args, renderer);
   await client.connect();
   const mock = args.includes('--mock');
   // Pretend readings are not worth keeping.
@@ -105,7 +106,7 @@ async function main(): Promise<void> {
     renderer.destroy();
     void client.disconnect().finally(() => process.exit(0));
   };
-  const app = new App(renderer, client, quit, { watchMs: NEWS_CHECK_MS });
+  const app = new App(renderer, client, quit, { radio, startView: 'boards', watchMs: NEWS_CHECK_MS });
   await app.start();
 }
 

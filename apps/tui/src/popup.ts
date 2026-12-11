@@ -1,8 +1,8 @@
 import { BoxRenderable, type CliRenderer, TextRenderable } from '@opentui/core';
-import { type Line, center, spinner, toStyled } from './full-screen.ts';
+import { type Line, center, fitLine, focusLine, spinner, toStyled } from './full-screen.ts';
 import { t } from './i18n.ts';
 import { type Suggestions, matching } from './suggestions.ts';
-import { wrap } from './text.ts';
+import { fit, scrollOffset, wrap } from './text.ts';
 import { theme } from './theme.ts';
 
 const MAX_WIDTH = 64;
@@ -16,13 +16,14 @@ export interface PopupView {
   color: string;
   /** `bottom` leaves the rows above in sight, for a filter that narrows them as you type. */
   placement?: 'center' | 'bottom';
-  lines(frame: number, width: number): Line[];
+  lines(frame: number, width: number, height: number): Line[];
 }
 
 export interface InputPrompt {
   title: string;
   label: string;
   buffer: string;
+  maxBytes?: number;
   /** Passwords: shown as dots. */
   secret?: boolean;
   placement?: PopupView['placement'];
@@ -84,14 +85,16 @@ export class Popup {
 
   redraw(): void {
     if (!this.view) return;
-    const width = Math.min(MAX_WIDTH, this.renderer.width - 4);
-    const lines = this.view.lines(this.frame, width - 2);
+    const width = Math.max(12, Math.min(MAX_WIDTH, this.renderer.width - 4));
+    const room = Math.max(1, this.renderer.height - 2);
+    const lines = this.view.lines(this.frame, width - 2, room).map((line) => fitLine(line, width - 2));
     const height = lines.length + 2;
     const left = Math.max(0, Math.floor((this.renderer.width - width) / 2));
     const free = this.renderer.height - height;
     const top = Math.max(0, this.view.placement === 'bottom' ? free - 2 : Math.floor(free / 2));
 
-    Object.assign(this.box, { left, top, width, height, title: this.view.title, borderColor: this.view.color, visible: true });
+    const title = fit(this.view.title, width - 4).trimEnd();
+    Object.assign(this.box, { left, top, width, height, title, borderColor: this.view.color, visible: true });
     Object.assign(this.shadow, { left: left + 2, top: top + 1, width, height, visible: true });
     this.text.content = toStyled(lines);
     this.renderer.requestRender();
@@ -99,9 +102,11 @@ export class Popup {
 }
 
 /** Splits text into rows of at most `width` terminal columns. */
+const graphemes = new Intl.Segmenter();
+
 function chunk(text: string, width: number): string[] {
   const rows = [''];
-  for (const char of text) {
+  for (const { segment: char } of graphemes.segment(text)) {
     if (Bun.stringWidth(rows.at(-1)! + char) > width) rows.push('');
     rows[rows.length - 1] += char;
   }
@@ -109,9 +114,9 @@ function chunk(text: string, width: number): string[] {
 }
 
 /** The text box being typed into; long messages wrap and the last rows stay in sight. */
-function field(text: string, width: number): Line[] {
+function field(text: string, width: number, height: number): Line[] {
   const edge = '─'.repeat(width + 2);
-  const rows = chunk(text, width).slice(-MAX_FIELD_ROWS);
+  const rows = chunk(text, width).slice(-height);
   return [
     [[`  ╭${edge}╮`, theme.dim]],
     ...rows.map((row): Line => [['  │ ', theme.dim], [row + ' '.repeat(width - Bun.stringWidth(row)), theme.fg], [' │', theme.dim]]),
@@ -120,15 +125,16 @@ function field(text: string, width: number): Line[] {
 }
 
 /** The matches under the field, scrolled so the highlighted one stays in sight. */
-function suggestionLines({ options, highlighted }: Suggestions, typed: string, frame: number, width: number): Line[] {
+function suggestionLines(suggestions: Suggestions, typed: string, frame: number, width: number, limit: number): Line[] {
+  if (!limit) return [];
+  const { options, highlighted } = suggestions;
   if (!options) return [[[`  ${spinner(frame)}  `, theme.amber], [t('Looking up users…'), theme.dim]]];
   const matches = matching(options, typed);
   if (matches.length === 0) return [[[`  ${t('No user matches; it will be sent as typed.')}`, theme.dim]]];
-  const first = Math.max(0, highlighted - MAX_SUGGESTIONS + 1);
-  return matches.slice(first, first + MAX_SUGGESTIONS).map((name, i): Line =>
-    first + i === highlighted
-      ? [['  ', theme.panel], [` ▸ ${name}`.padEnd(width - 4), theme.selectedFg, theme.selectedBg]]
-      : [[`     ${name}`, theme.value]],
+  const first = scrollOffset(suggestions.offset ?? 0, highlighted, matches.length, limit);
+  suggestions.offset = first;
+  return matches.slice(first, first + limit).map((name, i): Line =>
+    [['  ', theme.panel], ...focusLine([[name, theme.value]], first + i === highlighted, width - 4)],
   );
 }
 
@@ -137,16 +143,32 @@ export function inputView(prompt: InputPrompt): PopupView {
     title: ` ${prompt.title} `,
     color: theme.amber,
     placement: prompt.placement,
-    lines: (frame, width) => {
+    lines: (frame, width, height) => {
       const cursor = Math.floor(frame / CURSOR_BLINK_FRAMES) % 2 === 0 ? '█' : ' ';
-      return [
-        [],
-        ...wrap(prompt.label, width - 4).map((row): Line => [[`  ${row}`, theme.value]]),
-        ...field((prompt.secret ? '•'.repeat(prompt.buffer.length) : prompt.buffer) + cursor, width - 8),
-        ...(prompt.suggestions ? suggestionLines(prompt.suggestions, prompt.buffer, frame, width) : []),
-        [],
-        center([[prompt.suggestions ? t('↑↓ choose · tab complete · enter accept · esc cancel') : t('enter accept · esc cancel'), theme.dim]], width),
-      ];
+      const text = (prompt.secret ? '•'.repeat(prompt.buffer.length) : prompt.buffer) + cursor;
+      const controls = t('enter accept · esc cancel');
+      const completion = t('↑↓ choose · tab complete · enter accept · esc cancel');
+      const footer = wrap(prompt.suggestions && Bun.stringWidth(completion) <= width ? completion : controls, width)
+        .map((row): Line => center([[row, theme.value]], width));
+      if (prompt.maxBytes !== undefined) {
+        const used = Buffer.byteLength(prompt.buffer);
+        const counter = t('{used}/{max} bytes', { used, max: prompt.maxBytes });
+        footer.unshift(center([[counter, used > prompt.maxBytes ? theme.red : theme.dim]], width));
+      }
+      const label = wrap(prompt.label, width - 4).slice(0, Math.max(1, height - footer.length - 3))
+        .map((row): Line => [[`  ${row}`, theme.value]]);
+      const fieldWidth = Math.max(2, width - 8);
+      if (height < footer.length + label.length + 3) {
+        const editor: Line = [[chunk(text, width).at(-1)!, theme.value]];
+        return [...label.slice(0, Math.max(0, height - footer.length - 1)), editor, ...footer].slice(-height);
+      }
+      const fieldHeight = Math.min(MAX_FIELD_ROWS, chunk(text, fieldWidth).length, height - footer.length - label.length - 2);
+      const editor = field(text, fieldWidth, fieldHeight);
+      const spare = height - label.length - editor.length - footer.length;
+      const suggestions = prompt.suggestions
+        ? suggestionLines(prompt.suggestions, prompt.buffer, frame, width, Math.min(MAX_SUGGESTIONS, spare)) : [];
+      const padding: Line[] = spare - suggestions.length >= 2 ? [[]] : [];
+      return [...padding, ...label, ...editor, ...suggestions, ...padding, ...footer];
     },
   };
 }
@@ -169,13 +191,12 @@ export function noticeView(kind: 'success' | 'error', message: string): PopupVie
   return {
     title: ` ${ok ? t('Done') : t('Error')} `,
     color,
-    lines: (_frame, width) => [
-      [],
-      center([[ok ? '✓' : '✗', color]], width),
-      [],
-      ...wrap(message, width - 4).map((row) => center([[row, theme.value]], width)),
-      [],
-      center([[t('press a key to close'), theme.dim]], width),
-    ],
+    lines: (_frame, width, height) => {
+      const body = wrap(message, width - 4).slice(0, Math.max(1, height - 2))
+        .map((row) => center([[row, theme.value]], width));
+      const space: Line[] = height >= body.length + 5 ? [[]] : [];
+      return [...space, center([[ok ? '✓' : '✗', color]], width), ...body, ...space,
+        center([[t('press a key to close'), theme.value]], width)].slice(-height);
+    },
   };
 }

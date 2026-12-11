@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE_HINTS } from './app.ts';
 import { DEFAULT_LOCALE, detectLocale, parseLocale, setLocale, spanishKeys, t } from './i18n.ts';
-import { MENU_VIEW, VIEWS } from './views.ts';
+import { SECTIONS, VIEWS } from './views.ts';
 
 afterEach(() => setLocale('en'));
 
@@ -85,7 +85,7 @@ describe('translation coverage', () => {
   }
 
   function declaredKeys(): string[] {
-    const views = [...VIEWS, MENU_VIEW];
+    const views = [...VIEWS, ...SECTIONS];
     return [
       ...views.flatMap((v) => [v.name, v.description, ...v.columns.map((c) => c.title)]),
       ...views.flatMap((v) => (v.actions ?? []).flatMap((a) => [a.label, ...a.prompts])),

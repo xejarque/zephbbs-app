@@ -100,7 +100,7 @@ async function open(options: SelectOptions = {}) {
   return { companion, chosen, frame, mockInput };
 }
 
-const highlighted = (frame: string): string => frame.split('\n').find((line) => line.includes('▶')) ?? '';
+const highlighted = (frame: string): string => frame.split('\n').find((line) => line.includes('▸')) ?? '';
 
 describe('choosing a BBS', () => {
   test('the list fills as contacts arrive and never shows Meshtastic nodes', async () => {

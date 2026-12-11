@@ -16,6 +16,9 @@ const BODY_BAR = ' │ ';
 
 /** Lays a detail out as styled, width-wrapped lines so the app can scroll through them. */
 export function layoutDetail(detail: Detail, width: number): StyledLine[] {
+  if (detail.lines) {
+    return detail.lines(width).map((line) => line.map(([text, fg, bg]) => ({ text, fg, bg })));
+  }
   if (detail.ansi) {
     return parseAnsi(detail.body ?? '').map((line) => clipLine(line, Math.max(1, width - 1)));
   }
@@ -43,13 +46,13 @@ export function layoutDetail(detail: Detail, width: number): StyledLine[] {
 /** `[#1] label @author  ★ flag ─────────`: badge, who sent it, marks, then a rule to the edge. */
 function messageHeader(message: Message, width: number): StyledLine {
   const spans: Span[] = [];
-  if (message.badge) spans.push({ text: ` ${message.badge} `, fg: theme.selectedFg, bg: message.accent ? theme.amber : theme.selectedBg });
+  if (message.badge) spans.push({ text: ` ${message.badge} `, fg: message.accent ? theme.bg : theme.value, bg: message.accent ? theme.amber : theme.selectedBg });
   if (message.authorLabel) spans.push({ text: ` ${message.authorLabel}`, fg: theme.dim });
   spans.push({ text: ` ${message.author} `, fg: theme.amber });
   for (const flag of message.flags ?? []) spans.push({ text: `${flag} `, fg: theme.key });
-  const used = spans.reduce((sum, s) => sum + s.text.length, 0);
+  const used = spans.reduce((sum, s) => sum + Bun.stringWidth(s.text), 0);
   spans.push({ text: '─'.repeat(Math.max(0, width - used - 1)), fg: theme.faint });
-  return spans;
+  return clipLine(spans, width);
 }
 
 export function toStyledText(lines: StyledLine[]): StyledText {

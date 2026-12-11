@@ -1,8 +1,8 @@
 /** Makes the terminal look like an old tube monitor: dark scan lines and corners. */
 import { type CliRenderer, type OptimizedBuffer, TargetChannel, VignetteEffect } from '@opentui/core';
 
-const SCANLINE_BRIGHTNESS = 0.7;
-const vignette = new VignetteEffect(0.4);
+const SCANLINE_BRIGHTNESS = 0.84;
+const vignette = new VignetteEffect(0.15);
 const b = SCANLINE_BRIGHTNESS;
 const DIM = new Float32Array([b, 0, 0, 0, 0, b, 0, 0, 0, 0, b, 0, 0, 0, 0, 1]);
 
@@ -15,9 +15,8 @@ function oddRows(width: number, height: number): Float32Array {
   return Float32Array.from(cells);
 }
 
-/** The library's own scan lines only darken the background, which here is almost black already. */
 function scanlines(buffer: OptimizedBuffer): void {
-  buffer.colorMatrix(DIM, oddRows(buffer.width, buffer.height), 1, TargetChannel.Both);
+  buffer.colorMatrix(DIM, oddRows(buffer.width, buffer.height), 1, TargetChannel.BG);
 }
 
 function tube(buffer: OptimizedBuffer): void {

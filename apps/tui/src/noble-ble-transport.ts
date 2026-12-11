@@ -3,6 +3,7 @@ import {
   BBS_RX_UUID,
   BBS_SVC_UUID,
   BBS_TX_UUID,
+  type GattBleMode,
   GattBbsTransport,
   NUS_RX_UUID,
   NUS_SVC_UUID,
@@ -30,6 +31,7 @@ function looksLikeCompanion(p: Peripheral): boolean {
 }
 
 const STEP_TIMEOUT_MS = 15000;
+const MAIN_ANSWER_TIMEOUT_MS = 5000;
 /** Hanging up a link that never came up may not be answered at all. */
 const HANG_UP_TIMEOUT_MS = 3000;
 
@@ -57,6 +59,14 @@ async function waitForPoweredOn(timeoutMs: number): Promise<void> {
     };
     noble.on('stateChange', onState);
   });
+}
+
+/** Asked only when the Companion offers both connections. */
+export type ChooseLink = () => Promise<GattBleMode>;
+
+interface Channel {
+  rx: Characteristic;
+  tx: Characteristic;
 }
 
 /** BbsTransport for desktop terminals: BLE central through noble (CoreBluetooth / BlueZ / WinRT). */
@@ -89,7 +99,7 @@ export class NobleBleTransport extends GattBbsTransport {
     this.selectedId = id;
   }
 
-  async connect(): Promise<void> {
+  async connect(chooseLink: ChooseLink = async () => 'ble-modem'): Promise<void> {
     if (!this.selectedId) throw new Error(t('No BLE device selected.'));
     const peripheral = this.known.get(this.selectedId);
     if (!peripheral) throw new Error(t('Selected BLE device is no longer known; scan again.'));
@@ -101,18 +111,7 @@ export class NobleBleTransport extends GattBbsTransport {
       this.peripheral = peripheral;
       this.deviceName = peripheral.advertisement.localName || 'Companion';
       peripheral.once('disconnect', () => this.clearLink());
-
-      try {
-        const rx = await this.openChannel(peripheral, BBS_SVC_UUID, BBS_RX_UUID, BBS_TX_UUID, (u8) =>
-          this.handleModemPacket(u8),
-        );
-        await this.startModemSession((bytes) => this.write(rx, bytes));
-      } catch {
-        const rx = await this.openChannel(peripheral, NUS_SVC_UUID, NUS_RX_UUID, NUS_TX_UUID, (u8) =>
-          this.handleNusPacket(u8),
-        );
-        await this.startNusSession((bytes) => this.write(rx, bytes));
-      }
+      await this.openSession(peripheral, chooseLink);
     } catch (err) {
       this.status = 'disconnected';
       await withTimeout('disconnect', peripheral.disconnectAsync(), HANG_UP_TIMEOUT_MS).catch(() => undefined);
@@ -142,6 +141,37 @@ export class NobleBleTransport extends GattBbsTransport {
     }
   }
 
+  /** The second connection is the Companion's BBS modem; the main one is its Nordic UART. */
+  private async openSession(peripheral: Peripheral, chooseLink: ChooseLink): Promise<void> {
+    const modem = await this.openChannel(peripheral, BBS_SVC_UUID, BBS_RX_UUID, BBS_TX_UUID, (u8) =>
+      this.handleModemPacket(u8),
+    ).catch(() => null);
+    if (modem && (await chooseLink()) === 'ble-modem') {
+      await this.startModemSession((bytes) => this.write(modem.rx, bytes));
+      return;
+    }
+    if (modem) await withTimeout('unsubscribe', modem.tx.unsubscribeAsync());
+    await this.openMainSession(peripheral);
+  }
+
+  /** The Companion serves one app at a time here, so a second one gets no answer. */
+  private async openMainSession(peripheral: Peripheral): Promise<void> {
+    let heard = (): void => undefined;
+    const answer = new Promise<void>((resolve) => (heard = resolve));
+    const { rx } = await this.openChannel(peripheral, NUS_SVC_UUID, NUS_RX_UUID, NUS_TX_UUID, (u8) => {
+      heard();
+      this.handleNusPacket(u8);
+    });
+    try {
+      await this.startNusSession((bytes) => this.write(rx, bytes));
+      await withTimeout('answer', answer, MAIN_ANSWER_TIMEOUT_MS);
+    } catch {
+      throw new Error(
+        t('The main connection of {name} does not answer. Is your phone using it?', { name: this.describe(peripheral).name }),
+      );
+    }
+  }
+
   private describe(p: Peripheral): DiscoveredDevice {
     return { id: p.id, name: p.advertisement.localName || p.address || p.id, rssi: p.rssi };
   }
@@ -156,7 +186,7 @@ export class NobleBleTransport extends GattBbsTransport {
     rxUuid: string,
     txUuid: string,
     onPacket: (u8: Uint8Array) => void,
-  ): Promise<Characteristic> {
+  ): Promise<Channel> {
     const rxId = stripDashes(rxUuid);
     const txId = stripDashes(txUuid);
     const { characteristics } = await withTimeout(
@@ -168,6 +198,6 @@ export class NobleBleTransport extends GattBbsTransport {
     if (!rx || !tx) throw new Error(t('Service {uuid} not exposed by device.', { uuid: serviceUuid }));
     tx.on('data', (data: Buffer) => onPacket(new Uint8Array(data)));
     await withTimeout('subscribe', tx.subscribeAsync());
-    return rx;
+    return { rx, tx };
   }
 }

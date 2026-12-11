@@ -1,8 +1,10 @@
 import { type BbsClient, type BbsPostItem, utf8Decode } from 'bbs-core';
+import type { Line } from './full-screen.ts';
 import { type Locale, getLocale, t } from './i18n.ts';
 import { type Batch, type OnPage, mapBatch, readPages } from './pages.ts';
 import { newsView } from './news.ts';
 import { NODE_VIEWS } from './node-views.ts';
+import { RADIO_VIEW } from './radio-view.ts';
 import { remembered } from './offline.ts';
 import {
   type LanguageChoice,
@@ -35,11 +37,16 @@ export interface Message {
 /** Either a list of structured `messages` or a plain `body`. */
 export interface Detail {
   title: string;
+  crumb?: string;
   body?: string;
+  lines?: (width: number) => Line[];
   /** `body` holds ANSI escape sequences: render its colours instead of wrapping it as prose. */
   ansi?: boolean;
   messages?: Message[];
   actions?: ViewAction[];
+  /** Set only after the station confirms a mail read. */
+  mailRead?: boolean;
+  radioChannel?: number;
   /** Reads the following pages; the result holds everything read so far. */
   more?: (onPage: OnPage) => Promise<Detail>;
   /** Why reading stopped early, when the BBS failed halfway. */
@@ -49,8 +56,12 @@ export interface Detail {
 export interface Row {
   id: number | string;
   cells: string[];
+  group?: string;
   /** Highlights the row in amber (unread mail, your turn...). */
   accent?: boolean;
+  /** Optional SNR bars beside the numeric cells, indexed by column. */
+  meters?: Record<number, string>;
+  trends?: Record<number, number[]>;
   /** Pre-built detail; when present, opening the row needs no network round trip. */
   detail?: Detail;
   /** Name of the view that opening this row navigates to (home menu). */
@@ -75,6 +86,9 @@ export interface ViewAction {
   prompts: string[];
   /** The first answer is a password. */
   secret?: boolean;
+  inputMaxBytes?: number;
+  /** The action updates the current view itself. */
+  keepView?: boolean;
   /** Text the first prompt starts with. */
   initial?: (row: Row | undefined) => string;
   /** Autocomplete values for the prompt at the same position. */
@@ -103,9 +117,10 @@ function boardDetail(board: Row, posts: Batch<BbsPostItem>, sysOp: boolean): Det
   const { entries, more, failure } = posts;
   const boardName = board.cells[1]!;
   const title = t('board / {name}', { name: boardName });
-  if (entries.length === 0) return { title, body: t('(empty board)') };
+  if (entries.length === 0) return { title, crumb: boardName, body: t('(empty board)') };
   const detail: Detail = {
     title,
+    crumb: boardName,
     messages: entries.map((p) => ({
       badge: `#${p.seq}`,
       author: `@${p.author}`,
@@ -152,9 +167,9 @@ const boards: ResourceView = {
   description: 'Message boards: read and post',
   aliases: ['b', 'board', 'tablones', 'tablón', 'tablon', 'foros'],
   columns: [
-    { title: 'ID', width: 4 },
-    { title: 'NAME', width: 0 },
-    { title: 'POSTS', width: 6 },
+    { title: 'ID', width: 4, hideBelow: 46 },
+    { title: 'BOARD', width: 0 },
+    { title: 'POSTS', width: 8 },
   ],
   actions: [
     {
@@ -185,8 +200,8 @@ const bulletins: ResourceView = {
   description: 'Official notices and BBS rules',
   aliases: ['bul', 'news', 'boletines', 'boletin', 'boletín'],
   columns: [
-    { title: 'ID', width: 4 },
-    { title: 'KEY', width: 12 },
+    { title: 'ID', width: 4, hideBelow: 46 },
+    { title: 'KEY', width: 12, hideBelow: 62 },
     { title: 'TITLE', width: 0 },
   ],
   async load(client, onPage) {
@@ -205,8 +220,8 @@ const mail: ResourceView = {
   description: 'Private mail: read, send, delete',
   aliases: ['m', 'inbox', 'correo', 'buzon', 'buzón'],
   columns: [
-    { title: 'ID', width: 4 },
-    { title: '', width: 1 },
+    { title: 'ID', width: 4, hideBelow: 48 },
+    { title: 'STATE', width: 10 },
     { title: 'FROM', width: 14 },
     { title: 'PREVIEW', width: 0 },
   ],
@@ -240,13 +255,13 @@ const mail: ResourceView = {
     return mapBatch(items, (m) => ({
       id: m.id,
       accent: m.unread,
-      cells: [String(m.id), m.unread ? '*' : '', m.from, m.preview],
+      cells: [String(m.id), m.unread ? t('Unread') : '', m.from, m.preview],
     }));
   },
   async open(client, row) {
     const m = await client.readMail(Number(row.id));
     const messages = [{ badge: `#${m.id}`, authorLabel: t('from'), author: m.from, text: m.body }];
-    return { title: t('mail / {from}', { from: m.from }), messages };
+    return { title: t('mail / {from}', { from: m.from }), crumb: m.from, messages, mailRead: true };
   },
 };
 
@@ -269,9 +284,9 @@ const media: ResourceView = {
   description: 'ANSI art and media gallery',
   aliases: ['ansi', 'art', 'medios', 'arte'],
   columns: [
-    { title: 'ID', width: 4 },
-    { title: 'KIND', width: 5 },
-    { title: 'SIZE', width: 8 },
+    { title: 'ID', width: 4, hideBelow: 58 },
+    { title: 'KIND', width: 9 },
+    { title: 'SIZE', width: 8, hideBelow: 48 },
     { title: 'TITLE', width: 0 },
   ],
   actions: [
@@ -294,7 +309,7 @@ const media: ResourceView = {
     }, onPage);
     return mapBatch(items, (m) => ({
       id: m.id,
-      cells: [String(m.id), m.kind, `${m.sizeBytes} B`, m.title],
+      cells: [String(m.id), m.kind === 'ansi' ? 'ANSI' : m.kind === 'img' ? t('Image') : m.kind === 'aud' ? t('Audio') : m.kind, `${m.sizeBytes} B`, m.title],
     }));
   },
   async open(client, row) {
@@ -409,8 +424,9 @@ function themeRows(): Row[] {
     const active = name === themeChoice();
     return {
       id: `theme:${name}`,
+      group: t('Theme'),
       accent: active,
-      cells: [active ? '●' : '', t('Theme'), THEME_LABELS[name]()],
+      cells: [THEME_LABELS[name](), active ? t('Selected') : ''],
       onSelect: () => applying(() => chooseTheme(name), t('theme: {name}', { name: THEME_LABELS[name]() })),
     };
   });
@@ -420,33 +436,29 @@ function crtRow(): Row {
   const on = crtEnabled();
   return {
     id: 'crt',
-    accent: on,
-    cells: [on ? '●' : '', t('CRT effect'), on ? t('On') : t('Off')],
+    group: t('Display'),
+    cells: [t('CRT effect'), on ? t('On') : t('Off')],
     onSelect: () => applying(() => enableCrt(!on), on ? t('CRT effect off') : t('CRT effect on')),
   };
 }
 
-const settings: ResourceView = {
+export const SETTINGS_VIEW: ResourceView = {
   name: 'settings',
   description: 'Settings: language and preferences',
   aliases: ['config', 'prefs', 'ajustes', 'configuración', 'configuracion', 'idioma', 'language', 'lang'],
-  columns: [
-    { title: '', width: 1 },
-    { title: 'SETTING', width: 12 },
-    { title: 'VALUE', width: 0 },
-  ],
+  columns: [],
   async load() {
     const current = languageChoice();
     const entries = LANGUAGE_CHOICES.map((choice) => ({
       id: choice,
+      group: t('Language'),
       accent: choice === current,
       onSelect: () => selectLanguage(choice),
       cells: [
-        choice === current ? '●' : '',
-        t('Language'),
         choice === 'auto'
-          ? t('Auto (system: {language})', { language: LANGUAGE_NAMES[systemLocale()] })
+          ? t('Automatic ({language})', { language: LANGUAGE_NAMES[systemLocale()] })
           : LANGUAGE_NAMES[choice],
+        choice === current ? t('Selected') : '',
       ],
     }));
     return { entries: [...entries, ...themeRows(), crtRow()] };
@@ -454,46 +466,75 @@ const settings: ResourceView = {
 };
 
 const savedBoards = remembered(boards);
+const savedBulletins = remembered(bulletins);
+const savedMail = remembered(mail);
 
 /** Choosing a message in "latest" opens its board, where the texts are whole. */
 const latest: ResourceView = {
   ...newsView,
-  open: (client, row, onPage) => savedBoards.open!(client, { id: row.id, cells: [String(row.id), row.cells[0]!] }, onPage),
+  open: (client, row, onPage) => {
+    const boardId = Number(String(row.id).split(':', 1)[0]);
+    return savedBoards.open!(client, { id: boardId, cells: [String(boardId), row.cells[0]!] }, onPage);
+  },
 };
 
 export const VIEWS: ResourceView[] = [
   savedBoards,
-  remembered(bulletins),
-  remembered(mail),
+  savedBulletins,
+  savedMail,
   media,
   remembered(feeds),
   remembered(hof),
   remembered(users),
-  settings,
+  SETTINGS_VIEW,
   latest,
   ...NODE_VIEWS,
+  RADIO_VIEW,
 ];
 
-/** Home screen: one row per destination; Enter or its number key jumps there. */
-export const MENU_VIEW: ResourceView = {
-  name: 'menu',
-  description: 'Home: choose where to go',
-  aliases: ['home', 'inicio'],
-  columns: [
-    { title: 'KEY', width: 6 },
-    { title: 'GO TO', width: 12 },
-    { title: 'DESCRIPTION', width: 0 },
-  ],
-  async load() {
-    const entries = VIEWS.map((v, i) => {
-      const hotkey = v.hotkey ?? String(i + 1);
-      return { id: v.name, target: v.name, hotkey, cells: [hotkey, t(v.name), t(v.description)] };
-    });
-    return { entries };
-  },
-};
+const shortcuts = new Map(VIEWS.map((view, index) => [view.name, view.hotkey ?? String(index + 1)]));
+
+function section(name: string, description: string, aliases: string[], destinations: () => ResourceView[], numbered = false): ResourceView {
+  return {
+    name,
+    description,
+    aliases,
+    columns: [],
+    async load() {
+      return {
+        entries: destinations().map((view, index) => {
+          const hotkey = numbered ? String(index + 1) : shortcuts.get(view.name);
+          return {
+            id: view.name,
+            target: view.name,
+            hotkey,
+            cells: [hotkey ?? '', view.name, view.description],
+          };
+        }),
+      };
+    },
+  };
+}
+
+const explore = section('explore', 'ANSI art, feeds, scores and users', ['explorar'], () => [media, feeds, hof, users]);
+export const MESH_VIEW = section('mesh', 'Repeaters, routes and radio tools', ['malla'], () => NODE_VIEWS);
+export const TOP_VIEWS = [savedBoards, savedBulletins, savedMail, latest, RADIO_VIEW, explore, MESH_VIEW, SETTINGS_VIEW];
+export const MENU_VIEW = section('menu', 'Home: choose where to go', ['home', 'inicio'],
+  () => TOP_VIEWS, true);
+export const SECTIONS = [MENU_VIEW, explore, MESH_VIEW];
+
+export function homeShortcut(key: string): ResourceView | undefined {
+  if (/^[1-8]$/.test(key)) return TOP_VIEWS[Number(key) - 1];
+  return VIEWS.find((view) => shortcuts.get(view.name) === key);
+}
+
+export function topView(view: ResourceView): ResourceView {
+  if (NODE_VIEWS.includes(view)) return MESH_VIEW;
+  if ([media.name, feeds.name, hof.name, users.name].includes(view.name)) return explore;
+  return view;
+}
 
 export function findView(word: string): ResourceView | undefined {
   const key = word.toLowerCase();
-  return [...VIEWS, MENU_VIEW].find((v) => v.name === key || v.aliases.includes(key) || t(v.name) === key);
+  return [...VIEWS, ...SECTIONS].find((v) => v.name === key || v.aliases.includes(key) || t(v.name) === key);
 }

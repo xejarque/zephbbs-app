@@ -1,6 +1,7 @@
 import { type Line, center, centerBlock, logoLines, spinner } from './full-screen.ts';
 import { t } from './i18n.ts';
 import { theme } from './theme.ts';
+import { wrap } from './text.ts';
 
 export type DialOutcome = 'ringing' | 'connected' | 'noCarrier';
 
@@ -88,15 +89,21 @@ function outcomeLines(model: DialModel, frame: number): Line[] {
   ];
 }
 
-export function dialingLines(model: DialModel, frame: number, width: number): Line[] {
+export function dialingLines(model: DialModel, frame: number, width: number, height = 28): Line[] {
+  const compact = height < 24;
+  const outcome = outcomeLines(model, frame).flatMap((line) => {
+    if (line.length !== 1) return [line];
+    const [text, color] = line[0]!;
+    return wrap(text, width).map((row): Line => [[row, color]]);
+  });
   return [
-    ...logoLines(width),
+    ...(compact ? [center([['ZBBS', theme.amber]], width)] : logoLines(width)),
     [],
     center([[`ATDT ${model.bbs}`, theme.value]], width),
     [],
-    ...centerBlock(stations(model, frame), width),
+    ...(height >= 18 && width >= 50 ? centerBlock(stations(model, frame), width) : []),
     center([[`${model.companion}  →  ${model.bbs} (${model.route})`, theme.dim]], width),
     [],
-    ...outcomeLines(model, frame).map((line) => center(line, width)),
+    ...outcome.map((line) => center(line, width)),
   ];
 }

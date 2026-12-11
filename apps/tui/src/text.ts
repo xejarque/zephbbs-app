@@ -1,49 +1,90 @@
-export function fit(text: string, width: number): string {
-  if (width <= 0) return '';
-  if (text.length > width) return width > 1 ? `${text.slice(0, width - 1)}…` : text.slice(0, width);
-  return text.padEnd(width);
+const graphemes = new Intl.Segmenter();
+
+export function removeLastGrapheme(text: string): string {
+  if (!text) return text;
+  return text.slice(0, graphemes.segment(text).containing(text.length - 1)!.index);
 }
 
-/** Wraps text to `width`, keeping lines that already fit untouched (art, aligned columns). */
+export function clip(text: string, width: number): string {
+  if (width <= 0) return '';
+  if (Bun.stringWidth(text) <= width) return text;
+  let result = '';
+  let used = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    used += Bun.stringWidth(segment);
+    if (used > width) break;
+    result += segment;
+  }
+  return result;
+}
+
+export function fit(text: string, width: number): string {
+  if (width <= 0) return '';
+  const fitted = Bun.stringWidth(text) > width ? clip(text, width - 1) + '…' : text;
+  return fitted + ' '.repeat(width - Bun.stringWidth(fitted));
+}
+
+/** Wraps prose to terminal columns, preserving lines that already fit. */
 export function wrap(text: string, width: number): string[] {
+  width = Math.max(1, width);
   const lines: string[] = [];
   for (const paragraph of text.split('\n')) {
-    if (paragraph.length <= width) {
+    if (Bun.stringWidth(paragraph) <= width) {
       lines.push(paragraph);
       continue;
     }
-    const indent = /^\s*/.exec(paragraph)![0];
-    let current = '';
+    const indent = clip(/^\s*/.exec(paragraph)![0], Math.floor(width / 3));
+    let current = indent;
     for (const word of paragraph.trim().split(/\s+/)) {
-      if (current && current.length + 1 + word.length > width) {
+      if (current !== indent && Bun.stringWidth(current + ' ' + word) > width) {
         lines.push(current);
-        current = indent + word;
-      } else {
-        current = current ? `${current} ${word}` : indent + word;
+        current = indent;
       }
+      if (current !== indent) current += ' ';
+      let rest = word;
+      while (Bun.stringWidth(current + rest) > width) {
+        const part = clip(rest, width - Bun.stringWidth(current));
+        if (part) {
+          lines.push(current + part);
+          rest = rest.slice(part.length);
+        } else {
+          lines.push('…');
+          rest = rest.slice(graphemes.segment(rest).containing(0)!.segment.length);
+        }
+        current = indent;
+      }
+      current += rest;
     }
-    lines.push(current);
+    if (current !== indent || !paragraph.trim()) lines.push(current);
   }
   return lines;
 }
 
 export interface Column {
   title: string;
-  /** Fixed width; 0 means "take the remaining space". */
+  /** Fixed width; zero shares the available space. */
   width: number;
+  hideBelow?: number;
 }
 
-const FLEX_PADDING = 4;
-
-/** The width a table needs for its content, so a short flexible column doesn't push the rest far away. */
-export function contentWidth(columns: Column[], rows: string[][]): number {
-  const widths = columns.map((c, i) => c.width || Math.max(c.title.length, ...rows.map((r) => (r[i] ?? '').length)) + FLEX_PADDING);
-  return widths.reduce((sum, w) => sum + w, columns.length - 1);
+export function tableColumns(columns: Column[], width: number, rows: string[][]): { index: number; width: number }[] {
+  const visible = columns
+    .map((column, index) => ({ index, width: column.width, hideBelow: column.hideBelow }))
+    .filter((column) => width >= (column.hideBelow ?? 0));
+  const budget = Math.max(0, width - visible.length + 1);
+  const fixed = visible.reduce((sum, column) => sum + column.width, 0);
+  const flexible = visible.filter((column) => !column.width).length;
+  const flexWidth = flexible ? Math.min(20, Math.floor(budget / visible.length)) : 0;
+  const scale = fixed ? Math.min(1, (budget - flexWidth * flexible) / fixed) : 1;
+  const remaining = budget - visible.reduce((sum, column) => sum + Math.floor(column.width * scale), 0);
+  return visible.map((column) => {
+    if (column.width) return { index: column.index, width: Math.floor(column.width * scale) };
+    const natural = Math.max(Bun.stringWidth(columns[column.index]!.title),
+      ...rows.map((row) => Bun.stringWidth(row[column.index] ?? ''))) + 2;
+    return { index: column.index, width: Math.min(natural, Math.floor(remaining / flexible)) };
+  });
 }
 
-export function formatRow(cells: string[], columns: Column[], totalWidth: number): string {
-  const fixed = columns.reduce((sum, c) => sum + c.width, 0);
-  const gaps = columns.length - 1;
-  const flex = Math.max(0, totalWidth - fixed - gaps);
-  return columns.map((c, i) => fit(cells[i] ?? '', c.width || flex)).join(' ');
+export function scrollOffset(offset: number, selected: number, count: number, room: number): number {
+  return Math.max(0, Math.min(Math.max(offset, selected - room + 1), selected, count - room));
 }

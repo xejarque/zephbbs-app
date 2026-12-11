@@ -1,11 +1,10 @@
 /** The latest messages of every board, in one list and in a panel on the home screen. */
 import type { BbsBoardSummary, BbsClient, BbsPostItem } from 'bbs-core';
 import type { Line } from './full-screen.ts';
+import { ago } from './gauges.ts';
 import { t } from './i18n.ts';
-import { panel } from './panel.ts';
 import type { OnPage } from './pages.ts';
 import { readingCache } from './reading-cache.ts';
-import { fit } from './text.ts';
 import { theme } from './theme.ts';
 import type { ResourceView, Row } from './views.ts';
 
@@ -16,10 +15,6 @@ export interface NewsItem {
 }
 
 const NEWS_KEY = 'news';
-/** The panel has to leave room for the others. */
-const PANEL_ITEMS = 6;
-const BOARD_WIDTH = 10;
-const AUTHOR_WIDTH = 10;
 
 /** One short request per board with messages: the radio only lets us ask a few things at a time. */
 async function readNews(client: BbsClient, onPage: OnPage): Promise<{ items: NewsItem[]; failure?: string }> {
@@ -40,9 +35,9 @@ async function readNews(client: BbsClient, onPage: OnPage): Promise<{ items: New
 }
 
 const newsRow = ({ boardId, board, post }: NewsItem): Row => ({
-  id: boardId,
+  id: `${boardId}:${post.seq}`,
   accent: post.pinned,
-  cells: [board, `@${post.author}`, post.text],
+  cells: [board, `@${post.author}`, post.pinned ? `★ ${post.text}` : post.text],
 });
 
 export const newsView: ResourceView = {
@@ -63,14 +58,16 @@ export const newsView: ResourceView = {
 };
 
 /** Shows what was read last time, so opening the app costs no radio time. */
-export function newsPanel(width: number): Line[] {
-  const items = readingCache()?.read<NewsItem[]>(NEWS_KEY)?.value ?? [];
-  const textWidth = width - 4 - BOARD_WIDTH - AUTHOR_WIDTH - 2;
-  const rows = items.slice(0, PANEL_ITEMS).map(({ board, post }): Line => [
-    [`${fit(board, BOARD_WIDTH)} `, theme.amber],
-    [`${fit(`@${post.author}`, AUTHOR_WIDTH)} `, theme.dim],
-    [fit(post.text, textWidth).trimEnd(), theme.fg],
-  ]);
-  const empty: Line[] = [[[fit(t('Open "latest" (key n) to see them here.'), width - 4).trimEnd(), theme.dim]]];
-  return panel(t('latest messages'), rows.length ? rows : empty, width);
+export function newsPreview(): Line[] {
+  const saved = readingCache()?.read<NewsItem[]>(NEWS_KEY);
+  if (!saved) {
+    return [[[t('Check for recent messages'), theme.dim]]];
+  }
+  const age = ago(Math.max(0, Math.floor((Date.now() - saved.at) / 1000)));
+  const item = saved.value[0];
+  return [
+    item ? [[`${item.board} · @${item.post.author}  `, theme.amber],
+      [item.post.text.replace(/\s+/g, ' '), theme.value]] : [[t('Nothing here yet.'), theme.dim]],
+    [[t('Saved copy · {age}', { age }), theme.dim]],
+  ];
 }
