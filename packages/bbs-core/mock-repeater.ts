@@ -43,8 +43,8 @@ export class MockRepeaterLink implements FrameLink {
     ['advert.interval', '120'],
     ['flood.max', '64'],
     ['guest.password', ''],
-    ['lat', '41.4184'],
-    ['lon', '2.1169'],
+    ['lat', '0.0000'],
+    ['lon', '0.0000'],
   ]);
 
   constructor(private readonly options: { latencyMs?: number } = {}) {}
