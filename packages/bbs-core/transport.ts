@@ -33,6 +33,7 @@ export const MOCK_PRIVATE_PASSWORD = 'radio-73';
 export type MockAccess = 'open' | 'private';
 
 export interface BbsTransport {
+  readonly singleReplyOnly?: boolean;
   readonly mode: string;
   readonly status: BbsTransportStatus;
   connect(): Promise<void>;

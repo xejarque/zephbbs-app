@@ -9,6 +9,8 @@ export type NativeBleInvoker = (request: Record<string, unknown>) => Promise<Rec
  */
 export class NativeBleTransport implements BbsTransport {
   readonly mode = 'ble-native';
+  // Each native.later request resolves once, even when the radio has more frames.
+  readonly singleReplyOnly = true;
   status: BbsTransportStatus = 'disconnected';
   private listeners = new Set<(line: string) => void>();
   private invoker: NativeBleInvoker | null = null;

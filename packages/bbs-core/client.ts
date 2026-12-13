@@ -291,7 +291,7 @@ interface PendingRequest {
  * Asks READ for whole texts. A firmware that can sends them in several parts; an older one
  * ignores this and answers with its shortened single reply.
  */
-const WHOLE_TEXT = 'full';
+const WHOLE_TEXT = ':1:full';
 
 export class BbsClient {
   /** Last state read or answered per game on this link; stale after the rival moves until refreshed. */
@@ -499,7 +499,7 @@ export class BbsClient {
     sendLine?: BbsTransport['sendLine'],
     { preview = false } = {},
   ): Promise<BbsBoardPage> {
-    const size = preview ? '' : `:${WHOLE_TEXT}`;
+    const size = preview || this.transport.singleReplyOnly ? '' : ':full';
     const res = await this.requireOk('READ', `board:${boardId}:${page}${size}`, sendLine);
     const entries = res.payload ? res.payload.split('|').map((item) => {
       const at = item.indexOf('@');
@@ -539,7 +539,7 @@ export class BbsClient {
   }
 
   async readBulletin(id: number): Promise<BbsBulletinDetail> {
-    const res = await this.requireOk('READ', `bulletin:${id}:1:${WHOLE_TEXT}`);
+    const res = await this.requireOk('READ', `bulletin:${id}${this.transport.singleReplyOnly ? '' : WHOLE_TEXT}`);
     const colon = res.payload.indexOf(':');
     return {
       id,
@@ -572,7 +572,7 @@ export class BbsClient {
   }
 
   async readMail(id: number): Promise<BbsMailDetail> {
-    const res = await this.requireOk('READ', `mail:${id}:1:${WHOLE_TEXT}`);
+    const res = await this.requireOk('READ', `mail:${id}${this.transport.singleReplyOnly ? '' : WHOLE_TEXT}`);
     const at = res.payload.indexOf('@');
     const rest = at >= 0 ? res.payload.slice(at + 1) : res.payload;
     const colon = rest.indexOf(':');
