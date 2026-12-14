@@ -76,6 +76,7 @@ export abstract class GattBbsTransport implements BbsTransport {
   private syncingContacts = false;
   private messageWaiting = false;
   private modemCarriesCompanionFrames = false;
+  requestSession = {};
   private targetPkHex = '';
   private lastTimestamp = 0;
   private lineListeners = new Set<(line: string) => void>();
@@ -121,6 +122,7 @@ export abstract class GattBbsTransport implements BbsTransport {
   }
 
   setTargetContact(pkHex: string): void {
+    this.requestSession = {};
     this.targetPkHex = pkHex;
   }
 
@@ -320,6 +322,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     this.room = undefined;
     this.companion = { observedRx: 0 };
     this.contacts = [];
+    this.requestSession = {};
     this.targetPkHex = '';
     this.contactsSynced = false;
     this.syncingContacts = false;
@@ -479,7 +482,7 @@ export abstract class GattBbsTransport implements BbsTransport {
 
   private emitLine(line: string, fromPk: string): void {
     if (fromPk !== this.targetPkHex.toLowerCase().slice(0, 12) &&
-        (isSysOpReply(line, true) || isSysOpReply(line, false))) return;
+        (line.startsWith('@B1:') || isSysOpReply(line, true) || isSysOpReply(line, false))) return;
     for (const cb of this.lineListeners) cb(line);
   }
 

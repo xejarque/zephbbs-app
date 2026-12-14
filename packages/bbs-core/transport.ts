@@ -32,7 +32,11 @@ export const MOCK_PRIVATE_PASSWORD = 'radio-73';
 
 export type MockAccess = 'open' | 'private';
 
+export class BbsReplyTimeout extends Error {}
+
 export interface BbsTransport {
+  /** Changes on disconnect or target selection, even if the same BBS is reselected. */
+  readonly requestSession?: object;
   readonly singleReplyOnly?: boolean;
   readonly mode: string;
   readonly status: BbsTransportStatus;

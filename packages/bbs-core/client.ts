@@ -22,7 +22,7 @@ import {
 } from './protocol.ts';
 import { B1Reassembler, parseB1Part } from './multipart.ts';
 import { checkMove, parseCheckersBoard, parseChessFen } from './game-rules.ts';
-import type { BbsTransport } from './transport.ts';
+import { BbsReplyTimeout, type BbsTransport } from './transport.ts';
 
 export const PASS_MAX_LENGTH = 16;
 
@@ -372,10 +372,25 @@ export class BbsClient {
     if (!this.unsub || this.transport.status !== 'connected') {
       await this.connect();
     }
+    const transport = this.transport;
+    const session = transport.requestSession;
+    try {
+      return await this.attempt(cmd, args, sendLine);
+    } catch (error) {
+      // A fresh sequence isolates partial or late fragments from the first request.
+      if (!(error instanceof BbsReplyTimeout) || !session || session !== transport.requestSession ||
+          transport !== this.transport || transport.status !== 'connected' || !this.unsub ||
+          !['HELLO', 'NODE', 'LIST', 'READ'].includes(cmd)) throw error;
+      return this.attempt(cmd, args, sendLine);
+    }
+  }
+
+  private attempt(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     const seq = this.nextSequence();
     const line = formatB1Command(cmd, seq, args);
 
     return new Promise<B1Response>((resolve, reject) => {
+      let sent = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const forget = () => {
         clearTimeout(timer);
@@ -386,7 +401,8 @@ export class BbsClient {
         clearTimeout(timer);
         timer = setTimeout(() => {
           forget();
-          reject(new Error(`Timeout waiting for ${cmd} (seq=${seq})`));
+          const Failure = sent ? BbsReplyTimeout : Error;
+          reject(new Failure(`Timeout waiting for ${cmd} (seq=${seq})`));
         }, this.timeoutMs);
       };
 
@@ -399,7 +415,7 @@ export class BbsClient {
       });
       keepWaiting();
 
-      (sendLine ? sendLine(line) : this.transport.sendLine(line)).catch((err) => {
+      (sendLine ? sendLine(line) : this.transport.sendLine(line)).then(() => { sent = true; }, (err) => {
         forget();
         reject(err);
       });

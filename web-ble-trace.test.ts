@@ -114,6 +114,12 @@ for (const { event, opcode, header, status, noise } of [
       expect(await later({ ...request, line: '/sys del 2 17', seq: 0 }))
         .toEqual({ ok: true, line: 'SysOp OK.' });
       const deletion = writes.filter((packet) => packet[0] === 0x02).at(-1)!;
+      if (!modem) {
+        const times = writes.filter(packet => packet[0] === 0x02)
+          .map(packet => new DataView(packet.buffer, packet.byteOffset).getUint32(3, true));
+        expect(times[1]!).toBeGreaterThan(times[0]!);
+        expect(times[2]!).toBeGreaterThan(times[1]!);
+      }
       expect(new TextDecoder().decode(deletion.subarray(modem ? 8 : 13))).toBe('/sys del 2 17');
     } finally {
       await later({ op: 'ble_disconnect' });

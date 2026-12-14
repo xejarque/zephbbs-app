@@ -14,6 +14,25 @@ La [terminal](apps/tui/README.md) permite consultar vecinos MeshCore y Meshtasti
 Estas vistas aún no están en la interfaz móvil y web. La consola del repetidor permite a su administrador usar
 `mc.bbs.announce daily`, `mc.bbs.announce news` o `mc.bbs.announce off`.
 
+## Recuperación de rutas
+
+En BLE, si vence la espera de respuesta, el cliente repite una sola vez
+`HELLO`, `NODE`, `LIST` o `READ` con una secuencia nueva. Un cambio de contacto,
+una desconexión, un error de escritura BLE o un rechazo de la BBS cancelan
+la recuperación. En la terminal los dos intentos de saludo comparten la cuenta
+atrás. Los fragmentos tardíos de la primera secuencia no completan la segunda.
+
+Con el firmware de `dev` en ambos extremos, si falta el ACK de la última
+solicitud directa y vence su plazo de radio, la siguiente petición B1 al
+mismo destino con la misma ruta utiliza descubrimiento por flood. La BBS
+devuelve la ruta junto al ACK. El cliente no fuerza un flood si llegó el ACK
+y solo se perdió la respuesta. Una ruta válida puede seguir en uso aunque
+haya otra más corta.
+
+Las publicaciones, envíos de correo, contraseñas, movimientos y borrados
+no se repiten automáticamente. Si falta la confirmación, comprueba el estado
+del tablón, buzón o partida antes de repetir la operación.
+
 ## Arquitectura en dos capas
 
 1. **`packages/bbs-core/` (TypeScript puro)**

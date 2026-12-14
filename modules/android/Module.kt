@@ -587,6 +587,8 @@ class Module : ExactModule() {
         }
     }
 
+    private var lastNusTimestamp = 0L
+
     private fun send(request: JSONObject, reply: ExactReply) {
         val l = readyLink(reply) ?: return
         val recipient = l.selected
@@ -619,7 +621,8 @@ class Module : ExactModule() {
         if (l.sending?.seq == seq || l.sends.any { it.seq == seq } || l.sends.size >= 16) {
             reply.fail("La secuencia está pendiente o la cola BBS está llena."); return
         }
-        val data = try { dmFrame(l.isNus, recipient, line, System.currentTimeMillis() / 1000) }
+        if (l.isNus) lastNusTimestamp = maxOf(lastNusTimestamp + 1, System.currentTimeMillis() / 1000)
+        val data = try { dmFrame(l.isNus, recipient, line, lastNusTimestamp) }
         catch (e: IllegalArgumentException) { reply.fail(e.message ?: "El mensaje no es válido."); return }
         // A B1 frame is written, not notified: Android turns a characteristic that takes write
         // requests into as many ATT prepared writes as the frame needs, so only a stack restricted
@@ -628,7 +631,7 @@ class Module : ExactModule() {
         val supportsWrite = (l.rx?.properties ?: 0) and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
         val limit = if (supportsWrite) 512 else l.mtu - 3
         if (data.size > limit) { reply.fail("El mensaje es demasiado largo para esta conexión Bluetooth."); return }
-        l.sends.addLast(Send(seq, data, request.optLong("timeoutMs", 12_000).coerceIn(1, 45_000), reply, expectedContactPk))
+        l.sends.addLast(Send(seq, data, request.optLong("timeoutMs", 12_000).coerceIn(1, 45_000), reply, recipient))
         sendNext(l)
     }
     // One B1 request at a time, as the app's serialized BBS queue expects.
@@ -663,7 +666,7 @@ class Module : ExactModule() {
                 else -> reply in sysOpDeleteReplies
             }
             reply.takeIf { matches }
-        } else matchingLine(text, s.seq)
+        } else if (sender == s.expectedContactPk) matchingLine(text, s.seq) else return
         resolveSend(l, s)
     }
     private fun resolveSend(l: Link, s: Send) {

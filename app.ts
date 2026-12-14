@@ -490,6 +490,7 @@ const sources: Sources = {
       const selection = {};
       ++mailSessionEpoch;
       contactSelection = selection;
+      if (link && link !== 'disconnected') link.transport.requestSession = {};
       try {
         await native.later({ op: 'ble_select_contact', pkHex });
       } finally {

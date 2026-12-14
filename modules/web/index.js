@@ -43,6 +43,7 @@ let isAgent = false;
 let gattWriteChain = Promise.resolve();
 let b1Queue = Promise.resolve();
 let connectionId = 0;
+let lastNusTimestamp = 0;
 let connectAttempt = 0;
 
 const linkLost = () => new Error('Se perdió la conexión Bluetooth con el Companion.');
@@ -218,7 +219,7 @@ function deliverLine(rawText, sender) {
   const parts = text.split(':');
   const seqKey = String(parts[2] ?? '');
   const waiter = bleState.pendingSeq.get(seqKey);
-  if (waiter && !waiter.replyFrom) {
+  if (waiter?.armed && waiter.contactPk === sender && !waiter.replyFrom) {
     bleState.pendingSeq.delete(seqKey);
     clearTimeout(waiter.timer);
     waiter.resolve(text);
@@ -564,7 +565,7 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
       bleState.pendingSeq.delete(seqKey);
       reject(new Error(`El Companion no respondió a tiempo (secuencia ${seqKey}).`));
     }, timeoutMs);
-    bleState.pendingSeq.set(seqKey, { resolve, reject, timer, replyFrom: seq <= 0 ? contactPk : null, armed: false });
+    bleState.pendingSeq.set(seqKey, { resolve, reject, timer, contactPk, replyFrom: seq <= 0 ? contactPk : null, armed: false });
   });
   // Disconnect can reject this while the GATT write is still pending.
   void replyPromise.catch(() => {});
@@ -591,7 +592,8 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
       await writeGatt(frame, beforeWrite);
     } else {
       const frame = new Uint8Array(13 + txtBytes.length);
-      const ts = Math.floor(Date.now() / 1000);
+      const ts = Math.max(lastNusTimestamp + 1, Math.floor(Date.now() / 1000));
+      lastNusTimestamp = ts;
       frame[0] = CMD_SEND_TXT_MSG;
       frame[1] = 0x00;
       frame[2] = 0x00;

@@ -96,6 +96,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     private var contacts: [String: String] = [:]
     private var progressFloor = 0
     private var selected = ""
+    private var lastNusTimestamp: Int64 = 0
     private var name = ""
     private var writes: [Write] = []
     private var writing: Write?
@@ -757,12 +758,13 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             guard payload.count <= 255 else { fail("La trama BBS es demasiado larga."); return }
             frame = [0x02] + contact + [UInt8(payload.count)] + payload
         } else {
-            let time = UInt32(truncatingIfNeeded: Int64(Date().timeIntervalSince1970))
+            lastNusTimestamp = max(lastNusTimestamp + 1, Int64(Date().timeIntervalSince1970))
+            let time = UInt32(truncatingIfNeeded: lastNusTimestamp)
             let timestamp = (0..<4).map { UInt8(truncatingIfNeeded: time >> ($0 * 8)) }
             frame = [0x02, 0, 0] + timestamp + contact + payload
         }
         let timeout = Double(min(60_000, max(1, request["timeoutMs"] as? Int ?? 12_000))) / 1_000
-        lines.append(Line(seq: seq, expectedContactPk: expectedContactPk, frame: Data(frame),
+        lines.append(Line(seq: seq, expectedContactPk: key, frame: Data(frame),
                           timeout: timeout, send: send, fail: fail))
         pumpLine()
     }
@@ -842,7 +844,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         // message carrying another sequence is not this request's answer.
         guard fields.count >= 4, fields[1] == "OK" || fields[1] == "ERR",
               let seq = Int(fields[2]), seq == awaitingSeq,
-              let waiter = lineInFlight, waiter.seq == seq else { return }
+              let waiter = lineInFlight, waiter.seq == seq, sender == waiter.expectedContactPk else { return }
         lineInFlight = nil
         awaitingSeq = nil
         waiter.send(["ok": true, "line": line])

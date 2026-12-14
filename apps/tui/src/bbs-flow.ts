@@ -44,7 +44,8 @@ async function waitUntilModemCanListen(link: GattBbsTransport): Promise<void> {
 /** Introduces ourselves and asks the BBS for HELLO: only an answer proves it is reachable. */
 function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { result: Promise<DialResult>; cancel: () => void } {
   link.setTargetContact(bbs.pkHex);
-  const probe = new BbsClient(link, { serialize: true, timeoutMs });
+  // Both HELLO attempts share the countdown displayed by the dialer.
+  const probe = new BbsClient(link, { serialize: true, timeoutMs: timeoutMs / 2 });
   let hungUp = false;
   let cancel = (): void => undefined;
   const cancelled = new Promise<DialResult>((resolve) => {

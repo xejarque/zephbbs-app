@@ -1,5 +1,5 @@
 import { SYSOP_DELETE_COMMAND, SYSOP_ROLE_PROBE } from './protocol.ts';
-import type { BbsTransport, BbsTransportStatus } from './transport.ts';
+import { BbsReplyTimeout, type BbsTransport, type BbsTransportStatus } from './transport.ts';
 
 export type NativeBleInvoker = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
@@ -9,6 +9,7 @@ export type NativeBleInvoker = (request: Record<string, unknown>) => Promise<Rec
  */
 export class NativeBleTransport implements BbsTransport {
   readonly mode = 'ble-native';
+  requestSession = {};
   // Each native.later request resolves once, even when the radio has more frames.
   readonly singleReplyOnly = true;
   status: BbsTransportStatus = 'disconnected';
@@ -25,6 +26,7 @@ export class NativeBleTransport implements BbsTransport {
   }
 
   setConnected(connected: boolean): void {
+    this.requestSession = {};
     this.status = connected ? 'connected' : 'disconnected';
   }
 
@@ -42,7 +44,7 @@ export class NativeBleTransport implements BbsTransport {
         await this.invoker({ op: 'ble_disconnect' });
       }
     } finally {
-      this.status = 'disconnected';
+      this.setConnected(false);
     }
   }
 
@@ -71,6 +73,12 @@ export class NativeBleTransport implements BbsTransport {
       seq,
       timeoutMs: this.timeoutMs,
       ...(expectedContactPk === undefined ? {} : { expectedContactPk }),
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === `El Companion no respondió a tiempo (secuencia ${seq}).`) {
+        throw new BbsReplyTimeout(message);
+      }
+      throw error;
     });
 
     const replyLine = typeof res?.line === 'string' ? res.line : '';

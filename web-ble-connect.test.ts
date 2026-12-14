@@ -62,10 +62,11 @@ for (const gate of ['request queue', 'GATT write queue', 'same contact', 'expect
     let notify: (event: { target: { value: DataView } }) => void;
     const emit = (bytes: Uint8Array) => notify({ target: { value: new DataView(bytes.buffer) } });
     const completeSync = () => emit(Uint8Array.of(0x81, 1, 0));
-    const reply = (seq: number) => {
-      const payload = new TextEncoder().encode(`@B1:OK:${seq}:1/1:ficticio`);
+    const reply = (seq: number, sender: Uint8Array, text = 'ficticio') => {
+      const payload = new TextEncoder().encode(`@B1:OK:${seq}:1/1:${text}`);
       const bytes = new Uint8Array(13 + payload.length);
       bytes[0] = 0x83;
+      bytes.set(sender, 1);
       bytes[12] = payload.length;
       bytes.set(payload, 13);
       emit(bytes);
@@ -86,7 +87,8 @@ for (const gate of ['request queue', 'GATT write queue', 'same contact', 'expect
           held.resolve();
           await release.promise;
         }
-        reply(seq);
+        reply(seq, Uint8Array.of(1, 2, 3, 4, 5, 6), 'otro contacto');
+        reply(seq, packet.subarray(1, 7));
       },
     };
     const tx = {
