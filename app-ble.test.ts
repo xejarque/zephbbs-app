@@ -579,6 +579,7 @@ test('post deletion checks effective SysOp permission and pins both commands to 
       if (line === '/sys poll') {
         return { line: allowed ? 'Encuesta u opcion invalida.' : 'Solo SysOp.' };
       }
+      if (line.startsWith('@B1:POST_DEL:')) return { line: `@B1:OK:${seq}:1/1:deleted` };
       if (line === '/sys del 2 17') return { line: deleteReply };
     }
     throw new Error(`Unexpected bridge request: ${op} ${line}`);
@@ -596,11 +597,12 @@ test('post deletion checks effective SysOp permission and pins both commands to 
     expect(await call('deleteBoardPost', args)).toEqual({ ok: false, error: deleteReply });
 
     allowed = false;
-    expect(await call('deleteBoardPost', args)).toEqual({ ok: false, error: 'Solo SysOp.' });
+    expect(await call('deleteBoardPost', args)).toEqual({ ok: true, error: '' });
+    expect(sent.at(-1)?.line).toBe(`@B1:POST_DEL:${sent.at(-1)?.seq}:2:17`);
     expect(await call('deleteBoardPost', ['2', '17', 'stale'])).toEqual({
       ok: false, error: 'Cambió la conexión con la BBS.',
     });
-    expect(sent.map(({ line, seq }) => [line, seq])).toEqual([
+    expect(sent.slice(0, -1).map(({ line, seq }) => [line, seq])).toEqual([
       ['/sys poll', -1], ['/sys poll', -1], ['/sys del 2 17', 0],
       ['/sys poll', -1], ['/sys del 2 17', 0], ['/sys poll', -1],
     ]);

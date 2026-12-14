@@ -39,7 +39,7 @@ function card(c: ModemContact, selected: boolean, nowSecs: number, width: number
 function statusLine({ loading, entries, contactsRead }: PickerModel, frame: number): Line {
   const busy: Line[number] = [`${spinner(frame)}  `, theme.amber];
   if (loading) return [busy, [t('Looking for BBSes… {n} contacts read', { n: contactsRead }), theme.value]];
-  if (entries.length === 0) return [busy, [t('No zbbs BBS yet. Listening for adverts…'), theme.value]];
+  if (entries.length === 0) return [busy, [t('No BBS yet. Listening for adverts…'), theme.value]];
   return [['✓  ', theme.fg], [t('BBS found: {n} · still listening', { n: entries.length }), theme.value]];
 }
 

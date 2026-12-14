@@ -208,7 +208,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     }
 
     private func isBBS(_ value: String) -> Bool {
-        value.range(of: "\\bBBS\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        value.range(of: "\\bZ?BBS\\b", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     // MARK: - Requests

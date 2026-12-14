@@ -672,7 +672,7 @@ component App
     confirmPostKey = ""
 
   action submitPostDelete(boardId: string, postId: string)
-    if top(nav).name == "boardPost" and top(nav).params.id == boardId and top(nav).params.post == postId and confirmPostKey == `${posts.session}/${boardId}/${postId}` and postDeletePermission.allowed and postDeletePermission.session == status.inboxSession and posts.session == status.inboxSession and not pending(deletedPost)
+    if top(nav).name == "boardPost" and top(nav).params.id == boardId and top(nav).params.post == postId and confirmPostKey == `${posts.session}/${boardId}/${postId}` and (postDeletePermission.allowed or (not isDemoLink(status.transportKey) and posts.session != "")) and postDeletePermission.session == status.inboxSession and posts.session == status.inboxSession and not pending(deletedPost)
       confirmPostKey = ""
       deletingPostRoute = `${top(nav).id}`
       send deletedPost = deleteBoardPost(boardId, postId, posts.session)
@@ -1360,7 +1360,7 @@ component App
                             text p.author
                           row padding="8px"
                             text p.text flex=1 min-width=0 testId="post-detail-text"
-                        if postDeletePermission.allowed and postDeletePermission.session == posts.session and not pending(postDeletePermission) and not pending(status)
+                        if (postDeletePermission.allowed or (not isDemoLink(status.transportKey) and posts.session != "")) and postDeletePermission.session == posts.session and not pending(postDeletePermission) and not pending(status)
                           section
                             if pending(deletedPost)
                               BusyBanner(label="Eliminando la publicación…")
@@ -1373,7 +1373,7 @@ component App
                                 text "Eliminar definitivamente"
                             else
                               button press=askPostDelete(`${posts.session}/${e.params.id}/${p.id}`) destructive=true testId="post-delete"
-                                text "Eliminar publicación"
+                                text (postDeletePermission.allowed ? "Eliminar publicación" : "Eliminar si es mía")
                         if postDeleteError != ""
                           section
                             text postDeleteError role="alert" testId="post-delete-error"
@@ -1975,10 +1975,11 @@ component App
           testId="tab-feeds" flex=1
           image "symbol:feeds"
           text "Actualidad"
-        button role="tab" aria-controls="panel-media" aria-selected=(nav.tab == "media") press=pickTab("media")
-          testId="tab-media" flex=1
-          image "symbol:photo"
-          text "Archivos"
+        if isDemoLink(status.transportKey)
+          button role="tab" aria-controls="panel-media" aria-selected=(nav.tab == "media") press=pickTab("media")
+            testId="tab-media" flex=1
+            image "symbol:photo"
+            text "Archivos"
 
 component CrtDisplay
   props

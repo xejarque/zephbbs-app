@@ -43,7 +43,7 @@ import {
   decodeChannelMessage,
   encodeChannelText,
 } from './companion-channels.ts';
-import { RepeaterError, TXT_TYPE_CLI } from './repeater.ts';
+import { RepeaterClient, RepeaterError, TXT_TYPE_CLI } from './repeater.ts';
 import {
   CMD_GET_COMPANION_STATS, COMPANION_STATS_SIZE, PACKET_COMPANION_STATS, type CompanionTelemetry,
   decodeCompanionIdentity, decodeCompanionStats, decodeObservedRx,
@@ -284,7 +284,40 @@ export abstract class GattBbsTransport implements BbsTransport {
     return this.contactsSynced;
   }
 
+  private room?: { key: string; writable: boolean; messages: { author: string; text: string }[] };
+
+  roomMessages(key: string) {
+    return this.room?.key === key ? this.room.messages.slice() : undefined;
+  }
+
+  async enterRoom(key: string, password: string): Promise<boolean> {
+    const contact = this.contacts.find((c) => c.type === 3 && c.pkHex === key);
+    if (this.mode !== 'ble-nus' || !contact?.publicKey || utf8Encode(password).length > 15) {
+      throw new Error('Selecciona una sala por NUS y usa como máximo 15 bytes de contraseña.');
+    }
+    const session = { key, writable: false, messages: [] };
+    this.room = session;
+    const client = new RepeaterClient(this, contact.publicKey);
+    try {
+      await client.login(password);
+      if (this.room !== session) throw new Error('Cambió la conexión.');
+      session.writable = client.permissions >= 2;
+      return session.writable;
+    } catch (error) {
+      if (this.room === session) this.room = undefined;
+      throw error;
+    }
+  }
+
+  async postRoom(key: string, text: string): Promise<void> {
+    const room = this.room;
+    if (!room?.writable || room.key !== key || this.mode !== 'ble-nus') throw new Error('Sin permiso de escritura en la sala.');
+    if (!text.trim() || utf8Encode(text).length > 140) throw new Error('Mensaje vacío o demasiado largo.');
+    await this.sendFrame(this.encodeNusTextMessage(text, key));
+  }
+
   protected resetSession(): void {
+    this.room = undefined;
     this.companion = { observedRx: 0 };
     this.contacts = [];
     this.targetPkHex = '';
@@ -295,6 +328,7 @@ export abstract class GattBbsTransport implements BbsTransport {
   }
 
   protected clearLink(): void {
+    this.room = undefined;
     const wasOpen = this.writer !== null;
     this.writer = null;
     this.nusWrites = null;
@@ -375,7 +409,14 @@ export abstract class GattBbsTransport implements BbsTransport {
       const keyOffset = code === PACKET_CONTACT_MSG_V3 ? 4 : 1;
       const textOffset = keyOffset + 12;
       const isCliReply = u8[keyOffset + 7] === TXT_TYPE_CLI;
-      if (u8.length > textOffset && !isCliReply) {
+      if (u8[keyOffset + 7] === 2) {
+        const room = this.room;
+        if (room && u8.length > textOffset + 4 && bytesToHex(u8.subarray(keyOffset, keyOffset + 6)) === room.key) {
+          const author = bytesToHex(u8.subarray(textOffset, textOffset + 4));
+          room.messages.unshift({ author, text: utf8Decode(u8.subarray(textOffset + 4)) });
+          if (room.messages.length > 100) room.messages.pop();
+        }
+      } else if (u8.length > textOffset && !isCliReply) {
         this.emitLine(utf8Decode(u8.subarray(textOffset)), bytesToHex(u8.subarray(keyOffset, keyOffset + 6)));
       }
       this.drainNextMessage();
@@ -409,8 +450,8 @@ export abstract class GattBbsTransport implements BbsTransport {
     return { pkHex, type, name, pathLen, lastAdvert, publicKey, path };
   }
 
-  private encodeNusTextMessage(line: string): Uint8Array {
-    const pk = hexToBytes(this.targetPkHex);
+  private encodeNusTextMessage(line: string, target = this.targetPkHex): Uint8Array {
+    const pk = hexToBytes(target);
     const txtBytes = utf8Encode(line);
     const frame = new Uint8Array(13 + txtBytes.length);
     const ts = this.nextTimestamp();

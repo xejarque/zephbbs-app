@@ -8,7 +8,7 @@ import { App } from './app.ts';
 import { RadioSession } from './radio.ts';
 import { initSettings } from './settings.ts';
 
-interface BootOptions { startView?: string; locale?: 'en' | 'es'; transport?: MockTransport; width?: number; height?: number; radio?: RadioSession }
+interface BootOptions { changeBbs?: () => void; startView?: string; locale?: 'en' | 'es'; transport?: MockTransport; width?: number; height?: number; radio?: RadioSession }
 
 async function boot(options: BootOptions = {}) {
   const configPath = join(mkdtempSync(join(tmpdir(), 'zephbbs-tui-test-')), 'config.json');
@@ -27,7 +27,7 @@ async function boot(options: BootOptions = {}) {
     () => {
       quit = true;
     },
-    { startView: options.startView ?? 'boards', radio: options.radio },
+    { changeBbs: options.changeBbs, startView: options.startView ?? 'boards', radio: options.radio },
   );
   await app.start();
   const frame = async () => {
@@ -871,4 +871,14 @@ describe('settings', () => {
     await t.frame();
     expect(existsSync(t.configPath)).toBe(false);
   });
+});
+
+test('the BBS picker is visible and reachable from the workspace', async () => {
+  let changes = 0;
+  const ui = await boots({ changeBbs: () => changes++, locale: 'es' });
+  expect(await ui.frame()).toContain('Cambiar BBS');
+  await ui.type(':bbs');
+  ui.mockInput.pressEnter();
+  await ui.frame();
+  expect(changes).toBe(1);
 });

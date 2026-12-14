@@ -140,6 +140,9 @@ export class MockRepeaterLink implements FrameLink {
     }
     if (verb === 'ver') return 'v1.19.0-ztc (mock)';
     if (verb === 'clock') return new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (verb === 'mt.neighbors') return name === '2'
+      ? 'Meshtastic neighbors (5) 2/2\nDelta (-2.0, 3m)'
+      : 'Meshtastic neighbors (5) 1/2\nHill (4.0, 1s)\nNorth (2.5, 5s)\nEast (1.5, 9s)\n!12345678 (0.0, 1m)';
     if (verb === 'neighbors') return NEIGHBOURS.map((n) => `${bytesToHex(hexToBytes(n.key.slice(0, 8)))}:${n.secsAgo}:${n.snr}`).join('\n');
     if (verb === 'advert' || verb === 'reboot') return 'OK';
     return 'Unknown command';

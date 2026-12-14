@@ -229,6 +229,16 @@ describe('administration', () => {
     expect(ui.service.isAdmin).toBe(false);
   });
 
+  test('Meshtastic has its own pages and never mixes in MeshCore contacts', async () => {
+    const ui = await boots();
+    await chooseRepeater(ui);
+    await ui.press('escape', 'a', 'enter', 'admin', 'enter', 'escape', 'escape');
+    const frame = await ui.press('u');
+    expect(frame).toContain('Hill');
+    expect(frame).toContain('Delta');
+    expect(frame).not.toContain('Collserola-RPT');
+  });
+
   test('the terminal explains each command and runs it', async () => {
     const ui = await boots();
     await chooseRepeater(ui);

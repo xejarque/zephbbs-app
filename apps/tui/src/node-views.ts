@@ -1,6 +1,8 @@
 /** Sections about the repeater and the mesh around it. They are ordinary views: same keys as the rest. */
 import type { ModemContact, TraceResult } from 'bbs-core';
 import { describeRoute } from './bbs-directory.ts';
+import { GattBbsTransport } from 'bbs-core';
+import { readPages } from './pages.ts';
 import { CLI_COMMANDS } from './cli-reference.ts';
 import type { Line } from './full-screen.ts';
 import { ago, duration, measurement, meterLine, snrBar, sparkline, volts } from './gauges.ts';
@@ -127,8 +129,8 @@ async function openTrace(target: ModemContact | undefined): Promise<Detail> {
 const neighboursView: ResourceView = {
   name: 'neighbours',
   hotkey: 'v',
-  description: 'Nodes your repeater hears, with their signal',
-  aliases: ['nb', 'vecinos', 'neighbors'],
+  description: 'MeshCore neighbours heard directly',
+  aliases: ['mc', 'mc.neighbors', 'nb', 'vecinos', 'neighbors'],
   columns: [
     { title: 'NODE', width: 0 },
     { title: 'SNR', width: 19 },
@@ -392,4 +394,68 @@ const terminalView: ResourceView = {
   },
 };
 
-export const NODE_VIEWS: ResourceView[] = [nodeView, neighboursView, traceView, mapView, graphsView, adminView, terminalView];
+const mtNeighbours: ResourceView = {
+  name: 'Meshtastic',
+  hotkey: 'u',
+  aliases: ['mt', 'mt.neighbors'],
+  description: 'Meshtastic neighbours heard directly (admin)',
+  columns: neighboursView.columns,
+  actions: [login],
+  load: (_client, onPage) => readPages(async (page) => {
+    const reply = await node().run('mt.neighbors ' + page);
+    const [header, ...lines] = reply.trim().split(/\r?\n/);
+    if (header === 'Meshtastic neighbors: -none-') return { totalPages: 1, entries: [] };
+    const title = /^Meshtastic neighbors \(\d+\) (\d+)\/(\d+)$/.exec(header ?? '');
+    if (!title || Number(title[1]) !== page || Number(title[2]) > 4) throw new Error(reply);
+    const entries = lines.map((line, i) => {
+      const match = /^(.+) \((-?\d+(?:\.\d+)?), ([^)]+)\)$/.exec(line);
+      if (!match) throw new Error(line);
+      return {
+        id: page + '-' + i,
+        cells: [match[1]!, measurement(Number(match[2]), 'dB'), match[3]!],
+        meters: { 1: snrBar(Number(match[2])) },
+      };
+    });
+    return { totalPages: Number(title[2]), entries };
+  }, onPage),
+};
+
+const rooms: ResourceView = {
+  name: 'rooms',
+  aliases: ['salas', 'room'],
+  hotkey: 'o',
+  description: 'Room Server chat over NUS',
+  columns: [{ title: 'NODE', width: 0 }],
+  async load(client) {
+    const link = client.transport;
+    if (!(link instanceof GattBbsTransport) || link.mode !== 'ble-nus') throw new Error(t('Choose NUS for room chat.'));
+    return { entries: link.getContacts().filter((c) => c.type === 3 && c.publicKey)
+      .map((c) => ({ id: c.pkHex, cells: [c.name] })) };
+  },
+  async open(client, row) {
+    const link = client.transport;
+    if (!(link instanceof GattBbsTransport)) throw new Error(t('Choose NUS for room chat.'));
+    const key = String(row.id);
+    const messages = link.roomMessages(key);
+    return {
+      title: row.cells[0]!,
+      messages: messages?.length ? messages : undefined,
+      body: messages ? t('Press r to read new messages.') : t('Press l to join this room.'),
+      actions: [{
+        key: 'l', label: t('Join room'), needsRow: false, secret: true, prompts: [t('Room password')], inputMaxBytes: 15,
+        async run(_client, _row, [password]) {
+          return await link.enterRoom(key, password ?? '') ? t('Joined room') : t('Read-only room');
+        },
+      }, {
+        key: 'n', label: t('Post to room'), needsRow: false, prompts: ['Message'], inputMaxBytes: 140,
+        async run(_client, _row, [text]) {
+          if (!text?.trim()) return null;
+          await link.postRoom(key, text);
+          return t('Sent to Companion');
+        },
+      }],
+    };
+  },
+};
+
+export const NODE_VIEWS: ResourceView[] = [nodeView, neighboursView, mtNeighbours, rooms, traceView, mapView, graphsView, adminView, terminalView];

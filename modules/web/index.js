@@ -73,7 +73,7 @@ function readLe32(u8, off) {
 }
 
 function isBbsContact(c) {
-  return /\bBBS\b/i.test(c?.name || '');
+  return c?.type !== 2 && !/\(MT\)\s*$/i.test(c?.name || '') && /\bZ?BBS\b/i.test(c?.name || '');
 }
 
 function cacheKey(keyHex) {
@@ -321,7 +321,7 @@ function handleNusPacket(u8) {
     const name = decoder.decode(u8.subarray(100, end)) || pkHex;
     upsertContact({ pkHex, type, name });
     bleState.syncReceived++;
-    if (isBbsContact({ name }) || bleState.syncReceived % 40 === 0) {
+    if (isBbsContact({ type, name }) || bleState.syncReceived % 40 === 0) {
       notifyChanged('ble');
     }
   } else if (code === PACKET_CONTACT_END) {

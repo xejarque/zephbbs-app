@@ -38,7 +38,7 @@ import java.util.regex.Pattern
 private val modem = listOf("5300", "5301", "5302").map { UUID.fromString("7a657068-6262-$it-8000-00805f9b34fb") }
 private val nus = (1..3).map { UUID.fromString("6e40000$it-b5a3-f393-e0a9-e50e24dcca9e") }
 private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-private val bbsName = Regex("\\bBBS\\b", RegexOption.IGNORE_CASE)
+private val bbsName = Regex("\\bZ?BBS\\b", RegexOption.IGNORE_CASE)
 private const val lost = "Se perdió la conexión Bluetooth con el Companion."
 private const val closed = "Se desconectó el Companion."
 private const val replaced = "Se reemplazó la conexión Bluetooth."

@@ -6,9 +6,14 @@ const chat = (name: string, pathLen?: number, lastAdvert?: number) => ({ pkHex: 
 const names = (contacts: ReturnType<typeof rankContacts>) => contacts.map((c) => c.name);
 
 describe('rankContacts', () => {
-  test('only contacts named zbbs qualify', () => {
+  test('firmware BBS adverts and ZBBS labels both qualify', () => {
     const contacts = [chat('2FCG BASE V4 BBS', 0), chat('ZBBS V4.3 BBS'), chat('ZBBS-Hill', 2)];
-    expect(names(rankContacts(contacts))).toEqual(['ZBBS-Hill', 'ZBBS V4.3 BBS']);
+    expect(names(rankContacts(contacts))).toEqual(['2FCG BASE V4 BBS', 'ZBBS-Hill', 'ZBBS V4.3 BBS']);
+  });
+
+  test('read-only and private BBS adverts are discoverable', () => {
+    const contacts = [chat('Casa BBS [RO]'), chat('Club BBS [Priv]'), chat('notbbs')];
+    expect(names(rankContacts(contacts))).toEqual(['Casa BBS [RO]', 'Club BBS [Priv]']);
   });
 
   test('the repeater hosting a BBS is not a BBS, even when asked for by name', () => {

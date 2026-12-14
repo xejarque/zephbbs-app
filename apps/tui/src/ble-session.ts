@@ -60,5 +60,5 @@ async function chooseDevice(found: DiscoveredDevice[], ui: ConnectUi, wanted?: s
   if (matches.length === 0) {
     throw new Error(wanted ? t('No BLE device matching "{wanted}" found.', { wanted }) : t('No BLE Companion found.'));
   }
-  return matches.length === 1 ? matches[0]! : ui.chooseDevice(matches);
+  return wanted && matches.length === 1 ? matches[0]! : ui.chooseDevice(matches);
 }

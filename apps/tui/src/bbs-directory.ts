@@ -1,7 +1,7 @@
 import type { ModemContact } from 'bbs-core';
 import { t } from './i18n.ts';
 
-const ZBBS_NAME = /zbbs/i;
+const ZBBS_NAME = /\bz?bbs\b/i;
 /** Meshtastic nodes seen through the mesh carry this suffix; they never run a BBS. */
 const MESHTASTIC_NAME = /\(MT\)\s*$/;
 /** A BBS advertises as a chat identity; the repeater hosting it is another contact that never answers. */
@@ -15,7 +15,7 @@ const hops = (c: ModemContact): number => c.pathLen ?? Number.POSITIVE_INFINITY;
 
 /**
  * BBS candidates, best first: direct links, then fewer hops, then unknown routes, and the most
- * recent advert breaks ties. Only contacts named "zbbs" qualify, unless `wanted` asks for a
+ * recent advert breaks ties. Both ZBBS labels and firmware BBS suffixes qualify, unless `wanted` asks for a
  * name explicitly. Repeaters and Meshtastic nodes are always left out.
  */
 export function rankContacts(contacts: ModemContact[], wanted?: string): ModemContact[] {

@@ -2,6 +2,18 @@
 
 Cliente para el **Repeater-Native BBS** de [ZephCore / ZephtaCore](../ZephCore). Usa un Companion MeshCore (p. ej. T1K) para hablar con la BBS por Bluetooth LE y el protocolo `@B1:`. El enlace real está implementado en la web. Android e iOS son objetivos de la app; todavía no tienen un enlace nativo verificado.
 
+## Estado de desarrollo
+
+La rama `dev` usa las BBS anunciadas como `ZBBS` o con el sufijo `BBS`, incluido el acceso privado.
+En la web elige el Companion y el contacto en el panel de enlace. En la terminal vuelve al selector con `:bbs`.
+Los medios se conservan para la demo. El firmware de la serie 1.19.0-ztc.2 se compila sin almacenamiento multimedia por defecto.
+
+En un tablón local puedes pedir que se elimine una publicación tuya. La BBS comprueba la clave de autor.
+En tablones compartidos el borrado sigue siendo moderación local de SysOp.
+La [terminal](apps/tui/README.md) permite consultar vecinos MeshCore y Meshtastic por separado y entrar en salas por NUS.
+Estas vistas aún no están en la interfaz móvil y web. La consola del repetidor permite a su administrador usar
+`mc.bbs.announce daily`, `mc.bbs.announce news` o `mc.bbs.announce off`.
+
 ## Arquitectura en dos capas
 
 1. **`packages/bbs-core/` (TypeScript puro)**

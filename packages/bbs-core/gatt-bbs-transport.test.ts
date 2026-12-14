@@ -376,3 +376,29 @@ describe('GattBbsTransport', () => {
     expect(lines).toEqual(['hi']);
   });
 });
+
+test('room login, signed posts and writes are isolated from the selected BBS', async () => {
+  const link = new FakeGattTransport();
+  await link.openNus();
+  const pk = [1, 2, 3, 4, 5, 6];
+  const key = '010203040506';
+  const contact = nusContactPacket(pk, 'Club');
+  contact[33] = 3;
+  link.feedNus(contact);
+  link.setTargetContact('eeeeeeeeeeee');
+  const login = link.enterRoom(key, 'abc');
+  await flush();
+  expect(link.written.at(-1)?.[0]).toBe(0x1a);
+  link.feedNus(Uint8Array.of(0x85, 0, ...pk, 0, 0, 0, 0, 2, 2));
+  expect(await login).toBe(true);
+  const post = [0xff, 2, 1, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, ...utf8Encode('hola')];
+  link.feedNus(Uint8Array.of(7, 9, 9, 9, 9, 9, 9, ...post));
+  link.feedNus(Uint8Array.of(0x10, 0, 0, 0, ...pk, ...post));
+  expect(link.roomMessages(key)).toEqual([{ author: 'aabbccdd', text: 'hola' }]);
+  await link.postRoom(key, 'reply');
+  expect([...link.written.at(-1)!.slice(7, 13)]).toEqual(pk);
+  expect(link.getTargetContact()).toBe('eeeeeeeeeeee');
+  await link.disconnect();
+  expect(link.roomMessages(key)).toBeUndefined();
+  await expect(link.postRoom(key, 'later')).rejects.toThrow();
+});

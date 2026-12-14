@@ -1022,6 +1022,7 @@ const sources: Sources = {
     const empty = { page: 1, totalPages: 1, items: [] };
     const client = await readyClient(native);
     if (!client) return empty;
+    if (link !== null) return empty;
     const result = await guarded(client, () => client.mediaListPage(page), empty);
     return { ...result, items: result.items.map((m) => ({ ...m, id: String(m.id) })) };
   },
@@ -1031,7 +1032,7 @@ const sources: Sources = {
       id: '', title: '', author: '', kind: '', sizeBytes: 0, crcHex: '', crcOk: false,
       previewSrc: '', previewLines: [], error: '',
     };
-    if (!mediaId) return empty;
+    if (!mediaId || link !== null) return empty;
     const ready = await readyLink(native, session);
     if (!ready) return empty;
     const { client, target } = ready;

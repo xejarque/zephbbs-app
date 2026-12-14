@@ -131,7 +131,7 @@ function boardDetail(board: Row, posts: Batch<BbsPostItem>, sysOp: boolean): Det
     failure,
     more: more && (async (onPage) => boardDetail(board, await more(onPage), sysOp)),
   };
-  if (!sysOp) return detail;
+  if (!sysOp && Number(board.id) >= 128) return detail;
   const selectedPost = (input: string | undefined) => {
     const id = input?.trim().replace(/^#/, '');
     const post = entries.find((item) => String(item.seq) === id);
@@ -142,7 +142,7 @@ function boardDetail(board: Row, posts: Batch<BbsPostItem>, sysOp: boolean): Det
     ...detail,
     actions: [{
       key: 'd',
-      label: t('delete post'),
+      label: sysOp ? t('delete post') : t('delete own post'),
       needsRow: false,
       prompts: [t('Post number')],
       confirmation: ([id]) => t('Delete post #{id} from {board}? (y/N)', {
@@ -500,9 +500,9 @@ function section(name: string, description: string, aliases: string[], destinati
     description,
     aliases,
     columns: [],
-    async load() {
+    async load(client) {
       return {
-        entries: destinations().map((view, index) => {
+        entries: destinations().filter((view) => view !== media || client.transport.mode === 'mock').map((view, index) => {
           const hotkey = numbered ? String(index + 1) : shortcuts.get(view.name);
           return {
             id: view.name,

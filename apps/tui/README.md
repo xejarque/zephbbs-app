@@ -85,14 +85,18 @@ mc.bbs.enable on
 advert
 ```
 
-> **El nombre debe contener `ZBBS`.** El cliente solo lista esas BBS (así descarta otros nodos de la malla).
+> El selector reconoce tanto `ZBBS` como el sufijo `BBS` del firmware, incluidas las BBS privadas y de solo lectura.
 
 La BBS aparece como un contacto propio, `<nombre del repetidor> BBS`. Los administradores del repetidor
 son también SysOp de la BBS.
 
+En Malla, `:mc` muestra vecinos MeshCore y `:mt` consulta las páginas de vecinos Meshtastic del repetidor. Para Meshtastic inicia sesión de administrador con `l`. Elige primero tu repetidor en Nodo.
+
+Con el enlace NUS abre `:salas`, selecciona el Room Server, pulsa `l` para entrar y `n` para escribir con permisos. Pulsa `r` para actualizar. Se conservan en memoria hasta 100 mensajes de la sala actual. El envío al Companion no confirma la entrega en la sala.
+
 ## Cómo se usa
 
-1. `zbbs` busca tu Companion (si hay varios, eliges uno).
+1. `zbbs` busca tu Companion y te deja elegir incluso si solo encuentra uno.
 2. Aparece la lista de BBS, que se va rellenando sola. Los puntos indican lo cerca que está:
    `●●●` enlace directo, `●●○` uno o dos saltos, `●○○` más lejos.
 3. Elige con las flechas y pulsa `Enter`. Oirás el módem mientras conecta.
@@ -179,6 +183,7 @@ efecto CRT y la fila muestra su estado.
 | `n` | Escribir en el canal abierto o redactar un correo. En Inicio, abre Novedades |
 | `d` | Borrar (correo, medios y, si eres SysOp, publicaciones) |
 | `/` | Filtrar la lista |
+| `:bbs` | Desconectar y elegir de nuevo la placa Bluetooth y la BBS |
 | `:` | Ir a una vista (`:correo`, `:tablones`, `:menu`…) |
 | `r` | Refrescar |
 | `m` | Ver más, cuando un tablón o una lista tiene más páginas |

@@ -170,6 +170,7 @@ export class RepeaterClient {
   private readonly timeoutMs: number;
   private queue: Promise<unknown> = Promise.resolve();
   private lastTimestamp = 0;
+  permissions = 0;
 
   constructor(
     private readonly link: FrameLink,
@@ -188,6 +189,7 @@ export class RepeaterClient {
         read: (reply) => {
           if (reply[0] === FRAME.LOGIN_FAIL && this.isFromRepeater(reply, 2)) return 'failed';
           if (reply[0] !== FRAME.LOGIN_OK || !this.isFromRepeater(reply, 2)) return undefined;
+          this.permissions = (reply[12] ?? 0) & 3;
           return reply[1]! & 1 ? 'admin' : 'guest';
         },
       }).then((result) => {

@@ -70,6 +70,7 @@ interface Prompt extends InputPrompt {
 export interface AppOptions {
   /** How often to look for new mail and messages; never by default. */
   watchMs?: number;
+  changeBbs?: () => void;
   /** View to open first (name or alias); defaults to the home menu. */
   startView?: string;
   radio?: RadioSession;
@@ -814,6 +815,7 @@ export class App {
 
   /** Opens a view, remembering the current one so Esc can come back. */
   private navigate(view: ResourceView): void {
+    if (view.name === 'media' && this.client.transport.mode !== 'mock') return;
     if (view === this.view && !this.detail) return;
     if (view === MENU_VIEW) {
       this.history.length = 0;
@@ -856,6 +858,7 @@ export class App {
 
   private runCommand(word: string): void {
     if (word === 'q' || word === 'quit') return this.onQuit();
+    if (word === 'bbs' && this.options.changeBbs) return this.options.changeBbs();
     const view = findView(word);
     if (!view) {
       this.reportError(t('unknown view: {word} (try ?)', { word }));
@@ -1078,6 +1081,7 @@ export class App {
     const actions = [...(this.detail?.actions ?? []), ...(this.view.actions ?? [])]
       .filter((action) => !action.needsRow || row)
       .map((a): Hint => [a.key, t(a.label)]);
+    if (this.options.changeBbs) actions.unshift([':bbs', t('Change BBS')]);
     const more: Hint[] = this.canReadMore() ? [['m', t('load more')]] : [];
     const base = BASE_HINTS
       .filter(([key]) => (key !== 'enter' || canOpen) && (key !== '/' || (!this.detail && rows.length)))

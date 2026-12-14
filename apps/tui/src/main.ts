@@ -81,8 +81,7 @@ function bbsKey({ transport }: BbsClient): string {
   return (transport instanceof GattBbsTransport && transport.getTargetContact()) || 'default';
 }
 
-async function main(): Promise<void> {
-  const args = Bun.argv.slice(2);
+async function main(args = Bun.argv.slice(2)): Promise<void> {
   initSettings({ flag: option(args, '--lang'), env: process.env, system: macSystemLanguage });
   if (args.includes('--help') || args.includes('-h')) {
     console.log(USAGE[getLocale()]);
@@ -101,16 +100,28 @@ async function main(): Promise<void> {
   useMesh(meshFor(client), { historyPath: dataFile('history.json') });
   useReadingCache(new ReadingCache(dataFile(`cache-${bbsKey(client)}.json`)));
 
+  const changeBbs = async (): Promise<void> => {
+    app.stop();
+    renderer.destroy();
+    await client.disconnect();
+    const next = args.filter((arg, i) => !['--device', '--bbs'].includes(arg) && !['--device', '--bbs'].includes(args[i - 1] ?? ''));
+    await main(next);
+  };
   const quit = (): void => {
     app.stop();
     renderer.destroy();
     void client.disconnect().finally(() => process.exit(0));
   };
-  const app = new App(renderer, client, quit, { radio, startView: 'boards', watchMs: NEWS_CHECK_MS });
+  const app = new App(renderer, client, quit, {
+    radio, startView: 'boards', watchMs: NEWS_CHECK_MS,
+    changeBbs: mock ? undefined : () => void changeBbs().catch(fail),
+  });
   await app.start();
 }
 
-main().catch((err) => {
+function fail(err: unknown): never {
   console.error(err instanceof Error ? err.message : err);
   process.exit(1);
-});
+}
+
+main().catch(fail);
