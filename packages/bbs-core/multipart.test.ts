@@ -68,3 +68,23 @@ describe('replies in several parts', () => {
     expect(client.readBoardPage(1)).rejects.toThrow('Timeout');
   });
 });
+
+test('inconsistent totals and duplicate parts cannot truncate or overwrite a reply', () => {
+  const parts = new B1Reassembler();
+  const add = (frame: string) => parts.add(parseB1Part('@B1:PART:9:' + frame)!);
+  expect(add('1/3:1/1:first')).toBeNull();
+  expect(add('1/3:1/1:changed')).toBeNull();
+  expect(add('2/2:short')).toBeNull();
+  expect(add('3/3:last')).toBeNull();
+  expect(add('2/3:middle')?.payload).toBe('firstmiddlelast');
+});
+
+test('only new, consistent parts extend the wait for a reply', () => {
+  const parts = new B1Reassembler();
+  let progress = 0;
+  for (const header of ['1/6', '1/6', '2/5', '2/6']) {
+    parts.add(parseB1Part('@B1:PART:8:' + header + ':text')!, () => progress++);
+  }
+  expect(progress).toBe(2);
+  expect(parseB1Part('@B1:PART:8:1/7:text')).toBeNull();
+});

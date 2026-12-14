@@ -345,8 +345,7 @@ export class BbsClient {
   private receive(line: string): void {
     const part = parseB1Part(line);
     if (part && !this.pending.has(part.seq)) return;
-    if (part) this.pending.get(part.seq)!.keepWaiting();
-    const res = part ? this.reassembler.add(part) : parseB1Response(line);
+    const res = part ? this.reassembler.add(part, this.pending.get(part.seq)!.keepWaiting) : parseB1Response(line);
     if (res) this.pending.get(res.seq)?.answer(res);
   }
 
