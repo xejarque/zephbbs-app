@@ -1,3 +1,4 @@
+import { RadioPanel } from './packages/bbs-core/radio-panel.ts';
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 import {
   BbsAuthError,
@@ -101,6 +102,8 @@ const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS conta
 type NativeBridgeArg = Parameters<Sources['bbsStatus']>[3];
 
 interface LiveLink {
+  radio?: RadioPanel;
+  names?: Map<string, string>;
   client: BbsClient;
   transport: NativeBleTransport;
   connectionId: number | undefined;
@@ -259,6 +262,35 @@ function gameStatusText(status: number): string {
 }
 
 const sources: Sources = {
+  loadRadioTargets: async ([active, session], _store, _storage, native) => {
+    const current = link;
+    if (!active || !native?.available || !current || current === 'disconnected' || current.connectionId == null) return [];
+    try {
+      const snap = await native.later({ op: 'ble_status' }) as NativeBleSnapshot;
+      if (!isCurrentLiveLink(current, snap) || snap.mode !== 'ble-nus' || session !== String(mailSessionEpoch)) return [];
+      const names = new Map((snap.contacts ?? []).map(c => [c.pkHex, c.name]));
+      current.names = names;
+      current.radio ??= new RadioPanel(async request => {
+        if (link !== current) throw new Error('Cambió el enlace.');
+        const result = await native.later(request);
+        if (link !== current) throw new Error('Cambió el enlace.');
+        return result;
+      }, current.connectionId);
+      const nodes = await current.radio.list();
+      return nodes.map(id => ({ id, name: names.get(id.slice(1, 13)) || id.slice(1, 13), room: id[0] === '3' }));
+    } catch { return []; }
+  },
+  radioAction: async ([id, operation, draft, session]) => {
+    const current = link;
+    const result = { id, session, sent: false, text: 'Volvé a conectar el Companion por NUS.' };
+    if (!current || current === 'disconnected' || !current.radio || session !== String(mailSessionEpoch)) return result;
+    try {
+      const text = await current.radio.run(id, operation, draft, current.names ?? new Map());
+      return { id, session, text, sent: operation === 'send' };
+    } catch (error) {
+      return { ...result, text: error instanceof Error ? error.message : 'El nodo no respondió.' };
+    }
+  },
   bbsStatus: async (_args, _store, _storage, native): Promise<Result<'bbsStatus'>> => {
     const current = link;
     let bleSnap: NativeBleSnapshot = { supported: false };

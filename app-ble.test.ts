@@ -606,8 +606,30 @@ test('post deletion checks effective SysOp permission and pins both commands to 
       ['/sys poll', -1], ['/sys poll', -1], ['/sys del 2 17', 0],
       ['/sys poll', -1], ['/sys del 2 17', 0], ['/sys poll', -1],
     ]);
+    expect(await call('deleteBoardPost', ['128', '3', inboxSession])).toEqual({ ok: true, error: '' });
+    expect(sent.at(-1)?.line).toBe(`@B1:POST_DEL:${sent.at(-1)?.seq}:128:3`);
     expect(sent.every((request) => request.expectedContactPk === live.selectedContactPk)).toBe(true);
   } finally {
     await call('useDemoLink');
   }
+});
+
+test('The NUS panel works without selecting a BBS and rejects a disconnected session', async () => {
+  const id = '3' + 'ab'.repeat(32);
+  const live = { connected: true, mode: 'ble-nus', connectionId: 31, selectedContactPk: '',
+    contacts: [{ name: 'Sala', pkHex: id.slice(1, 13) }] };
+  const { call, calls } = fakeBle(({ op }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_radio') return { nodes: [id] };
+    if (op === 'ble_disconnect') return { connected: false };
+    throw new Error(op);
+  });
+  await call('connectBleLink');
+  const { inboxSession } = await call('bbsStatus') as { inboxSession: string };
+  expect(await call('loadRadioTargets', [true, inboxSession, '1'])).toEqual([{ name: 'Sala', id, room: true }]);
+  await call('useDemoLink');
+  const after = calls.length;
+  expect(await call('radioAction', [id, 'send', 'test', inboxSession])).toMatchObject({ sent: false });
+  expect(calls.length).toBe(after);
+  expect(calls.includes('ble_send_and_wait')).toBe(false);
 });

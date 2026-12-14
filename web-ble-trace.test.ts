@@ -135,6 +135,24 @@ for (const { event, opcode, header, status, noise } of [
         expect(times[2]!).toBeGreaterThan(times[1]!);
       }
       expect(new TextDecoder().decode(deletion.subarray(modem ? 8 : 13))).toBe('/sys del 2 17');
+      if (!modem) {
+        const { connectionId } = await later({ op: 'ble_status' });
+        const radio = { op: 'ble_radio', connectionId };
+        const key = new Uint8Array(32).fill(10);
+        const contact = new Uint8Array(148);
+        contact[0] = 3;
+        contact.set(key, 1);
+        contact[33] = 3;
+        contact.set(encode('Room'), 100);
+        emit(contact);
+        expect((await later({ ...radio, list: true })).nodes).toEqual(['3' + '0a'.repeat(32)]);
+        await later({ ...radio, frame: [26, ...key] });
+        emitText('private');
+        emit(Uint8Array.of(0x85, 0, ...fakeKey));
+        expect((await later(radio)).frames).toEqual(['8500' + fakeKeyHex]);
+        expect((await later(radio)).frames).toEqual([]);
+        await expect(later({ ...radio, connectionId: -1 })).rejects.toThrow();
+      }
     } finally {
       await later({ op: 'ble_disconnect' });
       if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);

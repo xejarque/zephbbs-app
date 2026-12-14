@@ -246,7 +246,7 @@ function handleModemPacket(u8) {
       const end = Math.min(u8.length, off + 8 + nlen);
       const name = decoder.decode(u8.subarray(off + 8, end)) || pkHex;
       off += 8 + nlen;
-      upsertContact({ pkHex, type, name });
+      upsertContact({ pkHex, type, name, publicKey: bytesToHex(u8.subarray(1, 33)) });
     }
     if (done) finishContactSync();
   } else if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
@@ -260,9 +260,16 @@ function handleModemPacket(u8) {
   }
 }
 
+const radioFrames = [];
+let radioActive = false;
 function handleNusPacket(u8) {
   if (!u8 || u8.length === 0) return;
   const code = u8[0];
+  const kind = code === 7 ? u8[8] : code === 16 ? u8[11] : 0;
+  if (radioActive && ([1, 6, 0x85, 0x86, 0x8c].includes(code) || kind === 1 || kind === 2)) {
+    if (radioFrames.length >= 100) radioFrames.shift();
+    radioFrames.push(bytesToHex(u8));
+  }
   if (code === PACKET_SELF_INFO) {
     pushTrace(`RX SELF (${u8.length}B)`);
     bleState.selfKeyHex = u8.length >= 12 ? bytesToHex(u8.subarray(4, 12)) : bleState.deviceName;
@@ -297,9 +304,9 @@ function handleNusPacket(u8) {
     bleState.syncExpected = readLe32(u8, 1);
     bleState.syncReceived = 0;
     notifyChanged('ble');
-  } else if (code === 0x8a && !bleState.syncingContacts && u8.length >= 132 && u8[33] === 1) {
+  } else if (code === 0x8a && !bleState.syncingContacts && u8.length >= 132 && [1, 2, 3].includes(u8[33])) {
     const name = decoder.decode(u8.subarray(100, 132)).split('\0')[0];
-    if (isBbsContact({ type: 1, name })) {
+    if (u8[33] !== 1 || isBbsContact({ type: 1, name })) {
       void writeGatt(Uint8Array.of(0x1e, ...u8.subarray(1, 33))).catch(() => {});
     }
   } else if (code === PACKET_CONTACT && u8.length >= 132) {
@@ -308,9 +315,9 @@ function handleNusPacket(u8) {
     let end = 100;
     while (end < 132 && u8[end] !== 0) end++;
     const name = decoder.decode(u8.subarray(100, end)) || pkHex;
-    upsertContact({ pkHex, type, name });
+    upsertContact({ pkHex, type, name, publicKey: bytesToHex(u8.subarray(1, 33)) });
     bleState.syncReceived++;
-    if (isBbsContact({ type, name }) || bleState.syncReceived % 40 === 0) {
+    if (type === 2 || type === 3 || isBbsContact({ type, name }) || bleState.syncReceived % 40 === 0) {
       notifyChanged('ble');
     }
   } else if (code === PACKET_CONTACT_END) {
@@ -336,14 +343,14 @@ function handleNusPacket(u8) {
     const bytes = u8.subarray(16);
     const text = decoder.decode(bytes);
     traceReceived('V3', bytes.length, text);
-    deliverLine(text, bytesToHex(u8.subarray(4, 10)));
+    if (!kind) deliverLine(text, bytesToHex(u8.subarray(4, 10)));
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
     const bytes = u8.subarray(13);
     const text = decoder.decode(bytes);
     traceReceived('V2', bytes.length, text);
-    deliverLine(text, bytesToHex(u8.subarray(1, 7)));
+    if (!kind) deliverLine(text, bytesToHex(u8.subarray(1, 7)));
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
     else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
   } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
@@ -384,6 +391,8 @@ function snapshotStatus() {
 }
 
 function cleanupDisconnect() {
+  radioActive = false;
+  radioFrames.length = 0;
   connectionId++;
   b1Queue = Promise.resolve();
   gattWriteChain = Promise.resolve();
@@ -622,6 +631,18 @@ export function connect({ changed, agent }) {
 export async function later(request) {
   const op = request?.op ?? '';
   switch (op) {
+    case 'ble_radio': {
+      if (!bleState.connected || bleState.mode !== 'ble-nus' || request.connectionId !== connectionId || bleState.syncingContacts)
+        throw new Error('Enlace NUS no disponible.');
+      if (request.list) return { nodes: bleState.contacts.filter(c => c.publicKey && [2, 3].includes(c.type))
+        .map(c => String(c.type) + c.publicKey) };
+      if (!request.frame) return { frames: radioFrames.splice(0) };
+      const frame = Uint8Array.from(request.frame);
+      if (frame.length > 153 || ![2, 26, 50].includes(frame[0])) throw new Error('Trama no válida.');
+      if (frame[0] === 26) { radioActive = true; radioFrames.length = 0; }
+      await writeGatt(frame);
+      return {};
+    }
     case 'ble_status':
       return snapshotStatus();
 

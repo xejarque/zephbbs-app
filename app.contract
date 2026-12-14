@@ -50,6 +50,17 @@ routes nav
     mediaItem "/media/:id"
     mediaUpload "/media-upload"
 
+shape RadioNode
+  id: string
+  name: string
+  room: bool
+
+shape RadioReply
+  session: string
+  id: string
+  text: string
+  sent: bool
+
 shape BleContact
   pkHex: string
   name: string
@@ -413,6 +424,10 @@ component App
   state mediaTitle = ""
   state mediaBody = ""
   state mediaError = ""
+  state radioOpen = false
+  state radioTarget = ""
+  state radioSecret = ""
+  state radioDraft = ""
   state onlyBbsContacts = true
   state contactQuery = ""
   state passwordDraft = ""
@@ -428,6 +443,7 @@ component App
   derive activeMediaId = match stack(nav).filter(e => e.name == "mediaItem").at(-1) { case some(e) => e.params.id, case none => "" }
 
   resource status = bbsStatus() as shape BbsStatus
+  resource radioTargets = loadRadioTargets(top(nav).name == "link" and status.isBle and not status.syncingContacts, status.inboxSession, status.totalContactsCount) as shape RadioNode[] else empty()
   resource boards = loadBoards() as shape Board[] else empty()
   resource bulletins = loadBulletins() as shape Bulletin[] else empty()
   resource bulletinDetail = loadBulletinDetail(activeBulletinId) as shape BulletinDetail
@@ -453,6 +469,7 @@ component App
   mutation profileSaved as shape CommunityProfileReply then afterProfileSave
 
   mutation linkChanged as shape OpReply refreshes status, boards, bulletins, bbsUsers
+  mutation radioResult as shape RadioReply then afterRadio
   mutation contactPicked as shape OpReply refreshes status, boards, bulletins, bbsUsers then afterContactPicked
   mutation loginChanged as shape LoginReply refreshes status, boards, bulletins, mailList, bbsUsers, gamesList, doorsPanel, feedsData, mediaItems then afterSignIn
   mutation advertSent as shape OpReply refreshes status
@@ -508,6 +525,10 @@ component App
       nav = moved
 
   action goBack
+    radioOpen = false
+    radioSecret = ""
+    radioDraft = ""
+    radioTarget = ""
     confirmPostKey = ""
     nav = back(nav)
 
@@ -523,7 +544,39 @@ component App
     refresh feedsData
     refresh mediaItems
 
+  derive radioText = match radioResult { case some(r) => r.session == status.inboxSession and r.id == radioTarget ? r.text : "", case none => "" }
+
+  action toggleRadio
+    radioOpen = not radioOpen
+    radioSecret = ""
+    radioDraft = ""
+    radioTarget = ""
+
+  action chooseRadio(id: string)
+    radioTarget = id
+    radioSecret = ""
+    radioDraft = ""
+
+  action changeRadioSecret(v: string)
+    radioSecret = v
+
+  action changeRadioDraft(v: string)
+    radioDraft = v
+
+  action runRadio(operation: string)
+    if radioTarget != "" and not pending(radioResult)
+      send radioResult = radioAction(radioTarget, operation, operation == "send" ? radioDraft : radioSecret, status.inboxSession)
+      radioSecret = ""
+
+  action afterRadio
+    if match radioResult { case some(r) => r.sent and r.id == radioTarget, case none => false }
+      radioDraft = ""
+
   action openLinkSheet
+    radioOpen = false
+    radioTarget = ""
+    radioSecret = ""
+    radioDraft = ""
     contactQuery = ""
     nav = push(nav, "/link")
 
@@ -1177,6 +1230,39 @@ component App
                     if status.syncingContacts or pending(linkChanged) or pending(contactPicked) or (not status.helloFailed and pending(status)) or pending(advertSent)
                       section
                         BusyBanner(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") : pending(advertSent) ? "Enviando un aviso de un salto desde el Companion…" : "Conectando y hablando con la BBS por LoRa…"))
+                    if status.isBle and not status.syncingContacts and radioTargets.length > 0
+                      section
+                        button press=toggleRadio disabled=pending(radioResult) class=(retro ? CrtListRow : none)
+                          text (radioOpen ? "Cerrar salas y vecinos" : "Salas y vecinos")
+                        for node in radioTargets.filter(item => radioOpen and (radioTarget == "" or radioTarget == item.id)) key=node.id
+                          button press=chooseRadio(radioTarget == node.id ? "" : node.id) disabled=pending(radioResult) class=(retro ? CrtListRow : none)
+                            column flex=1 min-width=0
+                              text node.name
+                              text (radioTarget == node.id ? "Cambiar de nodo" : node.room ? "Sala" : "Repetidor") font="-exact-footnote" color="ink.secondary"
+                            if radioTarget == node.id
+                              image "symbol:checkmark" aria-label="Elegido"
+                          if radioTarget == node.id
+                            row class=(retro ? CrtListRow : none)
+                              input type="password" value=radioSecret input=changeRadioSecret aria-label="Contraseña del nodo" placeholder="Contraseña o vacío para invitado" flex=1 min-width=0
+                            if node.room
+                              button press=runRadio("join") disabled=pending(radioResult)
+                                text "Entrar en la sala"
+                              button press=runRadio("read") disabled=pending(radioResult)
+                                text "Actualizar mensajes"
+                              row class=(retro ? CrtListRow : none)
+                                input value=radioDraft input=changeRadioDraft aria-label="Mensaje de sala" placeholder="Mensaje de sala" flex=1 min-width=0
+                                button press=runRadio("send") disabled=(pending(radioResult) or radioDraft.trim() == "")
+                                  text "Enviar"
+                            else
+                              button press=runRadio("mc") disabled=pending(radioResult)
+                                text "Vecinos MeshCore"
+                              button press=runRadio("mt") disabled=pending(radioResult)
+                                text "Vecinos Meshtastic · administrador"
+                            if pending(radioResult)
+                              BusyBanner(label="Esperando al nodo…")
+                            else if radioText != ""
+                              row class=(retro ? CrtListRow : none)
+                                text radioText role="status" flex=1 min-width=0
                     section
                       header
                         text `Contactos del repetidor BBS (${filteredContacts.length} de ${status.totalContactsCount})` testId="link-contacts-heading" class=(retro ? CrtSectionTitle : none)

@@ -166,6 +166,9 @@ class Module : ExactModule() {
         var name = "Companion"
         var selected = ""
         val contacts = linkedMapOf<String, String>()
+        val radioNodes = linkedMapOf<String, String>()
+        val radioFrames = ArrayDeque<String>()
+        var radioActive = false
         var numExpected = 0L
         var numReceived = 0
         val writes = ArrayDeque<Write>()
@@ -200,6 +203,27 @@ class Module : ExactModule() {
     override fun later(request: JSONObject, reply: ExactReply) {
         if (destroyed) { reply.fail(lost); return }
         when (request.optString("op")) {
+            "ble_radio" -> {
+                val l = readyLink(reply) ?: return
+                if (!l.isNus || l.syncing || request.optLong("connectionId", -1) != l.id) {
+                    reply.fail("Enlace NUS no disponible."); return
+                }
+                val data = request.optJSONArray("frame")
+                if (request.optBoolean("list")) {
+                    reply.send(JSONObject().put("nodes", JSONArray(l.radioNodes.values)))
+                } else if (data == null) {
+                    val frames = JSONArray(l.radioFrames.toList())
+                    l.radioFrames.clear()
+                    reply.send(JSONObject().put("frames", frames))
+                } else {
+                    if (data.length() !in 1..153 || data.optInt(0) !in listOf(2, 26, 50)) {
+                        reply.fail("Trama no válida."); return
+                    }
+                    val frame = ByteArray(data.length()) { data.optInt(it).toByte() }
+                    if (frame.u(0) == 26) { l.radioActive = true; l.radioFrames.clear() }
+                    write(l, Write(frame, { reply.send(JSONObject()) }, reply))
+                }
+            }
             "ble_status" -> reply.send(snapshot())
             "ble_connect" -> connect(reply)
             "ble_disconnect" -> { link?.let { down(it, closed) }; reply.send(snapshot()) }
@@ -524,6 +548,7 @@ class Module : ExactModule() {
         l.syncing = true
         l.awaitSelf = awaitSelf
         l.contacts.clear()
+        l.radioNodes.clear()
         l.numReceived = 0
         l.numExpected = 0
         cancel(l.syncTimer)
@@ -561,30 +586,43 @@ class Module : ExactModule() {
                 if (data.u(1) != 0) finishSync(l) else changed()
             }
             0x83 -> if (data.size >= 13 && 13 + data.u(12) <= data.size) deliver(l, data.text(13, 13 + data.u(12)), data.hex(1, 7))
-        } else when (data.u(0)) {
-            5 -> if (l.awaitSelf) { l.awaitSelf = false; write(l, Write(bytes(4))) }
-            2 -> if (l.syncing && !l.awaitSelf && data.size >= 5) {
-                l.numExpected = (1..4).sumOf { data.u(it).toLong() shl ((it - 1) * 8) }
-                changed()
+        } else {
+            val kind = when (data.u(0)) {
+                7 -> data.getOrNull(8)?.toInt()
+                16 -> data.getOrNull(11)?.toInt()
+                else -> null
             }
-            0x8a -> if (!l.syncing && data.size >= 132 && data.u(33) == 1) {
-                val name = data.text(100, 132).substringBefore('\u0000')
-                if (bbsName.containsMatchIn(name)) write(l, Write(bytes(0x1e) + data.copyOfRange(1, 33)))
+            if (l.radioActive && (data.u(0) in listOf(1, 6, 0x85, 0x86, 0x8c) || kind == 1 || kind == 2)) {
+                if (l.radioFrames.size >= 100) l.radioFrames.removeFirst()
+                l.radioFrames.addLast(data.hex(0, data.size))
             }
-            3 -> if (!l.awaitSelf && data.size >= 132) {
-                val pk = data.hex(1, 7)
-                val end = (100 until 132).firstOrNull { data[it] == 0.toByte() } ?: 132
-                l.contacts[pk] = data.text(100, end).ifEmpty { pk }
-                if (l.syncing) l.numReceived++
-                if (!l.syncing || l.numReceived % 40 == 0 || bbsName.containsMatchIn(l.contacts.getValue(pk))) changed()
-            }
-            4 -> finishSync(l)
-            0x83, 8, 0x11 -> if (l.connected && !l.syncing) write(l, Write(bytes(10)))
-            7, 0x10 -> {
-                val offset = if (data.u(0) == 7) 13 else 16
-                val keyOffset = offset - 12
-                if (data.size > offset) deliver(l, data.text(offset), data.hex(keyOffset, keyOffset + 6))
-                if (l.connected && !l.syncing) write(l, Write(bytes(10)))
+            when (data.u(0)) {
+                5 -> if (l.awaitSelf) { l.awaitSelf = false; write(l, Write(bytes(4))) }
+                2 -> if (l.syncing && !l.awaitSelf && data.size >= 5) {
+                    l.numExpected = (1..4).sumOf { data.u(it).toLong() shl ((it - 1) * 8) }
+                    changed()
+                }
+                0x8a -> if (!l.syncing && data.size >= 132 && data.u(33) in 1..3) {
+                    val name = data.text(100, 132).substringBefore('\u0000')
+                    if (data.u(33) != 1 || bbsName.containsMatchIn(name)) write(l, Write(bytes(0x1e) + data.copyOfRange(1, 33)))
+                }
+                3 -> if (!l.awaitSelf && data.size >= 132) {
+                    val pk = data.hex(1, 7)
+                    if (data.u(33) in 2..3) l.radioNodes[pk] = data.u(33).toString() + data.hex(1, 33)
+                    else l.radioNodes.remove(pk)
+                    val end = (100 until 132).firstOrNull { data[it] == 0.toByte() } ?: 132
+                    l.contacts[pk] = data.text(100, end).ifEmpty { pk }
+                    if (l.syncing) l.numReceived++
+                    if (!l.syncing || l.numReceived % 40 == 0 || bbsName.containsMatchIn(l.contacts.getValue(pk))) changed()
+                }
+                4 -> finishSync(l)
+                0x83, 8, 0x11 -> if (l.connected && !l.syncing) write(l, Write(bytes(10)))
+                7, 0x10 -> {
+                    val offset = if (data.u(0) == 7) 13 else 16
+                    val keyOffset = offset - 12
+                    if (kind == 0 && data.size > offset) deliver(l, data.text(offset), data.hex(keyOffset, keyOffset + 6))
+                    if (l.connected && !l.syncing) write(l, Write(bytes(10)))
+                }
             }
         }
     }

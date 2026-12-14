@@ -14,9 +14,15 @@ manualmente para ver nuevos contactos.
 Los medios se conservan para la demo. El firmware de la serie 1.19.0-ztc.2 se compila sin almacenamiento multimedia por defecto.
 
 En un tablón local puedes pedir que se elimine una publicación tuya. La BBS comprueba la clave de autor.
-En tablones compartidos el borrado sigue siendo moderación local de SysOp.
+En tablones compartidos retira tus publicaciones desde la BBS en la que las escribiste.
+La retirada se propaga al sincronizar con pares actualizados. La moderación de SysOp sigue siendo local.
 La [terminal](apps/tui/README.md) permite consultar vecinos MeshCore y Meshtastic por separado y entrar en salas por NUS con `zbbs --salas` sin pasar por una BBS.
-Estas vistas aún no están en la interfaz móvil y web. La consola del repetidor permite a su administrador usar
+En web, iOS y Android conecta por NUS y abre **Enlace → Salas y vecinos**. Elige un repetidor para ver
+MeshCore o para consultar Meshtastic con contraseña de administrador. Para chatear, elige una sala,
+pulsa **Entrar en la sala** y usa **Actualizar mensajes** para leer las novedades. No hace falta
+seleccionar una BBS primero. La escritura depende del permiso de la sala. El módem BBS no ofrece estas vistas.
+
+La consola del repetidor permite a su administrador usar
 `mc.bbs.announce daily`, `mc.bbs.announce news` o `mc.bbs.announce off`.
 
 ## Recuperación de rutas

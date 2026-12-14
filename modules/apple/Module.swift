@@ -94,6 +94,9 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     private var handshake: Int?
     private var syncToken: UUID?
     private var contacts: [String: String] = [:]
+    private var radioNodes: [String: String] = [:]
+    private var radioFrames: [String] = []
+    private var radioActive = false
     private var progressFloor = 0
     private var selected = ""
     private var lastNusTimestamp: Int64 = 0
@@ -217,6 +220,21 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     func handle(_ request: [String: Any], send: @escaping Send, fail: @escaping Fail) {
         let disconnected = "El Companion no está conectado por Bluetooth."
         switch request["op"] as? String {
+        case "ble_radio":
+            guard connected, wire == .nus, !syncing, let id = attempt,
+                  (request["connectionId"] as? NSNumber)?.intValue == id else { fail(disconnected); return }
+            if request["list"] as? Bool == true { send(["nodes": Array(radioNodes.values)]); return }
+            guard let raw = request["frame"] as? [NSNumber] else {
+                let frames = radioFrames
+                radioFrames.removeAll()
+                send(["frames": frames])
+                return
+            }
+            guard let code = raw.first?.intValue, [2, 26, 50].contains(code), raw.count <= 153 else {
+                fail("Trama no válida."); return
+            }
+            if code == 26 { radioActive = true; radioFrames.removeAll() }
+            enqueue(Write(bytes: Data(raw.map { $0.uint8Value }), done: { send([:]) }, fail: fail))
         case "ble_status": send(snapshot())
         case "ble_connect":
             #if os(iOS) && canImport(UIKit)
@@ -480,6 +498,9 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     private func beginSync() {
         syncing = true
         contacts.removeAll()
+        radioNodes.removeAll()
+        radioFrames.removeAll()
+        radioActive = false
         progressFloor = 0
         let id = UUID()
         syncToken = id
@@ -587,6 +608,9 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         name = ""
         selected = ""
         contacts.removeAll()
+        radioNodes.removeAll()
+        radioFrames.removeAll()
+        radioActive = false
         progressFloor = 0
         let connect = connectReply
         let current = lineInFlight
@@ -658,28 +682,35 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     }
 
     private func nus(_ bytes: [UInt8]) {
+        let kind: UInt8 = bytes[0] == 7 && bytes.count > 8 ? bytes[8] :
+            (bytes[0] == 16 && bytes.count > 11 ? bytes[11] : 0)
+        if radioActive && ([1, 6, 0x85, 0x86, 0x8c].contains(bytes[0]) || kind == 1 || kind == 2) {
+            if radioFrames.count >= 100 { radioFrames.removeFirst() }
+            radioFrames.append(hex(bytes[...]))
+        }
         switch bytes[0] {
         case 0x05 where awaitingSelf:
             awaitingSelf = false
             enqueue(Write(bytes: Data([0x04])))
-        case 0x8a where !syncing && bytes.count >= 132 && bytes[33] == 1:
+        case 0x8a where !syncing && bytes.count >= 132 && (1...3).contains(bytes[33]):
             let end = bytes[100..<132].firstIndex(of: 0) ?? 132
-            if isBBS(text(bytes[100..<end])) {
+            if bytes[33] != 1 || isBBS(text(bytes[100..<end])) {
                 enqueue(Write(bytes: Data([0x1e] + bytes[1..<33])))
             }
         case 0x03 where !awaitingSelf && bytes.count >= 132:
             let key = hex(bytes[1..<7])
+            radioNodes[key] = (2...3).contains(bytes[33]) ? String(bytes[33]) + hex(bytes[1..<33]) : nil
             let end = bytes[100..<132].firstIndex(of: 0) ?? 132
             let label = text(bytes[100..<end])
             contacts[key] = label.isEmpty ? key : label
-            noteProgress([key: label])
+            if !syncing { changed("ble") } else { noteProgress([key: label]) }
         case 0x04 where !awaitingSelf:
             finishSync()
         case 0x10 where bytes.count >= 17:
-            deliver(text(bytes[16...]), from: hex(bytes[4..<10]))
+            if kind == 0 { deliver(text(bytes[16...]), from: hex(bytes[4..<10])) }
             if !syncing { syncNext() }
         case 0x07 where bytes.count >= 14:
-            deliver(text(bytes[13...]), from: hex(bytes[1..<7]))
+            if kind == 0 { deliver(text(bytes[13...]), from: hex(bytes[1..<7])) }
             if !syncing { syncNext() }
         case 0x83, 0x08, 0x11:
             if !syncing { syncNext() }

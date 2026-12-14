@@ -680,7 +680,6 @@ export class BbsClient {
     this.deletingPost = true;
     try {
       if (!await this.isSysOp(sendLine)) {
-        if (boardId >= 128) throw new Error('Solo SysOp.');
         const response = await this.sendCommand('POST_DEL', boardId + ':' + postId, sendLine);
         if (!response.ok || response.payload !== 'deleted') throw new Error('La BBS no confirmó el borrado de tu publicación.');
         return;

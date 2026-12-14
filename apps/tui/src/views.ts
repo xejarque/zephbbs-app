@@ -131,7 +131,6 @@ function boardDetail(board: Row, posts: Batch<BbsPostItem>, sysOp: boolean): Det
     failure,
     more: more && (async (onPage) => boardDetail(board, await more(onPage), sysOp)),
   };
-  if (!sysOp && Number(board.id) >= 128) return detail;
   const selectedPost = (input: string | undefined) => {
     const id = input?.trim().replace(/^#/, '');
     const post = entries.find((item) => String(item.seq) === id);
