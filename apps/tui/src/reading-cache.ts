@@ -6,21 +6,33 @@ export interface Saved<T> {
   value: T;
 }
 
+const isMail = (key: string) => key === 'rows:mail' || key.startsWith('detail:mail:');
+
 export class ReadingCache {
+  private readonly mail = new Map<string, Saved<unknown>>();
   private readonly entries: Record<string, Saved<unknown>>;
 
   /** Without a path it lasts as long as the app. */
   constructor(private readonly path?: string) {
     this.entries = readJson<Record<string, Saved<unknown>>>(path) ?? {};
+    // Older caches shared mail between Companions using the same BBS.
+    const legacy = Object.keys(this.entries).filter(isMail);
+    for (const key of legacy) delete this.entries[key];
+    if (legacy.length) writeJson(path, this.entries);
   }
 
   save(key: string, value: unknown): void {
-    this.entries[key] = { at: Date.now(), value };
+    const saved = { at: Date.now(), value };
+    if (isMail(key)) {
+      this.mail.set(key, saved);
+      return;
+    }
+    this.entries[key] = saved;
     writeJson(this.path, this.entries);
   }
 
   read<T>(key: string): Saved<T> | undefined {
-    return this.entries[key] as Saved<T> | undefined;
+    return (isMail(key) ? this.mail.get(key) : this.entries[key]) as Saved<T> | undefined;
   }
 }
 

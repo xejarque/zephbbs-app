@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestRenderer } from '@opentui/core/testing';
@@ -94,6 +94,23 @@ describe('saved copies', () => {
     expect(again).toContain('general');
     expect(again).toContain('saved copy');
     expect(await ui.press('enter')).toContain('Welcome to ZephCore');
+  });
+
+  test('private mail stays in this session and old disk copies are discarded', () => {
+    const path = tempFile('cache.json');
+    const old = { at: 1, value: 'private' };
+    writeFileSync(path, JSON.stringify({ 'rows:mail': old, 'detail:mail:1': old, 'rows:boards': { at: 1, value: [1] } }));
+    const cache = new ReadingCache(path);
+    expect(cache.read('rows:mail')).toBeUndefined();
+    expect(cache.read('detail:mail:1')).toBeUndefined();
+    expect(readFileSync(path, 'utf8')).not.toContain('private');
+    for (const key of ['rows:mail', 'detail:mail:2']) {
+      cache.save(key, 'private');
+      expect(cache.read(key)?.value).toBe('private');
+    }
+    cache.save('rows:feeds', []);
+    expect(readFileSync(path, 'utf8')).not.toContain('private');
+    expect(new ReadingCache(path).read('rows:boards')?.value).toEqual([1]);
   });
 
   test('copies survive a restart', () => {

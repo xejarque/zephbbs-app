@@ -156,7 +156,7 @@ Si tu repetidor tiene contraseña de invitado, entra por **Admin** con la de adm
 - Con un repetidor actualizado, los mensajes largos llegan enteros (en varios paquetes). Con uno anterior,
   los de los tablones salen recortados.
 - Cada 5 minutos la app mira si hay correo o mensajes nuevos, y avisa con un sonido.
-- Lo que lees se guarda en tu ordenador: si la BBS no responde, se muestra la copia y se indica de cuándo es.
+- Si la BBS no responde, se muestra la copia local con su antigüedad. El correo privado solo se conserva en memoria durante la sesión. Al abrir cada caché, la app elimina las copias de correo de versiones anteriores.
 
 ### Aspecto
 
