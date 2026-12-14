@@ -87,6 +87,20 @@ for (const { event, opcode, header, status, noise } of [
         emit(Uint8Array.of(0x05));
         emit(Uint8Array.of(0x04));
         emit(Uint8Array.of(0x83));
+        const advert = new Uint8Array(148);
+        advert[0] = 0x8a;
+        advert.set(fakeKey, 1);
+        advert[33] = 1;
+        advert.set(encode('Test BBS'), 100);
+        emit(advert);
+        await Bun.sleep(0);
+        expect(writes.some(packet => packet[0] === 0x1e && packet.length === 33)).toBe(true);
+        expect((await later({ op: 'ble_status' })).contacts.length).toBe(0);
+        advert[0] = 3;
+        emit(advert);
+        const discovered = await later({ op: 'ble_status' });
+        expect(discovered.contacts[0].name).toBe('Test BBS');
+        expect(discovered.selectedContactPk).toBe('');
         safe.push('RX SELF (1B)', 'RX CONTACTS_END (0)', 'RX 0x83 MSG_WAIT', 'TX SYNC_NEXT');
       }
       const selected = await later({ op: 'ble_select_contact', pkHex: fakeKeyHex });

@@ -534,9 +534,7 @@ class Module : ExactModule() {
         if (!l.syncing || l.awaitSelf) return
         cancel(l.syncTimer)
         l.syncing = false
-        if (l.selected !in l.contacts) {
-            l.selected = l.contacts.entries.firstOrNull { bbsName.containsMatchIn(it.value) }?.key.orEmpty()
-        }
+        if (l.selected !in l.contacts) l.selected = ""
         changed()
         if (l.isNus) write(l, Write(bytes(10)))
     }
@@ -569,12 +567,16 @@ class Module : ExactModule() {
                 l.numExpected = (1..4).sumOf { data.u(it).toLong() shl ((it - 1) * 8) }
                 changed()
             }
-            3 -> if (l.syncing && !l.awaitSelf && data.size >= 132) {
+            0x8a -> if (!l.syncing && data.size >= 132 && data.u(33) == 1) {
+                val name = data.text(100, 132).substringBefore('\u0000')
+                if (bbsName.containsMatchIn(name)) write(l, Write(bytes(0x1e) + data.copyOfRange(1, 33)))
+            }
+            3 -> if (!l.awaitSelf && data.size >= 132) {
                 val pk = data.hex(1, 7)
                 val end = (100 until 132).firstOrNull { data[it] == 0.toByte() } ?: 132
                 l.contacts[pk] = data.text(100, end).ifEmpty { pk }
-                l.numReceived++
-                if (l.numReceived % 40 == 0 || bbsName.containsMatchIn(l.contacts.getValue(pk))) changed()
+                if (l.syncing) l.numReceived++
+                if (!l.syncing || l.numReceived % 40 == 0 || bbsName.containsMatchIn(l.contacts.getValue(pk))) changed()
             }
             4 -> finishSync(l)
             0x83, 8, 0x11 -> if (l.connected && !l.syncing) write(l, Write(bytes(10)))

@@ -3,12 +3,12 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestRenderer } from '@opentui/core/testing';
-import { BbsClient, CompanionChannelError, type CompanionChannelMessage, MockTransport } from 'bbs-core';
+import { BbsClient, GattBbsTransport, CompanionChannelError, type CompanionChannelMessage, MockTransport } from 'bbs-core';
 import { App } from './app.ts';
 import { RadioSession } from './radio.ts';
 import { initSettings } from './settings.ts';
 
-interface BootOptions { changeBbs?: () => void; startView?: string; locale?: 'en' | 'es'; transport?: MockTransport; width?: number; height?: number; radio?: RadioSession }
+interface BootOptions { changeBbs?: () => void; startView?: string; locale?: 'en' | 'es'; transport?: MockTransport | GattBbsTransport; width?: number; height?: number; radio?: RadioSession }
 
 async function boot(options: BootOptions = {}) {
   const configPath = join(mkdtempSync(join(tmpdir(), 'zephbbs-tui-test-')), 'config.json');
@@ -881,4 +881,29 @@ test('the BBS picker is visible and reachable from the workspace', async () => {
   ui.mockInput.pressEnter();
   await ui.frame();
   expect(changes).toBe(1);
+});
+
+
+test('rooms start without a BBS or a greeting and appear as the NUS list arrives', async () => {
+  class RoomsLink extends GattBbsTransport {
+    lines: string[] = [];
+    async connect() { await this.startNusSession(async () => {}); }
+    async disconnect() { this.clearLink(); }
+    async sendLine(line: string) { this.lines.push(line); }
+    hearRoom() {
+      const frame = new Uint8Array(148);
+      frame[0] = 3;
+      frame.fill(7, 1, 33);
+      frame[33] = 3;
+      frame.set(new TextEncoder().encode('Club Test'), 100);
+      this.handleNusPacket(frame);
+    }
+  }
+  const link = new RoomsLink();
+  link.setTargetContact('');
+  const ui = await boots({ startView: 'rooms', transport: link });
+  link.hearRoom();
+  expect(await ui.frame()).toContain('Club Test');
+  expect(link.getTargetContact()).toBe('');
+  expect(link.lines).toEqual([]);
 });

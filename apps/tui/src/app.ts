@@ -204,7 +204,12 @@ export class App {
     const transport = this.client.transport;
     if (transport instanceof GattBbsTransport) {
       const rx = transport.onFrame((frame) => { if (frame[0] === PUSH_RF_RX) this.scheduleMonitorRender(); });
-      const contacts = transport.onContacts(() => this.scheduleMonitorRender());
+      const contacts = transport.onContacts(() => {
+        if (this.view.name === 'rooms' && !this.detail && !this.prompt && !this.actionRunning) {
+          void this.refreshCurrent();
+        }
+        this.scheduleMonitorRender();
+      });
       const disconnect = transport.onDisconnect(() => this.scheduleMonitorRender());
       this.stopMonitorUpdates = () => { rx(); contacts(); disconnect(); };
     }
@@ -462,6 +467,8 @@ export class App {
   }
 
   private refreshHeader(): void {
+    const link = this.client.transport;
+    if (link instanceof GattBbsTransport && !link.getTargetContact()) return;
     void this.loadHeaderInfo().finally(() => this.render());
   }
 

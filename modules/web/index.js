@@ -90,7 +90,6 @@ function loadCompanionCache(keyHex) {
     if (!parsed || !Array.isArray(parsed.contacts)) return null;
     return {
       lastMod: typeof parsed.lastMod === 'number' ? parsed.lastMod : 0,
-      selectedContactPk: typeof parsed.selectedContactPk === 'string' ? parsed.selectedContactPk : '',
       contacts: parsed.contacts.filter((c) => c && typeof c.pkHex === 'string' && typeof c.name === 'string'),
     };
   } catch {
@@ -105,7 +104,6 @@ function saveCompanionCache() {
       cacheKey(bleState.selfKeyHex),
       JSON.stringify({
         lastMod: bleState.lastMod,
-        selectedContactPk: bleState.selectedContactPk,
         contacts: bleState.contacts,
       }),
     );
@@ -171,13 +169,6 @@ function upsertContact(contact) {
 function finishContactSync() {
   bleState.syncingContacts = false;
   bleState.incrementalSync = false;
-  if (!bleState.selectedContactPk) {
-    const bbs = bleState.contacts.find(isBbsContact);
-    if (bbs) {
-      bleState.selectedContactPk = bbs.pkHex;
-      saveCompanionCache();
-    }
-  }
   notifyChanged('ble');
   notifyChanged('ble-ready');
   bleState.msgWaitingPending = false;
@@ -279,14 +270,6 @@ function handleNusPacket(u8) {
     if (cached && cached.contacts.length > 0) {
       bleState.contacts = cached.contacts.map((c) => ({ ...c }));
       bleState.lastMod = cached.lastMod;
-      if (
-        cached.selectedContactPk &&
-        bleState.contacts.some((c) => c.pkHex === cached.selectedContactPk)
-      ) {
-        bleState.selectedContactPk = cached.selectedContactPk;
-      } else {
-        bleState.selectedContactPk = bleState.contacts.find(isBbsContact)?.pkHex || '';
-      }
     }
     bleState.syncingContacts = true;
     bleState.syncReceived = 0;
@@ -314,6 +297,11 @@ function handleNusPacket(u8) {
     bleState.syncExpected = readLe32(u8, 1);
     bleState.syncReceived = 0;
     notifyChanged('ble');
+  } else if (code === 0x8a && !bleState.syncingContacts && u8.length >= 132 && u8[33] === 1) {
+    const name = decoder.decode(u8.subarray(100, 132)).split('\0')[0];
+    if (isBbsContact({ type: 1, name })) {
+      void writeGatt(Uint8Array.of(0x1e, ...u8.subarray(1, 33))).catch(() => {});
+    }
   } else if (code === PACKET_CONTACT && u8.length >= 132) {
     const pkHex = bytesToHex(u8.subarray(1, 7));
     const type = u8[33];
@@ -650,7 +638,6 @@ export async function later(request) {
 
     case 'ble_select_contact':
       bleState.selectedContactPk = String(request?.pkHex ?? '');
-      saveCompanionCache();
       notifyChanged('ble');
       notifyChanged('ble-ready');
       return snapshotStatus();

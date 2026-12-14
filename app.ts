@@ -490,9 +490,13 @@ const sources: Sources = {
       const selection = {};
       ++mailSessionEpoch;
       contactSelection = selection;
-      if (link && link !== 'disconnected') link.transport.requestSession = {};
+      const current = link;
+      if (current && current !== 'disconnected') current.transport.requestSession = {};
       try {
         await native.later({ op: 'ble_select_contact', pkHex });
+        if (current && current !== 'disconnected' && link === current && contactSelection === selection) {
+          replaceLink(createLiveLink(native, current.connectionId));
+        }
       } finally {
         if (contactSelection === selection) contactSelection = undefined;
       }

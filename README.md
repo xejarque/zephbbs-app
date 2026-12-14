@@ -5,12 +5,17 @@ Cliente para el **Repeater-Native BBS** de [ZephCore / ZephtaCore](../ZephCore).
 ## Estado de desarrollo
 
 La rama `dev` usa las BBS anunciadas como `ZBBS` o con el sufijo `BBS`, incluido el acceso privado.
-En la web elige el Companion y el contacto en el panel de enlace. En la terminal vuelve al selector con `:bbs`.
+En web, Android e iOS, conecta el Companion y elige una BBS aunque solo haya
+una. La lista de contactos puede guardarse en caché, la elección no se restaura.
+Usa «Cambiar BBS» en la cabecera o `:bbs` en la terminal. Con NUS, cuando
+llega un anuncio nuevo, el cliente consulta la clave al Companion y solo muestra
+el contacto si la radio lo ha guardado. Con el módem adicional, actualiza la lista
+manualmente para ver nuevos contactos.
 Los medios se conservan para la demo. El firmware de la serie 1.19.0-ztc.2 se compila sin almacenamiento multimedia por defecto.
 
 En un tablón local puedes pedir que se elimine una publicación tuya. La BBS comprueba la clave de autor.
 En tablones compartidos el borrado sigue siendo moderación local de SysOp.
-La [terminal](apps/tui/README.md) permite consultar vecinos MeshCore y Meshtastic por separado y entrar en salas por NUS.
+La [terminal](apps/tui/README.md) permite consultar vecinos MeshCore y Meshtastic por separado y entrar en salas por NUS con `zbbs --salas` sin pasar por una BBS.
 Estas vistas aún no están en la interfaz móvil y web. La consola del repetidor permite a su administrador usar
 `mc.bbs.announce daily`, `mc.bbs.announce news` o `mc.bbs.announce off`.
 

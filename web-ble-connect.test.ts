@@ -112,7 +112,11 @@ for (const gate of ['request queue', 'GATT write queue', 'same contact', 'expect
     const pending: Promise<unknown>[] = [];
     try {
       const connected = await later({ op: 'ble_connect' });
-      completeSync();
+      const name = new TextEncoder().encode('Test BBS');
+      emit(Uint8Array.of(0x81, 1, 1, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 1, name.length, ...name));
+      const unselected = await later({ op: 'ble_status' });
+      expect(unselected.contacts.length).toBe(1);
+      expect(unselected.selectedContactPk).toBe('');
       await later({ op: 'ble_select_contact', pkHex: a });
       if (gate === 'expected contact') {
         const selected = await later({ op: 'ble_select_contact', pkHex: b });

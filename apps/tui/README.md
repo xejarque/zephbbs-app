@@ -92,7 +92,11 @@ son también SysOp de la BBS.
 
 En Malla, `:mc` muestra vecinos MeshCore y `:mt` consulta las páginas de vecinos Meshtastic del repetidor. Para Meshtastic inicia sesión de administrador con `l`. Elige primero tu repetidor en Nodo.
 
-Con el enlace NUS abre `:salas`, selecciona el Room Server, pulsa `l` para entrar y `n` para escribir con permisos. Pulsa `r` para actualizar. Se conservan en memoria hasta 100 mensajes de la sala actual. El envío al Companion no confirma la entrega en la sala.
+Para entrar directamente usa `zbbs --salas`. Elige el Companion. La terminal abre
+NUS y muestra las salas sin seleccionar ni consultar una BBS. Si tienes otra app
+usando NUS, desconéctala primero. Con `:bbs` vuelves a la selección normal.
+
+Desde una BBS con enlace NUS abre `:salas`, selecciona el Room Server, pulsa `l` para entrar y `n` para escribir con permisos. Pulsa `r` para actualizar. Se conservan en memoria hasta 100 mensajes de la sala actual. El envío al Companion no confirma la entrega en la sala.
 
 ## Cómo se usa
 
@@ -199,6 +203,7 @@ Se pasan después de `zbbs`:
 | `--mute` | Sin sonidos |
 | `--lang es\|en` | Idioma (por defecto, el del sistema) |
 | `--device <nombre>` | Conectar a ese Companion sin preguntar |
+| `--salas` | Abrir las salas por NUS sin elegir una BBS |
 | `--bbs <nombre>` | Llamar directamente a esa BBS |
 | `--mock` | Modo demostración |
 | `--help` | Ayuda |

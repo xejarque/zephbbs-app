@@ -494,11 +494,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         guard syncing else { return }
         syncing = false
         syncToken = nil
-        // Like `modules/web/index.js`: the first BBS contact is preselected only
-        // when the person has not chosen one, so an explicit choice stands.
-        if selected.isEmpty {
-            selected = contacts.keys.sorted().first(where: { isBBS(contacts[$0] ?? "") }) ?? ""
-        }
+        if contacts[selected] == nil { selected = "" }
         signal()
         if wire == .nus, connected { syncNext() }
     }
@@ -666,7 +662,12 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         case 0x05 where awaitingSelf:
             awaitingSelf = false
             enqueue(Write(bytes: Data([0x04])))
-        case 0x03 where syncing && !awaitingSelf && bytes.count >= 132:
+        case 0x8a where !syncing && bytes.count >= 132 && bytes[33] == 1:
+            let end = bytes[100..<132].firstIndex(of: 0) ?? 132
+            if isBBS(text(bytes[100..<end])) {
+                enqueue(Write(bytes: Data([0x1e] + bytes[1..<33])))
+            }
+        case 0x03 where !awaitingSelf && bytes.count >= 132:
             let key = hex(bytes[1..<7])
             let end = bytes[100..<132].firstIndex(of: 0) ?? 132
             let label = text(bytes[100..<end])

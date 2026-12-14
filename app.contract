@@ -524,9 +524,13 @@ component App
     refresh mediaItems
 
   action openLinkSheet
+    contactQuery = ""
     nav = push(nav, "/link")
 
   action connectBle
+    contactQuery = ""
+    if top(nav).name != "link"
+      nav = push(nav, "/link")
     send linkChanged = connectBleLink()
 
   action switchDemo
@@ -914,7 +918,10 @@ component App
                     button press=openAppearance aria-label="Tema de la app" min-width=44 min-height=44 testId="open-appearance"
                       image "symbol:adjust"
                     button press=openLinkSheet aria-label="Enlace con la BBS" testId="open-link"
-                      Badge(label=linkBadgeText(status.transportKey), tint=(status.isBle ? some("-exact-system-green") : none))
+                      if status.isBle
+                        text (status.selectedContactPk == "" ? "Elegir BBS" : "Cambiar BBS")
+                      else
+                        Badge(label=linkBadgeText(status.transportKey), tint=none)
                     button press=refreshAll aria-label="Actualizar la BBS" testId="refresh-bbs"
                       image "symbol:refresh"
                   if status.loginGate and not status.loginAuthenticated
@@ -949,7 +956,7 @@ component App
                       else if not status.syncingContacts and status.selectedContactPk == ""
                         section
                           header
-                            text "Hace falta un repetidor BBS" class=(retro ? CrtSectionTitle : none)
+                            text "Elegí tu BBS" class=(retro ? CrtSectionTitle : none)
                           button press=openLinkSheet testId="home-pick-bbs" class=(retro ? CrtListRow : none)
                             image "symbol:radio" aria-hidden=true
                             column flex=1 min-width=0 gap=2
@@ -1172,6 +1179,32 @@ component App
                         BusyBanner(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") : pending(advertSent) ? "Enviando un aviso de un salto desde el Companion…" : "Conectando y hablando con la BBS por LoRa…"))
                     section
                       header
+                        text `Contactos del repetidor BBS (${filteredContacts.length} de ${status.totalContactsCount})` testId="link-contacts-heading" class=(retro ? CrtSectionTitle : none)
+                      if status.syncingContacts
+                        row class=(retro ? CrtListRow : none)
+                          text (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") color="ink.secondary" testId="syncing-contacts"
+                      if status.isBle and not status.syncingContacts
+                        button press=resyncContacts disabled=pending(linkChanged) testId="btn-resync-contacts" class=(retro ? CrtListRow : none)
+                          image "symbol:refresh" aria-hidden=true
+                          text "Resincronizar todos los contactos (borrar la caché)"
+                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between" class=(retro ? CrtListRow : none)
+                        text "Solo contactos BBS" testId="link-filter-label"
+                        input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Solo contactos BBS" testId="filter-bbs-only" class=(retro ? CrtEditor : none)
+                      row class=(retro ? CrtListRow : none)
+                        input type="search" value=contactQuery input=editContactQuery placeholder="Filtrar contactos…" aria-label="Filtrar contactos" class=(retro ? CrtEditor : none)
+                          testId="contact-search" flex=1 min-width=0
+                      if filteredContacts.length == 0
+                        row class=(retro ? CrtListRow : none)
+                          text "No hay contactos BBS. Desactivá «Solo contactos BBS» o esperá un aviso de la BBS." color="ink.secondary"
+                      for c in filteredContacts key=c.pkHex
+                        button press=pickBleContact(c.pkHex) testId=`contact-${c.pkHex}` class=(retro ? CrtListRow : none)
+                          column flex=1 min-width=0 gap=2
+                            text c.name
+                            text c.pkHex font="-exact-footnote" color="ink.secondary"
+                          if c.pkHex == status.selectedContactPk
+                            image "symbol:checkmark" aria-label="Elegido"
+                    section
+                      header
                         text "Transporte" testId="link-transport-heading" class=(retro ? CrtSectionTitle : none)
                       row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between" class=(retro ? CrtListRow : none)
                         text "Modo"
@@ -1237,32 +1270,7 @@ component App
                       button press=switchDemoMail disabled=pending(linkChanged) testId="btn-demo-mail" class=(retro ? CrtListRow : none)
                         image "symbol:mail" aria-hidden=true
                         text (status.demoMail ? "Volver a la demostración abierta" : "Probar un buzón de demostración con varias páginas")
-                    section
-                      header
-                        text `Contactos del repetidor BBS (${filteredContacts.length} de ${status.totalContactsCount})` testId="link-contacts-heading" class=(retro ? CrtSectionTitle : none)
-                      if status.syncingContacts
-                        row class=(retro ? CrtListRow : none)
-                          text (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") color="ink.secondary" testId="syncing-contacts"
-                      if status.isBle and not status.syncingContacts
-                        button press=resyncContacts disabled=pending(linkChanged) testId="btn-resync-contacts" class=(retro ? CrtListRow : none)
-                          image "symbol:refresh" aria-hidden=true
-                          text "Resincronizar todos los contactos (borrar la caché)"
-                      row flex-wrap="wrap" gap=8 align-items="center" justify-content="space-between" class=(retro ? CrtListRow : none)
-                        text "Solo contactos BBS" testId="link-filter-label"
-                        input type="checkbox" switch checked=onlyBbsContacts change=toggleOnlyBbs aria-label="Solo contactos BBS" testId="filter-bbs-only" class=(retro ? CrtEditor : none)
-                      row class=(retro ? CrtListRow : none)
-                        input type="search" value=contactQuery input=editContactQuery placeholder="Filtrar contactos…" aria-label="Filtrar contactos" class=(retro ? CrtEditor : none)
-                          testId="contact-search" flex=1 min-width=0
-                      if filteredContacts.length == 0
-                        row class=(retro ? CrtListRow : none)
-                          text "No hay contactos BBS. Desactivá «Solo contactos BBS» o esperá un aviso de la BBS." color="ink.secondary"
-                      for c in filteredContacts key=c.pkHex
-                        button press=pickBleContact(c.pkHex) testId=`contact-${c.pkHex}` class=(retro ? CrtListRow : none)
-                          column flex=1 min-width=0 gap=2
-                            text c.name
-                            text c.pkHex font="-exact-footnote" color="ink.secondary"
-                          if c.pkHex == status.selectedContactPk
-                            image "symbol:checkmark" aria-label="Elegido"
+
 
               if e.name == "login"
                 column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll=`scroll-${e.id}` position="absolute" inset=0

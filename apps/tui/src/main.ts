@@ -14,15 +14,17 @@ import { crtEnabled, defaultConfigPath, initSettings } from './settings.ts';
 import { enableSound } from './sound.ts';
 
 const USAGE: Record<Locale, string> = {
-  en: `zbbs [--mock] [--device <name>] [--bbs <contact name>] [--lang es|en] [--mute]
+  en: `zbbs [--mock] [--salas] [--device <name>] [--bbs <contact name>] [--lang es|en] [--mute]
 
+  --salas            open room chat over NUS without dialling a BBS
   --mute             turn the retro sounds off
   --mock             run against the built-in mock BBS (no hardware)
   --device <name>    BLE Companion to connect to (substring match; prompts when ambiguous)
   --bbs <name>       BBS to dial straight away (defaults to choosing from the live list)
   --lang es|en       interface language (defaults to the system language; Spanish if undetected)`,
-  es: `zbbs [--mock] [--device <nombre>] [--bbs <contacto>] [--lang es|en] [--mute]
+  es: `zbbs [--mock] [--salas] [--device <nombre>] [--bbs <contacto>] [--lang es|en] [--mute]
 
+  --salas            abrir salas por NUS sin llamar a una BBS
   --mute             sin sonidos retro
   --mock             usa el BBS simulado integrado (sin hardware)
   --device <nombre>  Companion BLE al que conectar (coincidencia parcial; pregunta si es ambiguo)
@@ -51,7 +53,7 @@ async function createSession(args: string[], renderer: CliRenderer): Promise<Bbs
   }
   const screen = new FullScreen(renderer);
   try {
-    const session = await connectBle({ device: option(args, '--device'), bbs: option(args, '--bbs') }, screen);
+    const session = await connectBle({ device: option(args, '--device'), bbs: option(args, '--bbs'), rooms: args.includes('--salas') }, screen);
     screen.close();
     if (session) return session;
     renderer.destroy();
@@ -95,16 +97,17 @@ async function main(args = Bun.argv.slice(2)): Promise<void> {
   const { client, radio } = await createSession(args, renderer);
   await client.connect();
   const mock = args.includes('--mock');
+  const rooms = !mock && args.includes('--salas');
   // Pretend readings are not worth keeping.
   const dataFile = (name: string) => (mock ? undefined : join(dirname(defaultConfigPath(process.env)), name));
   useMesh(meshFor(client), { historyPath: dataFile('history.json') });
-  useReadingCache(new ReadingCache(dataFile(`cache-${bbsKey(client)}.json`)));
+  useReadingCache(new ReadingCache(rooms ? undefined : dataFile(`cache-${bbsKey(client)}.json`)));
 
   const changeBbs = async (): Promise<void> => {
     app.stop();
     renderer.destroy();
     await client.disconnect();
-    const next = args.filter((arg, i) => !['--device', '--bbs'].includes(arg) && !['--device', '--bbs'].includes(args[i - 1] ?? ''));
+    const next = args.filter((arg, i) => !['--device', '--bbs', '--salas'].includes(arg) && !['--device', '--bbs'].includes(args[i - 1] ?? ''));
     await main(next);
   };
   const quit = (): void => {
@@ -113,7 +116,7 @@ async function main(args = Bun.argv.slice(2)): Promise<void> {
     void client.disconnect().finally(() => process.exit(0));
   };
   const app = new App(renderer, client, quit, {
-    radio, startView: 'boards', watchMs: NEWS_CHECK_MS,
+    radio, startView: rooms ? 'rooms' : 'boards', watchMs: rooms ? undefined : NEWS_CHECK_MS,
     changeBbs: mock ? undefined : () => void changeBbs().catch(fail),
   });
   await app.start();

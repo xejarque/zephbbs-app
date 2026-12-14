@@ -1,6 +1,8 @@
 import {
   CMD_APP_START,
   CMD_GET_CONTACTS,
+  CMD_GET_CONTACT_BY_KEY,
+  PUSH_NEW_ADVERT,
   CMD_SEND_SELF_ADVERT,
   CMD_SEND_TXT_MSG,
   CMD_SYNC_NEXT_MSG,
@@ -78,6 +80,7 @@ export abstract class GattBbsTransport implements BbsTransport {
   private modemCarriesCompanionFrames = false;
   requestSession = {};
   private targetPkHex = '';
+  private autoTarget = true;
   private lastTimestamp = 0;
   private lineListeners = new Set<(line: string) => void>();
   private contactListeners = new Set<(contacts: ModemContact[]) => void>();
@@ -123,6 +126,7 @@ export abstract class GattBbsTransport implements BbsTransport {
 
   setTargetContact(pkHex: string): void {
     this.requestSession = {};
+    this.autoTarget = false;
     this.targetPkHex = pkHex;
   }
 
@@ -324,6 +328,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     this.contacts = [];
     this.requestSession = {};
     this.targetPkHex = '';
+    this.autoTarget = true;
     this.contactsSynced = false;
     this.syncingContacts = false;
     this.messageWaiting = false;
@@ -395,6 +400,12 @@ export abstract class GattBbsTransport implements BbsTransport {
       Object.assign(this.companion, decodeCompanionIdentity(u8));
       this.syncingContacts = true;
       void this.writer?.(new Uint8Array([CMD_GET_CONTACTS]));
+    } else if (code === PUSH_NEW_ADVERT && u8.length >= 132 && !this.syncingContacts) {
+      // NEW_ADVERT can describe a contact rejected by the Companion's auto-add policy.
+      const c = this.decodeNusContact(u8);
+      if (c.type === 3 || (c.type === 1 && /\bZ?BBS\b/i.test(c.name))) {
+        void this.sendFrame(Uint8Array.of(CMD_GET_CONTACT_BY_KEY, ...u8.subarray(1, 33))).catch(() => {});
+      }
     } else if (code === PACKET_CONTACT && u8.length >= 132) {
       this.addOrUpdateContact(this.decodeNusContact(u8));
     } else if (code === PACKET_CONTACT_END) {
@@ -490,7 +501,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     const idx = this.contacts.findIndex((x) => x.pkHex === c.pkHex);
     if (idx >= 0) this.contacts[idx] = c;
     else this.contacts.push(c);
-    if (!this.targetPkHex) this.targetPkHex = c.pkHex;
+    if (this.autoTarget && !this.targetPkHex) this.targetPkHex = c.pkHex;
     for (const cb of this.contactListeners) cb(this.getContacts());
   }
 }

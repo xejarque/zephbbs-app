@@ -402,3 +402,26 @@ test('room login, signed posts and writes are isolated from the selected BBS', a
   expect(link.roomMessages(key)).toBeUndefined();
   await expect(link.postRoom(key, 'later')).rejects.toThrow();
 });
+
+test('live NUS adverts only show a room or BBS after the Companion confirms the key', async () => {
+  const link = new FakeGattTransport();
+  await link.openNus();
+  link.feedNus(Uint8Array.of(PACKET_CONTACT_END));
+  const contact = nusContactPacket([1, 2, 3, 4, 5, 6], 'Test BBS');
+  contact[33] = 1;
+  contact[0] = 0x8a;
+  link.feedNus(contact);
+  await flush();
+  expect([...link.written.at(-1)!]).toEqual([0x1e, ...contact.slice(1, 33)]);
+  expect(link.getContacts()).toEqual([]);
+  contact[0] = PACKET_CONTACT;
+  link.feedNus(contact);
+  expect(link.getContacts()[0]?.name).toBe('Test BBS');
+  const room = nusContactPacket([6, 5, 4, 3, 2, 1], 'Club');
+  room[33] = 3;
+  room[0] = 0x8a;
+  link.feedNus(room);
+  await flush();
+  expect([...link.written.at(-1)!]).toEqual([0x1e, ...room.slice(1, 33)]);
+  expect(link.getContacts()).toHaveLength(1);
+});
