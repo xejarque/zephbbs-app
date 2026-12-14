@@ -1623,7 +1623,7 @@ component App
                               text "Blackjack" font-weight=700
                         section
                           header
-                            text "Clasificaciones" overflow-wrap="anywhere" class=(retro ? CrtSectionTitle : none)
+                            text "Posiciones" class=(retro ? CrtSectionTitle : none)
                           row gap=8 flex-wrap="wrap" class=(retro ? CrtListRow : none)
                             button press=selectRanking("doors") buttonStyle=(rankingKind == "doors" ? "bordered-prominent" : "bordered") min-height=44 testId="ranking-doors"
                               text "Minijuegos"
