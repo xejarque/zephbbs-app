@@ -1,10 +1,23 @@
-# ZephBBS App (`zephbbs-app`)
+<img src="assets/brand/zbbs-logo.svg" alt="ZBBS" width="280">
 
-Cliente para el **Repeater-Native BBS** de [ZephCore / ZephtaCore](../ZephCore). Usa un Companion MeshCore (p. ej. T1K) para hablar con la BBS por Bluetooth LE y el protocolo `@B1:`. El enlace real está implementado en la web. Android e iOS son objetivos de la app; todavía no tienen un enlace nativo verificado.
+# ZephBBS
+
+App gráfica para entrar en una BBS que vive dentro de un repetidor LoRa: tablones, correo, salas y partidas, sin Internet.
+
+**[Web del proyecto](https://xejarque.github.io/zephbbs-app/)** · **[Demo en el navegador](https://xejarque.github.io/zephbbs-app/demo/)** · [Versión de terminal](https://xejarque.github.io/zephbbs-cli/)
+
+Habla con el **Repeater-Native BBS** de [ZephtaCore](https://github.com/xejarque/ZephtaCore) a través de un Companion MeshCore, por Bluetooth LE y con el protocolo `@B1:`.
+
+| Plataforma | Bluetooth | Comprobado |
+|---|---|---|
+| Web (Chrome, Edge, Arc) | Sí | Conexión y respuesta de una BBS real en macOS. Falta probar escritura y reconexión con radio |
+| Android | Implementado | El APK compila. Sin probar en un teléfono |
+| iPhone y iPad | Implementado | Solo en el simulador |
+| macOS, Linux y Windows | No | Solo la demo |
 
 ## Estado de desarrollo
 
-La rama `dev` usa las BBS anunciadas como `ZBBS` o con el sufijo `BBS`, incluido el acceso privado.
+La app usa las BBS anunciadas como `ZBBS` o con el sufijo `BBS`, incluido el acceso privado.
 En web, Android e iOS, conecta el Companion y elige una BBS aunque solo haya
 una. La lista de contactos puede guardarse en caché, la elección no se restaura.
 Usa «Cambiar BBS» en la cabecera o `:bbs` en la terminal. Con NUS, cuando
@@ -34,7 +47,7 @@ En **Tema** (icono de pantalla) hay siete temas: Fósforo, Ámbar, SysOp ANSI, M
 y Synthwave. También se pueden quitar las líneas de barrido y cambiar la letra de píxeles por la del sistema.
 Todo se guarda en el dispositivo. Los colores están en `app.forma`, un valor por tema.
 
-Con teclado: `1` a `5` cambian de sección, `R` actualiza, `T` cambia de tema y `Esc` vuelve.
+Con teclado: `1` a `4` cambian de sección (y `5`, Archivos, en la demo), `R` actualiza, `T` cambia de tema y `Esc` vuelve.
 
 - **Novedades** lee lo último de cada tablón solo cuando se pide, para no ocupar la radio.
 - **Salas** muestra la sala del propio nodo (leer, escribir y contraseña) y las que oye.
@@ -70,7 +83,7 @@ del tablón, buzón o partida antes de repetir la operación.
    - Reensamblado y envío por chunks Base64 (64 B/chunk) con verificación **CRC-16/CCITT** para medios (`/bbs/media/`).
    - Transporte desacoplado (`BbsTransport`):
      - `MockTransport`: modo offline determinista para desarrollar y probar todas las pantallas sin hardware.
-     - `NativeBleTransport` + `modules/web/index.js`: puente Web Bluetooth (`ble-nus` y `ble-modem`) con caché incremental de contactos por nodo (`zephbbs_ble_cache_<pk>`).
+     - `NativeBleTransport` + `modules/web/index.js` (y los módulos nativos de Android y Apple en `modules/`): puente Bluetooth (`ble-nus` y `ble-modem`) con caché incremental de contactos por nodo (`zephbbs_ble_cache_<pk>`).
 2. **Host UI (`expo/exact`)**
    - Vistas declarativas en `app.contract` y lógica/fuentes en `app.ts`.
    - Tests E2E declarativos en `app.test.contract`.
@@ -99,7 +112,7 @@ del tablón, buzón o partida antes de repetir la operación.
    BUN=~/.bun-1.4.2/bin/bun PATH="$HOME/.bun-1.4.2/bin:$HOME/.cargo/bin:$PATH" \
      "$HOME/.bun-1.4.2/bin/bun" scripts/exact.mjs setup
    ```
-5. **Solo para Android APK** (opcional): Android SDK en `ANDROID_HOME=~/Library/Android/sdk` (`platform-tools`, `build-tools;36.0.0`, `ndk;27.1.12297006`, target Rust `aarch64-linux-android` y `sdkmanager --licenses`).
+5. **Solo para Android APK** (opcional): Android SDK en `ANDROID_HOME=~/Library/Android/sdk` (`platform-tools`, `build-tools;37.0.0`, `ndk;27.1.12297006`, target Rust `aarch64-linux-android` y `sdkmanager --licenses`).
 
 ---
 
@@ -140,6 +153,15 @@ bun exact.mjs android --no-install
 
 ---
 
+## Web del proyecto
+
+La landing está en `landing/`. Este script la junta con la demo, con las rutas de GitHub Pages:
+
+```sh
+bun exact.mjs web-build --out dist
+sh tools/landing/build.sh /tmp/zephbbs-web
+```
+
 ## Publicar una versión
 
 [`release.yml`](.github/workflows/release.yml) compila todas las plataformas en GitHub Actions y crea la release:
@@ -177,6 +199,16 @@ cd apps/tui
 bun install --frozen-lockfile
 bun run start:mock
 ```
+
+## Proyectos relacionados
+
+- [Meshtacore](https://xejarque.github.io/meshtacore-firmware/). Firmware. Parte de Meshtastic y le añade MeshCore en la misma radio, comandos por radio y herramientas para nodos remotos.
+- [ZephtaCore](https://xejarque.github.io/ZephtaCore/). Firmware. Parte de ZephCore, compatible con MeshCore, y le añade Meshtastic. Puede alojar una BBS dentro del repetidor.
+- [MeshtaCore para Android](https://xejarque.github.io/nexus-android/). App de móvil. Mensajes, nodos y mapa de las dos redes, con diagnóstico de radio y administración de repetidores.
+- [RemoteTerm](https://xejarque.github.io/Remote-Terminal-for-MeshCore/). Servidor web. Deja la radio en casa y úsala desde el navegador. Este fork entiende los dos firmwares.
+- [zbbs](https://xejarque.github.io/zephbbs-cli/). La misma BBS desde una ventana de terminal.
+
+No está afiliado a MeshCore ni a Meshtastic®, marca registrada de Meshtastic LLC. Licencia [MIT](LICENSE).
 
 ## Qué falta para la beta
 

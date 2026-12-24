@@ -2765,10 +2765,10 @@ component Logo
     glow: bool
   view
     column role="img" aria-label="ZBBS" align-items="flex-start" gap=0 padding="4px 0"
-      text "███████ ██████▄ ██████▄ ▄██████" class=LogoLine color="bbs.hi" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
-      text "   ▄██▀ ██▄▄▄█▀ ██▄▄▄█▀ ▀█▄▄▄▄ " class=LogoLine color="bbs.sel" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
-      text " ▄██▀   ██▀▀▀█▄ ██▀▀▀█▄  ▀▀▀▀█▄" class=LogoLine color="bbs.sel" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
-      text "███████ ██████▀ ██████▀ ██████▀" class=LogoLine color="bbs.accent" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
+      text "█▀▀▀▀▀▀▀▀█  ██▀▀█▄ ██▀▀█▄ ▄█▀▀▀▀" class=LogoLine color="bbs.sel" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
+      text "████▀▀▄▄██  ██▄▄█▀ ██▄▄█▀ ▀█▄▄▄ " class=LogoLine color="bbs.sel" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
+      text "█▀  ▀▀████  ██  ██ ██  ██     ██" class=LogoLine color="bbs.sel" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
+      text "▀██▀▀▀▀▀▀▀  ▀▀▀▀▀  ▀▀▀▀▀  ▀▀▀▀▀ " class=LogoLine color="bbs.sel" text-shadow=(glow ? "0 0 12px bbs.halo" : "none")
 
 component Tab
   props
