@@ -34,6 +34,7 @@ test "los tablones y el panel de enlace están en español"
   expect name "open-link" == "Enlace con la BBS"
   expect name "refresh-bbs" == "Actualizar la BBS"
   expect text "radio-heading" == "Enlace de radio"
+  expect text "node-handle" == "Tu alias: @DemoUser"
   expect text "boards-heading" == "Tablones"
   expect text "bulletins-heading" == "Boletines"
   expect text "board-count-2" == "1 mensaje"
@@ -44,7 +45,7 @@ test "los tablones y el panel de enlace están en español"
   expect state status.transportKey == "demoOffline"
   expect text "link-transport-heading" == "Transporte"
   expect text "link-switch-heading" == "Cambiar el enlace"
-  expect text "link-contacts-heading" == "Contactos del repetidor BBS (1 de 1)"
+  expect text "link-contacts-heading" == "Contactos BBS (1 de 1)"
   expect name "link-close" == "Cerrar el enlace"
   expect name "filter-bbs-only" == "Solo contactos BBS"
   expect text "link-filter-label" == "Solo contactos BBS"
@@ -57,7 +58,7 @@ test "los tablones y el panel de enlace están en español"
 test "sin Web Bluetooth el enlace avisa y no deja conectar" on web
   clock data
   expect disabled "home-connect-ble"
-  expect text "home-connect-label" == "Web Bluetooth no disponible"
+  expect text "home-connect-label" == "Bluetooth no disponible aquí"
 
 test "el tablón y el formulario de publicación están en español"
   clock data
@@ -71,7 +72,7 @@ test "el tablón y el formulario de publicación están en español"
   expect text "compose-title" == "Publicar en #general"
   expect name "compose-send" == "Enviar mensaje"
   expect name "compose-cancel" == "Cancelar"
-  expect text "compose-message-heading" == "Mensaje (trama corta LoRa)"
+  expect text "compose-message-heading" == "Mensaje"
   back
   clock settle
   expect text "board-title" == "#general"
@@ -152,6 +153,11 @@ test "el correo pagina y conserva la página al leer y redactar" on web
   clock data
   clock settle
   tap "mail-delete"
+  expect tree has "mail-delete-confirm"
+  tap "mail-delete-cancel"
+  expect tree missing "mail-delete-confirm"
+  tap "mail-delete"
+  tap "mail-delete-confirm"
   clock data
   clock settle
   expect tree missing "mail-page"
@@ -197,7 +203,7 @@ test "games tab creates chess match and plays e2e4 against the bot"
   expect text "game-title" == "Ajedrez #1"
   expect text "game-banner-text" == "Es tu turno"
   tap "sq-e2"
-  expect text "game-hint" == "Tocá una casilla marcada para mover."
+  expect text "game-hint" == "Toca una casilla marcada para mover."
   tap "sq-e4"
   clock data
   clock settle
@@ -345,7 +351,7 @@ test "los juegos están en español y dejan intacto lo que llega del protocolo"
   expect text "games-start-heading" == "Empezar partida de tablero"
   expect name "new-chess" == "Nueva partida de ajedrez contra el bot"
   expect name "new-checkers" == "Nueva partida de damas contra el bot"
-  expect text "games-active-heading" == "Partidas activas"
+  expect tree missing "games-active-heading"
   expect text "games-empty" == "Todavía no hay partidas activas."
   expect text "games-doors-heading" == "Minijuegos de la BBS"
   expect name "door-wordle" == "Wordle"
@@ -363,7 +369,7 @@ test "los juegos están en español y dejan intacto lo que llega del protocolo"
   expect name "game-refresh" == "Actualizar la partida"
   expect name "sq-a3" == "a3 vacía"
   expect name "sq-a1" == "a1 torre blanco"
-  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  expect text "game-hint" == "Toca una de tus piezas para ver a dónde puede ir."
   tap "sq-e2"
   tap "sq-e4"
   clock data
@@ -394,13 +400,13 @@ test "las opciones de partida conservan el lado tras un rival inválido"
   tap "match-checkers"
   clock data
   clock settle
-  expect text "match-error" == "Ingresá un indicativo o prefijo de clave pública válido."
+  expect text "match-error" == "Escribe un indicativo o prefijo de clave pública válido."
   expect text "match-side" == "Lado: Negras"
   expect text "games-empty" == "Todavía no hay partidas activas."
   tap "match-checkers"
   clock data
   clock settle
-  expect text "match-error" == "Ingresá un indicativo o prefijo de clave pública válido."
+  expect text "match-error" == "Escribe un indicativo o prefijo de clave pública válido."
   tap "match-user-EA3ZEP"
   tap "match-checkers"
   clock data
@@ -420,13 +426,12 @@ test "feeds tab loads weather, solar, and news"
   expect text "wx-loc" == "V43-Hill"
   expect text "solar-summary" == "SFI 168 · SN 142 · A=8 K=2 · C1.4"
 
-test "la pestaña Actualidad está en español y conserva los datos de la BBS"
+test "la pestaña Noticias está en español y conserva los datos de la BBS"
   clock data
   tap "tab-feeds"
   clock settle
   clock data
-  expect text "tab-feeds" == "Actualidad"
-  expect text "feeds-title" == "Actualidad"
+  expect text "feeds-title" == "Noticias"
   expect name "refresh-feeds" == "Actualizar los datos"
   expect text "feeds-weather-heading" == "Meteorología"
   expect text "wx-loc" == "V43-Hill"
@@ -744,7 +749,7 @@ test "una jugada ilegal no se envía a la radio y se explica en español"
   clock data
   tap "sq-e2"
   tap "sq-e5"
-  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  expect text "game-hint" == "Toca una de tus piezas para ver a dónde puede ir."
   expect tree missing "game-error"
   tap "manual-move-toggle"
   type "move-input" "e2e5"
@@ -768,13 +773,13 @@ test "al elegir una pieza solo se pueden tocar sus destinos legales"
   clock settle
   clock data
   tap "sq-e7"
-  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  expect text "game-hint" == "Toca una de tus piezas para ver a dónde puede ir."
   tap "sq-e1"
-  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  expect text "game-hint" == "Toca una de tus piezas para ver a dónde puede ir."
   tap "sq-g1"
-  expect text "game-hint" == "Tocá una casilla marcada para mover."
+  expect text "game-hint" == "Toca una casilla marcada para mover."
   tap "sq-g1"
-  expect text "game-hint" == "Tocá una de tus piezas para ver a dónde puede ir."
+  expect text "game-hint" == "Toca una de tus piezas para ver a dónde puede ir."
   tap "sq-g1"
   tap "sq-f3"
   clock data
@@ -783,44 +788,157 @@ test "al elegir una pieza solo se pueden tocar sus destinos legales"
   expect name "sq-f3" == "f3 caballo blanco"
   expect name "sq-g1" == "g1 vacía"
 
-test "Fósforo CRT se aplica a la BBS y se guarda al recargar"
+test "los temas se aplican al momento y se guardan al recargar"
   clock data
-  expect state selectedTheme == "system"
-  expect tree missing "node-crt"
+  expect state selectedTheme == "phosphor"
+  expect tree has "crt-overlay"
   tap "open-appearance"
   clock settle
   expect tree has "theme-preview"
-  tap "theme-phosphor"
+  tap "theme-amber"
+  tap "theme-ansi"
+  tap "theme-micro"
+  tap "theme-teletext"
+  tap "theme-synth"
   clock settle
-  expect state selectedTheme == "phosphor"
+  expect state look == "synth"
+  tap "toggle-crt"
+  tap "toggle-smooth"
+  expect tree missing "crt-overlay"
   tap "appearance-close"
   clock settle
-  expect tree has "node-crt"
   reload
   clock data
-  expect state selectedTheme == "phosphor"
+  expect state selectedTheme == "synth"
+  expect state crtEffects == false
+  expect state smoothText == true
+  expect tree missing "crt-overlay"
   expect tree has "node-crt"
-  tap "tab-mail"
+
+test "el tema guardado por la versión anterior pasa a Fósforo"
+  stored selectedTheme "system"
+  clock data
+  expect state look == "phosphor"
+  tap "open-appearance"
+  clock settle
+  tap "theme-paper"
+  clock settle
+  expect state look == "paper"
+  expect tree missing "crt-overlay"
+
+test "Novedades solo consulta la radio cuando se pide y abre la publicación"
+  clock data
+  expect tree missing "news-1-2"
+  tap "ask-news"
+  clock data
+  clock settle
+  expect tree has "news-1-2"
+  expect tree has "news-2-1"
+  tap "news-1-2"
+  clock data
+  clock settle
+  expect text "post-detail-text" == "V4.3 companion dual-BLE link online."
+
+test "la sala del nodo se lee por páginas y admite mensajes"
+  clock data
+  tap "open-rooms"
+  clock settle
+  clock data
+  expect text "room-heading" == "Sala del collado"
+  expect text "room-page" == "Página 1 de 2"
+  expect tree has "known-rooms-heading"
+  tap "room-next"
+  clock data
+  clock settle
+  expect text "room-page" == "Página 2 de 2"
+  type "room-input" "73 desde la sala"
+  tap "room-send"
+  clock data
+  clock settle
+  clock data
+  expect text "room-notice" == "Mensaje enviado a la sala."
+  expect text "room-page" == "Página 1 de 2"
+
+test "Trivia pregunta, corrige y suma la racha"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "door-trivia"
+  clock settle
+  expect text "door-title" == "Trivia"
+  tap "trivia-start"
+  clock data
+  clock settle
+  expect text "trivia-question" == "¿Qué significa QTH?"
+  tap "trivia-a"
+  clock data
+  clock settle
+  expect text "trivia-message" == "¡Correcto! +5 puntos · racha de 1"
+  expect tree missing "trivia-b"
+  expect tree has "trivia-result-b"
+  tap "trivia-start"
+  clock data
+  clock settle
+  tap "trivia-c"
+  clock data
+  clock settle
+  expect text "trivia-message" == "Era la B. La racha vuelve a cero."
+
+test "un mensaje que no cabe en la trama no se puede enviar"
+  clock data
+  tap "board-1"
+  clock settle
+  clock data
+  tap "open-compose"
+  clock settle
+  type "compose-input" "ñññññ"
+  expect text "byte-count" == "Bytes: 10 de 128"
+  expect enabled "compose-send"
+  type "compose-input" "ñññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññ"
+  expect text "byte-count" == "Bytes: 130 de 128"
+  expect disabled "compose-send"
+
+test "rendirse y borrar piden confirmación"
+  clock data
+  tap "tab-games"
+  clock settle
+  clock data
+  tap "new-chess"
+  clock data
+  clock settle
+  clock data
+  tap "game-resign"
+  expect tree has "game-resign-confirm"
+  tap "game-resign-cancel"
+  expect tree missing "game-resign-confirm"
+  tap "game-resign"
+  tap "game-resign-confirm"
+  clock data
+  clock settle
+  clock data
+  expect tree missing "game-resign"
+  tap "tab-media"
+  clock settle
+  clock data
+  tap "media-1"
+  clock settle
+  clock data
+  tap "media-delete"
+  tap "media-delete-confirm"
+  clock data
+  clock settle
+  clock data
+  expect tree missing "media-1"
+
+test "los atajos cambian de sección y de tema" on web
+  clock data
+  type "app" key "2"
   clock settle
   clock data
   expect tree has "mail-inbox-title"
-
-test "Se puede volver al tema del sistema"
-  stored selectedTheme "phosphor"
-  clock data
-  expect tree has "node-crt"
-  tap "open-appearance"
-  clock settle
-  tap "theme-system"
-  clock settle
-  expect state selectedTheme == "system"
-  tap "appearance-close"
-  clock settle
-  expect tree missing "node-crt"
-  reload
-  clock data
-  expect state selectedTheme == "system"
-  expect tree missing "node-crt"
+  type "app" key "t"
+  expect state look == "amber"
 
 test "la demo permite elegir y enviar una imagen y un audio"
   clock data
@@ -856,7 +974,7 @@ test "la demo permite elegir y enviar una imagen y un audio"
   pick "media-picked-file" "fixtures/media-demo.bmp"
   tap "media-upload-send"
   clock data
-  expect text "media-upload-error" == "Elegí un WAV con audio PCM."
+  expect text "media-upload-error" == "Elige un WAV con audio PCM."
   tap "media-picked-file"
   pick "media-picked-file" "fixtures/media-demo.wav"
   expect text "media-picked-name" == "media-demo.wav"

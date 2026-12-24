@@ -111,6 +111,9 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     /// The sequence whose reply is being awaited, so a message from the node
     /// that answers an earlier or unknown request changes nothing.
     private var awaitingSeq: Int?
+    private var replyParts: [Int: String] = [:]
+    private var replyPartCount = 0
+    private var waitRound = 0
     #if os(iOS) && canImport(UIKit)
     private var backgroundObserver: NSObjectProtocol?
     private var candidates: [(peripheral: CBPeripheral, label: String)] = []
@@ -202,7 +205,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         let supported = false
         #endif
         return [
-            "supported": supported, "connected": connected, "mode": wire.rawValue,
+            "supported": supported, "multipart": true, "connected": connected, "mode": wire.rawValue,
             "connectionId": connected ? attempt ?? 0 : 0,
             "deviceName": name, "selectedContactPk": selected,
             "selectedContactName": contacts[selected] ?? "", "syncingContacts": syncing,
@@ -239,11 +242,11 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         case "ble_connect":
             #if os(iOS) && canImport(UIKit)
             guard UIApplication.shared.applicationState == .active else {
-                fail("Abrí la aplicación para elegir un Companion por Bluetooth."); return
+                fail("Abre la aplicación para elegir un Companion por Bluetooth."); return
             }
             if connected { send(snapshot()); return }
             guard attempt == nil, retiring == nil else {
-                fail("Esperá a que termine la operación Bluetooth anterior."); return
+                fail("Espera a que termine la operación Bluetooth anterior."); return
             }
             nextAttempt += 1
             let id = nextAttempt
@@ -265,7 +268,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         case "ble_select_contact":
             guard connected else { fail(disconnected); return }
             guard let raw = request["pkHex"] as? String, let key = contactKey(raw) else {
-                fail("Elegí un contacto BBS válido."); return
+                fail("Elige un contacto BBS válido."); return
             }
             selected = key
             signal()
@@ -314,7 +317,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
                 self?.showPicker(for: id)
             }
         case .unknown, .resetting: break
-        default: down("Bluetooth no está disponible. Revisá los permisos y activalo.")
+        default: down("Bluetooth no está disponible. Revisa los permisos y activalo.")
         }
         #endif
     }
@@ -324,7 +327,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         case .poweredOn: startScan(central)
         case .poweredOff, .unsupported, .unauthorized:
             // Losing Bluetooth ends whatever was running; an idle bridge stays idle.
-            if busy { down("Bluetooth no está disponible. Revisá los permisos y activalo.") }
+            if busy { down("Bluetooth no está disponible. Revisa los permisos y activalo.") }
         default: break
         }
         // Nothing can be cancelled while Bluetooth is off, so no cancellation is
@@ -367,7 +370,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
               !presenter.isBeingDismissed, !presenter.isBeingPresented else {
             down("No se puede mostrar el selector Bluetooth ahora."); return
         }
-        let alert = UIAlertController(title: "Elegí un Companion", message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Elige un Companion", message: nil, preferredStyle: .alert)
         for (index, candidate) in candidates.enumerated() {
             let deviceID = candidate.peripheral.identifier
             alert.addAction(UIAlertAction(title: "\(index + 1). \(candidate.label)", style: .default) {
@@ -727,7 +730,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
 
     private func sendLine(_ request: [String: Any], send: @escaping Send, fail: @escaping Fail) {
         guard !syncing else {
-            fail("Esperá a que termine la sincronización de contactos y volvé a intentar."); return
+            fail("Espera a que termine la sincronización de contactos y vuelve a intentar."); return
         }
         var expectedContactPk: String?
         #if os(iOS)
@@ -739,7 +742,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         }
         #endif
         guard !selected.isEmpty else {
-            fail("Elegí primero el contacto del repetidor BBS."); return
+            fail("Elige primero el contacto del repetidor BBS."); return
         }
         // A request from a link that has already ended must not reach this one.
         if let raw = request["connectionId"],
@@ -812,18 +815,12 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             return
         }
         lineInFlight = line
+        replyParts = [:]
         let token = line.token
         let beginWaiting = { [weak self] in
             guard let self else { return }
             self.awaitingSeq = line.seq
-            // Only this request times out; the link itself is CoreBluetooth's to report.
-            DispatchQueue.main.asyncAfter(deadline: .now() + line.timeout) { [weak self] in
-                guard let self, let current = self.lineInFlight, current.token == token else { return }
-                self.lineInFlight = nil
-                self.awaitingSeq = nil
-                current.fail("El Companion no respondió a tiempo (secuencia \(line.seq)).")
-                self.pumpLine()
-            }
+            self.expire(line)
         }
         var prepare: (() -> String?)?
         if let expected = line.expectedContactPk {
@@ -874,12 +871,39 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         let fields = line.split(separator: ":", omittingEmptySubsequences: false)
         // `@B1:OK:<seq>:<page>/<pages>:…`, the shape `parseB1Response` reads. A
         // message carrying another sequence is not this request's answer.
-        guard fields.count >= 4, fields[1] == "OK" || fields[1] == "ERR",
+        guard fields.count >= 4, ["OK", "ERR", "PART"].contains(fields[1]),
               let seq = Int(fields[2]), seq == awaitingSeq,
               let waiter = lineInFlight, waiter.seq == seq, sender == waiter.expectedContactPk else { return }
+        var reply = [line]
+        if fields[1] == "PART" {
+            // "@B1:PART:<seq>:<i>/<n>:<chunk>", in any order: the reply is all of them.
+            let position = fields[3].split(separator: "/").compactMap { Int($0) }
+            guard position.count == 2, (1...6).contains(position[1]), (1...position[1]).contains(position[0]),
+                  replyParts.isEmpty || replyPartCount == position[1] else { return }
+            replyPartCount = position[1]
+            guard replyParts[position[0]] == nil else { return }
+            replyParts[position[0]] = line
+            guard replyParts.count == position[1] else { expire(waiter); return }
+            reply = (1...position[1]).compactMap { replyParts[$0] }
+        }
         lineInFlight = nil
         awaitingSeq = nil
-        waiter.send(["ok": true, "line": line])
+        waiter.send(reply.count > 1 ? ["ok": true, "line": reply[0], "lines": reply] : ["ok": true, "line": reply[0]])
         pumpLine()
+    }
+
+    /// Only this request times out; the link itself is CoreBluetooth's to report.
+    /// A part of a long reply starts the wait again.
+    private func expire(_ line: Line) {
+        waitRound += 1
+        let round = waitRound
+        DispatchQueue.main.asyncAfter(deadline: .now() + line.timeout) { [weak self] in
+            guard let self, self.waitRound == round,
+                  let current = self.lineInFlight, current.token == line.token else { return }
+            self.lineInFlight = nil
+            self.awaitingSeq = nil
+            current.fail("El Companion no respondió a tiempo (secuencia \(line.seq)).")
+            self.pumpLine()
+        }
     }
 }

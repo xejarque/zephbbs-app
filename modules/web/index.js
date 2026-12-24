@@ -188,6 +188,22 @@ const sysOpDeleteReplies = new Set([
     "Invalid command. Send ? or /menu.",
 ]);
 
+// A long reply comes as "@B1:PART:<seq>:<i>/<n>:<chunk>" frames, in any order. Returns them all
+// once the last one is here; each one that arrives gives the rest the whole time again.
+function collectPart(waiter, position, text) {
+  const match = /^([1-6])\/([1-6])$/.exec(position ?? '');
+  const [index, count] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
+  if (!match || index > count || (waiter.parts && waiter.partCount !== count)) return null;
+  waiter.parts ??= new Map();
+  waiter.partCount = count;
+  if (!waiter.parts.has(index)) {
+    waiter.parts.set(index, text);
+    waiter.restart();
+  }
+  if (waiter.parts.size < count) return null;
+  return Array.from({ length: count }, (_, i) => waiter.parts.get(i + 1));
+}
+
 function deliverLine(rawText, sender) {
   if (!rawText) return;
   const idx = rawText.indexOf('@B1:');
@@ -202,7 +218,7 @@ function deliverLine(rawText, sender) {
       bleState.selectedContactPk === sender) {
     bleState.pendingSeq.delete(textKey);
     clearTimeout(waiterText.timer);
-    waiterText.resolve(reply);
+    waiterText.resolve([reply]);
     return;
   }
   if (idx < 0) return;
@@ -211,16 +227,18 @@ function deliverLine(rawText, sender) {
   const seqKey = String(parts[2] ?? '');
   const waiter = bleState.pendingSeq.get(seqKey);
   if (waiter?.armed && waiter.contactPk === sender && !waiter.replyFrom) {
+    const lines = parts[1] === 'PART' ? collectPart(waiter, parts[3], text) : [text];
+    if (!lines) return;
     bleState.pendingSeq.delete(seqKey);
     clearTimeout(waiter.timer);
-    waiter.resolve(text);
+    waiter.resolve(lines);
   }
 }
 
 // Trace only recognized reply metadata for an outstanding request.
 function traceReceived(event, byteLength, text) {
   const idx = text.indexOf('@B1:');
-  const reply = idx < 0 ? null : /^@B1:(OK|ERR):(0|[1-9][0-9]{0,15}):/.exec(text.slice(idx));
+  const reply = idx < 0 ? null : /^@B1:(OK|ERR|PART):(0|[1-9][0-9]{0,15}):/.exec(text.slice(idx));
   const metadata = reply && Number.isSafeInteger(Number(reply[2])) && bleState.pendingSeq.has(reply[2])
     ? ` B1 ${reply[1]} seq=${reply[2]}`
     : '';
@@ -377,6 +395,7 @@ function snapshotStatus() {
     bleState.contacts.find((c) => c.pkHex === bleState.selectedContactPk)?.name ?? '';
   return {
     supported,
+    multipart: true, // ble_send_and_wait returns every frame of a long reply
     connected: bleState.connected,
     connectionId,
     mode: bleState.mode,
@@ -434,7 +453,7 @@ async function connectGatt(dev, checkLink) {
     }
   }
   throw new Error(
-    'No se pudo abrir la conexión Bluetooth con el Companion. Acercate al equipo, verificá que no esté conectado en otra pestaña del navegador y reintentá.',
+    'No se pudo abrir la conexión Bluetooth con el Companion. Acércate al equipo, comprueba que no esté conectado en otra pestaña del navegador y vuelve a intentarlo.',
     { cause: lastError },
   );
 }
@@ -442,7 +461,7 @@ async function connectGatt(dev, checkLink) {
 async function connectBle() {
   const attempt = ++connectAttempt;
   if (typeof navigator === 'undefined' || !navigator.bluetooth) {
-    throw new Error('Este navegador no admite Bluetooth web. Usá Chrome o Edge.');
+    throw new Error('Este navegador no admite Bluetooth web. Usa Chrome o Edge.');
   }
 
   const dev = await navigator.bluetooth.requestDevice({
@@ -545,10 +564,10 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
     throw new Error('El Companion no está conectado por Bluetooth.');
   }
   if (bleState.syncingContacts) {
-    throw new Error('Esperá a que termine la sincronización de contactos y volvé a intentar.');
+    throw new Error('Espera a que termine la sincronización de contactos y vuelve a intentar.');
   }
   if (!contactPk) {
-    throw new Error('Elegí primero el contacto del repetidor BBS.');
+    throw new Error('Elige primero el contacto del repetidor BBS.');
   }
 
   const isDeletion = seq === 0;
@@ -558,11 +577,18 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
   }
   const seqKey = String(seq);
   const replyPromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      bleState.pendingSeq.delete(seqKey);
-      reject(new Error(`El Companion no respondió a tiempo (secuencia ${seqKey}).`));
-    }, timeoutMs);
-    bleState.pendingSeq.set(seqKey, { resolve, reject, timer, contactPk, replyFrom: seq <= 0 ? contactPk : null, armed: false });
+    const waiter = {
+      resolve, reject, contactPk, replyFrom: seq <= 0 ? contactPk : null, armed: false,
+      restart() {
+        clearTimeout(waiter.timer);
+        waiter.timer = setTimeout(() => {
+          bleState.pendingSeq.delete(seqKey);
+          reject(new Error(`El Companion no respondió a tiempo (secuencia ${seqKey}).`));
+        }, timeoutMs);
+      },
+    };
+    waiter.restart();
+    bleState.pendingSeq.set(seqKey, waiter);
   });
   // Disconnect can reject this while the GATT write is still pending.
   void replyPromise.catch(() => {});
@@ -611,9 +637,9 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
     throw err;
   }
 
-  const replyLine = await replyPromise;
+  const lines = await replyPromise;
   checkLink();
-  return { ok: true, line: replyLine };
+  return lines.length > 1 ? { ok: true, line: lines[0], lines } : { ok: true, line: lines[0] };
 }
 
 function sendAndWait(line, seq, timeoutMs = 15000, connection = connectionId, expectedContactPk = bleState.selectedContactPk) {

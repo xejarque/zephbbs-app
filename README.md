@@ -25,6 +25,25 @@ seleccionar una BBS primero. La escritura depende del permiso de la sala. El mó
 La consola del repetidor permite a su administrador usar
 `mc.bbs.announce daily`, `mc.bbs.announce news` o `mc.bbs.announce off`.
 
+## Interfaz
+
+La app imita un terminal de BBS: letra de píxeles propia (`assets/ZephTerm.ttf`), marcos con título, barras de
+señal y arte ANSI en color. En una ventana de 1000 px o más, el menú pasa a una columna lateral.
+
+En **Tema** (icono de pantalla) hay siete temas: Fósforo, Ámbar, SysOp ANSI, Micro 64, Teletexto, Papel continuo
+y Synthwave. También se pueden quitar las líneas de barrido y cambiar la letra de píxeles por la del sistema.
+Todo se guarda en el dispositivo. Los colores están en `app.forma`, un valor por tema.
+
+Con teclado: `1` a `5` cambian de sección, `R` actualiza, `T` cambia de tema y `Esc` vuelve.
+
+- **Novedades** lee lo último de cada tablón solo cuando se pide, para no ocupar la radio.
+- **Salas** muestra la sala del propio nodo (leer, escribir y contraseña) y las que oye.
+- Los formularios cuentan bytes, porque un mensaje debe caber en una trama LoRa.
+- Borrar correo o archivos y rendirse en una partida piden confirmación.
+
+La letra se genera a partir de `unscii-8` (dominio público) y de los iconos de `tools/font/icons.txt`:
+`bun tools/font/build-font.ts <unscii-8.ttf> assets/ZephTerm.ttf`.
+
 ## Recuperación de rutas
 
 En BLE, si vence la espera de respuesta, el cliente repite una sola vez
@@ -97,8 +116,8 @@ bun exact.mjs web
 
 - Para usar otro puerto: `bun exact.mjs web --port 3000` (o `EXACT_PORT=3000`).
 - Abre la URL local en un navegador de escritorio con Web Bluetooth (por ejemplo, **Chrome**, **Edge** o **Arc**).
-- En el panel de enlace, elegí tu Companion y luego el contacto del repetidor BBS. Antes de publicar o enviar correo, comprobá que el modo indicado sea **BLE** y no **Demo Offline**.
-- Si el botón está deshabilitado, probá un navegador compatible. El navegador integrado de Gentle Shell, Safari y Firefox no sirven para el enlace Web Bluetooth de esta app.
+- En el panel de enlace, elige tu Companion y luego el contacto del repetidor BBS. Antes de publicar o enviar correo, comprueba que el modo indicado sea **BLE** y no **Demo sin conexión**.
+- Si el botón está deshabilitado, prueba un navegador compatible. El navegador integrado de Gentle Shell, Safari y Firefox no sirven para el enlace Web Bluetooth de esta app.
 
 ---
 
@@ -127,7 +146,7 @@ bun exact.mjs android --no-install
 export PATH="$HOME/.bun-1.4.2/bin:$HOME/.cargo/bin:$PATH"
 
 # Tests unitarios de protocolo y cliente (@B1:, CRC-16, MockTransport, NativeBleTransport)
-"$HOME/.bun-1.4.2/bin/bun" test packages/bbs-core/bbs-core.test.ts
+"$HOME/.bun-1.4.2/bin/bun" test packages/bbs-core
 
 # Tests E2E Web de Contract (app.test.contract)
 bun exact.mjs test web

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { answer } from './app.ts';
 
-const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.';
+const liveLinkError = 'La BBS no está disponible. Vuelve a conectar y elige una BBS de tus contactos.';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -142,7 +142,7 @@ test('an in-flight upload cannot continue on a successor link or open another pi
       distinctSequences: newSeq > oldSeq,
     }).toEqual({
       upload: { ok: false, error: liveLinkError },
-      post: { ok: false, error: 'POST failed: POST_ERR' },
+      post: { ok: false, error: 'El tablón está lleno o ya no existe.' },
       commands: ['MEDIA_PUT_START', 'MEDIA_PUT_CHUNK', 'POST'],
       pickers: 2,
       distinctSequences: true,
@@ -369,13 +369,13 @@ test('a live link drop does not confirm demo writes; demo requires explicit sele
 
   connected = false;
   expect(await call('bbsStatus')).toMatchObject({
-    transportLabel: 'BLE Disconnected',
+    transportLabel: 'BLE desconectado',
     isBle: false,
     contacts: [],
   });
   const result = {
     ok: false,
-    error: 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.',
+    error: 'La BBS no está disponible. Vuelve a conectar y elige una BBS de tus contactos.',
   };
   for (const [source, args] of [
     ['postToBoard', ['1', 'Keep this draft']],
@@ -438,13 +438,13 @@ test('new board games send the exact opponent and side, preserving both quick de
       results: [
         { ok: true, error: 'c:1' }, { ok: true, error: 'k:2' },
         { ok: true, error: 'c:3' }, { ok: true, error: 'k:4' },
-        { ok: false, error: 'La BBS no pudo crear la partida. Revisá el rival y volvé a intentar.' },
-        { ok: false, error: 'Ingresá un indicativo o prefijo de clave pública válido.' },
-        { ok: false, error: 'Elegí blancas o negras.' },
+        { ok: false, error: 'Ese rival no está registrado en la BBS.' },
+        { ok: false, error: 'Escribe un indicativo o prefijo de clave pública válido.' },
+        { ok: false, error: 'Elige blancas o negras.' },
         { ok: true, error: 'k:6' },
         { ok: true, error: 'c:7' },
-        { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acortá el indicativo o el prefijo.' },
-        { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acortá el indicativo o el prefijo.' },
+        { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acorta el indicativo o el prefijo.' },
+        { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acorta el indicativo o el prefijo.' },
       ],
     });
   } finally {
@@ -504,7 +504,7 @@ test('a private login keeps the local password guards off the wire', async () =>
   try {
     expect(await call('connectBleLink')).toEqual({ ok: true, error: '' });
     for (const [password, message] of [
-      ['', 'Escribí la contraseña de la BBS.'],
+      ['', 'Escribe la contraseña de la BBS.'],
       ['a'.repeat(17), 'La contraseña no puede superar los 16 caracteres.'],
       ['cla:ve', 'La contraseña no puede contener dos puntos ni saltos de línea.'],
     ] as const) {
@@ -532,7 +532,7 @@ test('a dropped link refuses the private login without writing to the demo', asy
   expect(await call('signInPrivate', ['clave-buena'])).toEqual({
     gate: false,
     authenticated: false,
-    message: 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.',
+    message: 'El enlace con la BBS no está listo. Reconecta y selecciona un contacto BBS.',
   });
   expect(calls).not.toContain('ble_send_and_wait');
 });
@@ -545,7 +545,7 @@ test('reports a failed live greeting without dropping BLE and clears the notice 
     if (op === 'ble_disconnect') return { connected: false };
     if (op === 'ble_send_and_wait' && line) {
       if (silent) throw new Error('El Companion no respondió a tiempo.');
-      const payload = line.startsWith('@B1:HELLO:') ? 'v=1;lang=en;acc=open;mail=1;turn=0;b=1;n=Nodo Vivo;m=Hola' : 'mv=4010;up=77;nb=2;snr=1.5;rssi=-81;h=1';
+      const payload = line.startsWith('@B1:HELLO:') ? 'v=1;lang=en;acc=open;mail=1;turn=0;b=1;n=EA3XYZ;m=Hola' : 'n=Nodo Vivo;mv=4010;up=77;nb=2;snr=1.5;rssi=-81;h=1';
       return { line: `@B1:OK:${seq}:1/1:${payload}` };
     }
     throw new Error(`Unexpected bridge operation ${op}`);
@@ -559,7 +559,7 @@ test('reports a failed live greeting without dropping BLE and clears the notice 
     expect(failed).toMatchObject({ transportKey: 'ble', isBle: true, selectedContactPk: live.selectedContactPk,
       helloFailed: true, linkError: 'El Companion no respondió a tiempo.' });
     expect(recovered).toMatchObject({ transportKey: 'ble', isBle: true, selectedContactPk: live.selectedContactPk,
-      helloFailed: false, nodeName: 'Nodo Vivo', linkError: '' });
+      helloFailed: false, nodeName: 'Nodo Vivo', handle: 'EA3XYZ', linkError: '' });
     expect(calls.filter((op) => op === 'ble_connect')).toHaveLength(1);
   } finally { await call('useDemoLink'); }
 });

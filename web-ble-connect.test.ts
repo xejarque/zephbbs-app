@@ -190,3 +190,54 @@ test('disconnecting during the first GATT backoff prevents a second attempt', as
     expect((await mod.later({ op: 'ble_status' })).connected).toBe(false);
   } finally { globalThis.setTimeout = original; }
 });
+
+test('joins the PART frames of a long reply, in any order and only from the BBS', async () => {
+  let notify: (event: { target: { value: DataView } }) => void = () => {};
+  const emit = (bytes: Uint8Array) => notify({ target: { value: new DataView(bytes.buffer) } });
+  const bbs = Uint8Array.of(0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc);
+  const deliver = (sender: Uint8Array, text: string) => {
+    const payload = new TextEncoder().encode(text);
+    const bytes = new Uint8Array(13 + payload.length);
+    bytes[0] = 0x83;
+    bytes.set(sender, 1);
+    bytes[12] = payload.length;
+    bytes.set(payload, 13);
+    emit(bytes);
+  };
+  const rx = {
+    async writeValue(packet: Uint8Array) {
+      if (packet[0] !== 0x02) return;
+      deliver(bbs, '@B1:PART:5:2/3:b');
+      deliver(Uint8Array.of(1, 2, 3, 4, 5, 6), '@B1:PART:5:1/3:intruso');
+      deliver(bbs, '@B1:PART:5:2/3:repetida');
+      deliver(bbs, '@B1:PART:5:3/3:c');
+      deliver(bbs, '@B1:PART:5:1/3:a');
+    },
+  };
+  const tx = {
+    async startNotifications() {},
+    addEventListener(_name: string, callback: typeof notify) { notify = callback; },
+  };
+  const server = {
+    async getPrimaryService() {
+      return { async getCharacteristic(uuid: string) { return uuid.startsWith('7a657068-6262-5301') ? rx : tx; } };
+    },
+  };
+  const dev = { gatt: { async connect() { return server; } } };
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const { later } = await loadBridge(dev, [dev]);
+  try {
+    await later({ op: 'ble_connect' });
+    const name = new TextEncoder().encode('Test BBS');
+    emit(Uint8Array.of(0x81, 1, 1, ...bbs, 1, name.length, ...name));
+    const status = await later({ op: 'ble_select_contact', pkHex: '123456789abc' });
+    expect((await later({ op: 'ble_status' })).multipart).toBe(true);
+    expect(status).toBeTruthy();
+    expect(await later({ op: 'ble_send_and_wait', line: '@B1:POST_READ:5:1:1:full', seq: 5, timeoutMs: 1000 })).toEqual({
+      ok: true, line: '@B1:PART:5:1/3:a', lines: ['@B1:PART:5:1/3:a', '@B1:PART:5:2/3:b', '@B1:PART:5:3/3:c'],
+    });
+  } finally {
+    await later({ op: 'ble_disconnect' }).catch(() => {});
+    if (before) Object.defineProperty(globalThis, 'navigator', before);
+  }
+});

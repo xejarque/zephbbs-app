@@ -128,7 +128,7 @@ describe('BbsClient + MockTransport', () => {
     await client.connect();
 
     const hello = await client.hello();
-    expect(hello.nodeName).toBe('V43-Repeater');
+    expect(hello.handle).toBe('DemoUser');
     expect(hello.boardsCount).toBe(2);
 
     const node = await client.nodeInfo();
@@ -260,7 +260,7 @@ describe('BbsClient + MockTransport', () => {
 
     const client = new BbsClient(bridge);
     const info = await client.hello();
-    expect(info.nodeName).toBe('CompanionBBS');
+    expect(info.handle).toBe('CompanionBBS');
     expect(info.motd).toBe('Live');
     expect(seen.some((r) => r.op === 'ble_send_and_wait')).toBe(true);
   });
@@ -282,7 +282,7 @@ describe('BbsClient + MockTransport', () => {
     client.setTransport(bridge);
 
     const info = await client.hello();
-    expect(info.nodeName).toBe('Repeater-F85B1BA5 BBS');
+    expect(info.handle).toBe('Repeater-F85B1BA5 BBS');
     expect(info.boardsCount).toBe(4);
   });
 
@@ -295,7 +295,7 @@ describe('BbsClient + MockTransport', () => {
     const hello = await client.hello();
     expect(hello.access).toBe('open');
     expect(lines).toEqual([
-      '@B1:OK:1:1/1:v=1;lang=en;acc=open;mail=1;turn=0;b=2;n=V43-Repeater;m=Bienvenidos a ZephCore BBS!',
+      '@B1:OK:1:1/1:v=1;lang=en;acc=open;mail=1;turn=0;b=2;rm=open;rmpk=5a5a5a5a0001;n=DemoUser;m=Bienvenidos a ZephCore BBS!',
     ]);
     expect(await client.postBoard(2, 'Anuncio en abierto')).toBe(3);
   });
@@ -350,8 +350,8 @@ describe('BbsClient · BBS privada (PASS)', () => {
 
   const refusals: ReadonlyArray<readonly [string, string]> = [
     ['BAD_PASS', 'Contraseña incorrecta.'],
-    ['RATE_LIMIT', 'Demasiados intentos fallidos. Esperá unos minutos antes de reintentar.'],
-    ['AUTH_REQ', 'Iniciá sesión para continuar.'],
+    ['RATE_LIMIT', 'Demasiados intentos fallidos. Espera unos minutos antes de reintentar.'],
+    ['AUTH_REQ', 'Inicia sesión para continuar.'],
     ['BANNED', 'Tu indicativo está bloqueado en esta BBS.'],
   ];
 
@@ -380,7 +380,7 @@ describe('BbsClient · BBS privada (PASS)', () => {
     ]);
     const client = new BbsClient(transport);
 
-    await expect(client.pass('')).rejects.toThrow('Escribí la contraseña de la BBS.');
+    await expect(client.pass('')).rejects.toThrow('Escribe la contraseña de la BBS.');
     const tooLong = 'a'.repeat(17);
     const error = await client.pass(tooLong).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RangeError);
@@ -774,7 +774,7 @@ describe('BbsClient · medios img y aud (protocolo verificado)', () => {
     );
     await expect(
       client.mediaUpload('png' as 'img', 'Otro', new Uint8Array(1)),
-    ).rejects.toThrow('Tipo de archivo desconocido: usá ansi, img o aud.');
+    ).rejects.toThrow('Tipo de archivo desconocido: usa ansi, img o aud.');
     expect(wires).toEqual([]);
   });
 

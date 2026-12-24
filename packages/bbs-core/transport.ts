@@ -179,11 +179,11 @@ const DEMO_BANNER: MockMediaItem = {
   title: 'ZephBBS Banner',
   author: 'SysOp',
   bytes: utf8Encode(
-    '+------------------+\n' +
-      '|   ZEPHCORE BBS   |\n' +
-      '| LoRa  868/915MHz |\n' +
-      '|  73 de SysOp!    |\n' +
-      '+------------------+\n',
+    '\x1b[1;34m+------------------+\n' +
+      '\x1b[1;32m|   ZEPHCORE BBS   |\n' +
+      '\x1b[1;36m| LoRa  868/915MHz |\n' +
+      '\x1b[1;33m|  73 de SysOp!    |\n' +
+      '\x1b[1;34m+------------------+\x1b[0m\n',
   ),
 };
 
@@ -325,6 +325,36 @@ export class MockTransport implements BbsTransport {
   private nextMediaId = 2;
   private motd = 'Bienvenidos a ZephCore BBS!';
   private nodeName = 'V43-Repeater';
+
+  private room = [
+    { ts: 1767225000, author: 'EA5RCA', text: '¿Alguien en el collado esta tarde?' },
+    { ts: 1767225600, author: 'EA3ZEP', text: 'Subo a las seis con la antena nueva.' },
+    { ts: 1767226200, author: 'SysOp', text: 'Os escucho desde el repetidor. 73.' },
+  ];
+  private triviaIndex = -1;
+  private triviaActive = false;
+  private triviaStreak = 0;
+
+  private doorTrivia(arg: string): string {
+    const bank = [
+      { q: '¿Qué significa QTH?', a: 'Ubicación', b: 'Potencia', c: 'Antena', ok: 'a' },
+      { q: '¿Qué modulación usa LoRa?', a: 'FM', b: 'Chirp', c: 'AM', ok: 'b' },
+    ];
+    if (!this.triviaActive || !arg) {
+      this.triviaActive = true;
+      this.triviaIndex = (this.triviaIndex + 1) % bank.length;
+      const q = bank[this.triviaIndex]!;
+      return `${q.q} a)${q.a} b)${q.b} c)${q.c} (/trivia a|b|c)`;
+    }
+    this.triviaActive = false;
+    const { ok } = bank[this.triviaIndex]!;
+    if (arg.toLowerCase() !== ok) {
+      this.triviaStreak = 0;
+      return `Fallo (${ok})`;
+    }
+    this.doorsScore += 5;
+    return `Correcto! +5pts! (racha:${++this.triviaStreak})`;
+  }
 
   private readonly mailPaging: boolean;
   /** Board posts per reply; the firmware sends 2. Unlimited by default. */
@@ -517,7 +547,7 @@ export class MockTransport implements BbsTransport {
           true,
           seq,
           '1/1',
-          `v=1;lang=en;acc=${this.access};mail=${unread};turn=${turns};b=${this.boards.length};n=${this.nodeName};m=${this.motd}`,
+          `v=1;lang=en;acc=${this.access};mail=${unread};turn=${turns};b=${this.boards.length};rm=open;rmpk=5a5a5a5a0001;n=${this.profile.nick};m=${this.motd}`,
         );
         break;
       }
@@ -577,7 +607,8 @@ export class MockTransport implements BbsTransport {
             ? `SysOp:1360|EA3ZEP:1240|${this.profile.nick}:1200`
             : kind === 'ck' || kind === 'checkers'
               ? `EA3ZEP:1310|SysOp:1230|${this.profile.nick}:1200`
-              : `DemoUser:${this.doorsScore}|SysOp:120|EA3ZEP:85`;
+              : [['DemoUser', this.doorsScore], ['SysOp', 120], ['EA3ZEP', 85]]
+                .sort((a, b) => Number(b[1]) - Number(a[1])).map((row) => row.join(':')).join('|');
           this.emitReply(true, seq, '1/1', payload);
         } else if (what === 'users') {
           this.emitReply(true, seq, '1/1', 'SysOp:s|EA3ZEP:-');
@@ -594,6 +625,8 @@ export class MockTransport implements BbsTransport {
           const payload = this.wall.slice(start, start + pageSize)
             .map(({ id, author, text }) => `${id}@${author}:${text}`).join('|');
           this.emitReply(true, seq, `${page}/${totalPages}`, payload);
+        } else if (what === 'rooms') {
+          this.emitReply(true, seq, '1/1', 'L5a5a5a5a0001:Sala del collado:0:0|R5a5a5a5a0002:Sala Montseny:540:2');
         } else if (what === 'polls') {
           const { id, question, options } = this.poll;
           const results = options.map(({ label, votes }, i) => `${i + 1}=${label}(${votes})`).join(',');
@@ -664,6 +697,35 @@ export class MockTransport implements BbsTransport {
           const id = this.wall[0]!.id + 1;
           this.wall.unshift({ id, author: this.profile.nick, text });
           this.emitReply(true, seq, '1/1', `id=${id}`);
+        }
+        break;
+      }
+
+      case 'ROOM_INFO':
+        this.emitReply(true, seq, '1/1', `on=1;acc=open;rd=1;wr=1;n=Sala del collado;pk=5a5a5a5a0001;cnt=${this.room.length};cl=3`);
+        break;
+
+      case 'ROOM_AUTH':
+        this.emitReply(true, seq, '1/1', 'authed=1');
+        break;
+
+      case 'ROOM_READ': {
+        // Newest first, two per page, as the node lists them.
+        const total = Math.max(1, Math.ceil(this.room.length / 2));
+        const page = Math.max(1, Number(parts[2]) || 1);
+        const items = [...this.room].reverse().slice((page - 1) * 2, page * 2);
+        this.emitReply(true, seq, `${page}/${total}`, items.map((m) => `${m.ts}@${m.author}:${m.text}`).join('|'));
+        break;
+      }
+
+      case 'ROOM_POST': {
+        const text = parts.slice(2).join(':').trim();
+        if (!text) {
+          this.emitReply(false, seq, '0/0', 'BAD_TEXT');
+        } else {
+          const ts = this.room.at(-1)!.ts + 60;
+          this.room.push({ ts, author: this.profile.nick, text });
+          this.emitReply(true, seq, '1/1', `ts=${ts}`);
         }
         break;
       }
@@ -842,7 +904,7 @@ export class MockTransport implements BbsTransport {
       case 'DOOR': {
         const game = (parts[2] ?? '').toLowerCase();
         const arg = (parts[3] ?? '').trim();
-        const reply = game === 'wordle' ? this.doorWordle(arg) : game === 'hangman' ? this.doorHangman(arg) : game === 'bj' ? this.doorBlackjack(arg) : null;
+        const reply = game === 'wordle' ? this.doorWordle(arg) : game === 'hangman' ? this.doorHangman(arg) : game === 'bj' ? this.doorBlackjack(arg) : game === 'trivia' ? this.doorTrivia(arg) : null;
         if (reply === null) this.emitReply(false, seq, '0/0', 'BAD_DOOR');
         else this.emitReply(true, seq, '1/1', reply);
         break;

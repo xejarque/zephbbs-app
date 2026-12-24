@@ -27,10 +27,10 @@ import { BbsReplyTimeout, type BbsTransport } from './transport.ts';
 export const PASS_MAX_LENGTH = 16;
 
 const passRefusals: Record<string, string> = {
-  AUTH_REQ: 'Iniciá sesión para continuar.',
+  AUTH_REQ: 'Inicia sesión para continuar.',
   BAD_PASS: 'Contraseña incorrecta.',
   BANNED: 'Tu indicativo está bloqueado en esta BBS.',
-  RATE_LIMIT: 'Demasiados intentos fallidos. Esperá unos minutos antes de reintentar.',
+  RATE_LIMIT: 'Demasiados intentos fallidos. Espera unos minutos antes de reintentar.',
 };
 
 /** Refusals of the private-BBS PASS frame, in Spanish and without the password. */
@@ -81,7 +81,7 @@ export type BbsMediaErrorCode =
   | 'OTHER';
 
 const mediaRefusals: Record<BbsMediaErrorCode, string> = {
-  BUSY: 'Otro usuario está subiendo un archivo. Probá de nuevo en un minuto.',
+  BUSY: 'Otro usuario está subiendo un archivo. Prueba de nuevo en un minuto.',
   FULL: 'La BBS no tiene sitio para más archivos.',
   IO_ERR: 'La BBS no pudo leer o escribir el archivo.',
   INCOMPLETE: 'La BBS no recibió todos los trozos del archivo.',
@@ -91,8 +91,8 @@ const mediaRefusals: Record<BbsMediaErrorCode, string> = {
   FORBIDDEN: 'Ese archivo es de otro usuario.',
   NOT_FOUND: 'Ese archivo ya no está en la BBS.',
   READ_ONLY: 'Esta BBS no admite subir archivos.',
-  AUTH_REQ: 'Iniciá sesión para subir archivos.',
-  RATE_LIMIT: 'Demasiadas peticiones seguidas. Esperá unos segundos.',
+  AUTH_REQ: 'Inicia sesión para subir archivos.',
+  RATE_LIMIT: 'Demasiadas peticiones seguidas. Espera unos segundos.',
   BANNED: 'Tu indicativo está bloqueado en esta BBS.',
   BAD_SIZE: 'La BBS anunció un tamaño de archivo que no se corresponde con sus trozos.',
   BAD_KIND: 'La BBS anunció un tipo de archivo que esta app no conoce.',
@@ -131,7 +131,8 @@ export interface BbsHelloInfo {
   unreadMail: number;
   pendingTurns: number;
   boardsCount: number;
-  nodeName: string;
+  /** The caller's own handle on this BBS; the station's name comes in NODE. */
+  handle: string;
   motd: string;
 }
 
@@ -220,6 +221,8 @@ export interface BbsHofEntry {
 export interface BbsFeedsSnapshot {
   weather: {
     valid: boolean;
+    /** The node could not refresh it lately. */
+    old: boolean;
     tempTenthsC: number;
     humidity: number;
     windTenthsKmh: number;
@@ -228,6 +231,7 @@ export interface BbsFeedsSnapshot {
   };
   solar: {
     valid: boolean;
+    old: boolean;
     sfi: number;
     sunspots: number;
     aIndex: number;
@@ -422,6 +426,11 @@ export class BbsClient {
     });
   }
 
+  /** A command whose refusal throws "CMD failed: CODE". */
+  request(cmd: string, args?: string): Promise<B1Response> {
+    return this.requireOk(cmd, args);
+  }
+
   private async requireOk(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     const res = await this.sendCommand(cmd, args, sendLine);
     if (!res.ok) {
@@ -440,7 +449,7 @@ export class BbsClient {
       unreadMail: Number(kv.mail ?? 0),
       pendingTurns: Number(kv.turn ?? 0),
       boardsCount: Number(kv.b ?? 0),
-      nodeName: kv.n ?? 'ZephBBS',
+      handle: kv.n ?? '',
       motd: kv.m ?? '',
     };
   }
@@ -466,7 +475,7 @@ export class BbsClient {
    */
   async pass(password: string): Promise<void> {
     if (password.length === 0) {
-      throw new RangeError('Escribí la contraseña de la BBS.');
+      throw new RangeError('Escribe la contraseña de la BBS.');
     }
     if (password.length > PASS_MAX_LENGTH) {
       throw new RangeError(`La contraseña no puede superar los ${PASS_MAX_LENGTH} caracteres.`);
@@ -653,7 +662,7 @@ export class BbsClient {
           if (!probe) this.deleteReplyUncertain = true;
           reject(new Error(probe
             ? 'La BBS no respondió a la consulta SysOp.'
-            : 'La BBS no confirmó el borrado. Actualizá el tablón para comprobarlo.'));
+            : 'La BBS no confirmó el borrado. Actualiza el tablón para comprobarlo.'));
         };
         const off = transport.onLine((line) => {
           if (!isSysOpReply(line, probe)) return;
@@ -668,20 +677,26 @@ export class BbsClient {
     }
   }
 
-  async deleteBoardPost(boardId: number, postId: number, sendLine?: BbsTransport['sendLine']): Promise<void> {
+  async deleteBoardPost(
+    boardId: number,
+    postId: number,
+    sendLine?: BbsTransport['sendLine'],
+    // The BBS modem carries @B1: frames only, so nobody can delete as SysOp through it.
+    { asSysOp = true } = {},
+  ): Promise<void> {
     if (!Number.isInteger(boardId) || boardId < 1 || boardId > 255 ||
         !Number.isInteger(postId) || postId < 1 || postId > 0xffffffff) {
       throw new RangeError('Identificador de tablón o publicación inválido.');
     }
     if (this.deletingPost) throw new Error('Ya hay un borrado en curso.');
     if (this.deleteReplyUncertain) {
-      throw new Error('Actualizá el tablón y reconectá antes de intentar otro borrado.');
+      throw new Error('Actualiza el tablón y reconecta antes de intentar otro borrado.');
     }
     this.deletingPost = true;
     try {
-      if (!await this.isSysOp(sendLine)) {
+      if (!asSysOp || !await this.isSysOp(sendLine)) {
         const response = await this.sendCommand('POST_DEL', boardId + ':' + postId, sendLine);
-        if (!response.ok || response.payload !== 'deleted') throw new Error('La BBS no confirmó el borrado de tu publicación.');
+        if (!response.ok || response.payload !== 'deleted') throw new Error('La BBS no confirmó el borrado: solo puedes borrar tus publicaciones.');
         return;
       }
       const reply = await this.requestSysOp(`/sys del ${boardId} ${postId}`, sendLine);
@@ -786,7 +801,7 @@ export class BbsClient {
   private validatedMove(kind: 'c' | 'k', known: BbsGameState, move: string): string {
     if (known.status !== 0) throw new BbsMoveError('game-over', 'La partida ya terminó.');
     if (known.turn !== known.mySide) {
-      throw new BbsMoveError('not-your-turn', 'No es tu turno. Actualizá la partida por si el rival ya movió.');
+      throw new BbsMoveError('not-your-turn', 'No es tu turno. Actualiza la partida por si el rival ya movió.');
     }
     const position =
       kind === 'c' ? parseChessFen(known.fenOrBoard) : parseCheckersBoard(known.fenOrBoard, known.turn);
@@ -796,13 +811,13 @@ export class BbsClient {
     if (checked.reason === 'incomplete') {
       throw new BbsMoveError(
         'incomplete',
-        `Es una captura múltiple. Tocá la casilla final o escribí el camino completo: ${checked.options.join(' o ')}.`,
+        `Es una captura múltiple. Toca la casilla final o escribe el camino completo: ${checked.options.join(' o ')}.`,
       );
     }
     if (checked.reason === 'ambiguous') {
       throw new BbsMoveError(
         'ambiguous',
-        `Hay varias capturas con ese origen y destino. Escribí el camino completo: ${checked.options.join(' o ')}.`,
+        `Hay varias capturas con ese origen y destino. Escribe el camino completo: ${checked.options.join(' o ')}.`,
       );
     }
     throw new BbsMoveError('illegal', 'Jugada ilegal. No se envió para no gastar aire de la radio.');
@@ -812,7 +827,7 @@ export class BbsClient {
     await this.requireOk('GAME_RESIGN', `${kind === 'k' ? 'ck' : 'c'}:${id}`);
   }
 
-  async doorAction(game: 'wordle' | 'hangman' | 'bj', arg = ''): Promise<string> {
+  async doorAction(game: 'wordle' | 'hangman' | 'bj' | 'trivia', arg = ''): Promise<string> {
     const res = await this.requireOk('DOOR', `${game}:${arg}`);
     return res.payload;
   }
@@ -860,6 +875,7 @@ export class BbsClient {
     return {
       weather: {
         valid: wx.valid === '1',
+        old: wx.old === '1',
         tempTenthsC: Number(wx.t ?? 0),
         humidity: Number(wx.hum ?? 0),
         windTenthsKmh: Number(wx.wind ?? 0),
@@ -868,6 +884,7 @@ export class BbsClient {
       },
       solar: {
         valid: sol.valid === '1',
+        old: sol.old === '1',
         sfi: Number(sol.sfi ?? 0),
         sunspots: Number(sol.sn ?? 0),
         aIndex: Number(sol.a ?? 0),
@@ -1061,7 +1078,7 @@ export class BbsClient {
 
   private assertUploadable(kind: MediaKindName, bytes: Uint8Array): void {
     if (kind !== 'ansi' && kind !== 'img' && kind !== 'aud') {
-      throw new RangeError('Tipo de archivo desconocido: usá ansi, img o aud.');
+      throw new RangeError('Tipo de archivo desconocido: usa ansi, img o aud.');
     }
     if (bytes.length === 0) {
       throw new RangeError('El archivo no puede estar vacío.');

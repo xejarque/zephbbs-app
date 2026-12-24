@@ -1,48 +1,243 @@
 forma zephbbs
 
 axes
-  appearance = system | phosphor
+  look = phosphor | amber | ansi | micro | teletext | paper | synth
 
 theme
-  surface.card = -exact-secondary-grouped-background
-    when appearance=phosphor: crt.row
-  surface.fill = -exact-fill
-    when appearance=phosphor: crt.fill
-  ink.secondary = -exact-secondary-label
-    when appearance=phosphor: crt.muted
+  // the screen behind the panels
+  bbs.bg = #030d07  scheme=fixed
+    when look=amber: #0d0700
+    when look=ansi: #000074
+    when look=micro: #5142a4
+    when look=teletext: #000000
+    when look=paper: #f7f5ea
+    when look=synth: #120422
+  // its colour at the foot
+  bbs.horizon = #06190d  scheme=fixed
+    when look=amber: #1d1002
+    when look=ansi: #000074
+    when look=micro: #5142a4
+    when look=teletext: #000000
+    when look=paper: #f7f5ea
+    when look=synth: #4a0f5e
+  // a panel
+  bbs.surface = #07180d  scheme=fixed
+    when look=amber: #1a0f02
+    when look=ansi: #0000a8
+    when look=micro: #372a80
+    when look=teletext: #000000
+    when look=paper: #fffef8
+    when look=synth: #1d0a35
+  // a hovered row, a field
+  bbs.raise = #103019  scheme=fixed
+    when look=amber: #332006
+    when look=ansi: #0a2fd0
+    when look=micro: #4a3c9e
+    when look=teletext: #23232b
+    when look=paper: #dcebd6
+    when look=synth: #3a1665
+  // text
+  bbs.ink = #7dfca4  scheme=fixed pair=bbs.surface
+    when look=amber: #ffb733
+    when look=ansi: #e8ecff
+    when look=micro: #cbc4ff
+    when look=teletext: #ffffff
+    when look=paper: #1d2b21
+    when look=synth: #f1d8ff
+  // titles and values
+  bbs.hi = #dcffe6  scheme=fixed pair=bbs.surface
+    when look=amber: #ffe9bd
+    when look=ansi: #ffffff
+    when look=micro: #ffffff
+    when look=teletext: #ffff00
+    when look=paper: #07160c
+    when look=synth: #ffffff
+  // secondary text
+  bbs.dim = #62bd80  scheme=fixed pair=bbs.surface
+    when look=amber: #cc953c
+    when look=ansi: #b3c0ff
+    when look=micro: #d2cbff
+    when look=teletext: #4fe6e6
+    when look=paper: #4a5c4f
+    when look=synth: #c6a3e4
+  // borders
+  bbs.line = #24743f  scheme=fixed
+    when look=amber: #8a5f10
+    when look=ansi: #54e0ff
+    when look=micro: #a79dff
+    when look=teletext: #4763ff
+    when look=paper: #789880
+    when look=synth: #9450f0
+  // the chosen item
+  bbs.sel = #3dff7a  scheme=fixed
+    when look=amber: #ffb000
+    when look=ansi: #00c4c4
+    when look=micro: #a79dff
+    when look=teletext: #ffff00
+    when look=paper: #1c6438
+    when look=synth: #ff5cc8
+  bbs.selink = #03110a  scheme=fixed pair=bbs.sel
+    when look=amber: #170c00
+    when look=ansi: #00002b
+    when look=micro: #1d1250
+    when look=teletext: #000000
+    when look=paper: #ffffff
+    when look=synth: #1a0420
+  // title bar and tabs
+  bbs.bar = #0d3319  scheme=fixed
+    when look=amber: #3b2505
+    when look=ansi: #c4c4c4
+    when look=micro: #2a1f68
+    when look=teletext: #0000c8
+    when look=paper: #1c6438
+    when look=synth: #34105c
+  bbs.barink = #dcffe6  scheme=fixed pair=bbs.bar
+    when look=amber: #ffe9bd
+    when look=ansi: #00002b
+    when look=micro: #ffffff
+    when look=teletext: #ffff00
+    when look=paper: #ffffff
+    when look=synth: #7df9ff
+  // headings
+  bbs.accent = #ffb84d  scheme=fixed pair=bbs.surface
+    when look=amber: #ffe066
+    when look=ansi: #ffff55
+    when look=micro: #f4e685
+    when look=teletext: #00ff00
+    when look=paper: #a03020
+    when look=synth: #ff8ade
+  // keyboard hints and links
+  bbs.key = #7fd4ff  scheme=fixed pair=bbs.surface
+    when look=amber: #ff9f73
+    when look=ansi: #5dff5d
+    when look=micro: #92ecd0
+    when look=teletext: #ff86ff
+    when look=paper: #1b4fa0
+    when look=synth: #5ef2ff
+  bbs.ok = #3dff7a  scheme=fixed pair=bbs.surface
+    when look=amber: #d6e05a
+    when look=ansi: #5dff5d
+    when look=micro: #a4ec9f
+    when look=teletext: #00ff00
+    when look=paper: #1c6438
+    when look=synth: #6bffb8
+  bbs.warn = #ffd166  scheme=fixed pair=bbs.surface
+    when look=amber: #ffd866
+    when look=ansi: #ffff55
+    when look=micro: #f4e685
+    when look=teletext: #ffff00
+    when look=paper: #7a5200
+    when look=synth: #ffe66d
+  bbs.err = #ff8f8f  scheme=fixed pair=bbs.surface
+    when look=amber: #ff8f7a
+    when look=ansi: #ffb0a8
+    when look=micro: #ffb6ab
+    when look=teletext: #ff7a70
+    when look=paper: #b3261e
+    when look=synth: #ff96a5
+  // the hard shadow of a panel
+  bbs.shade = rgba(0, 0, 0, 0.75)  scheme=fixed
+    when look=ansi: #000000
+    when look=micro: rgba(29, 18, 80, 0.55)
+    when look=teletext: transparent
+    when look=paper: rgba(40, 70, 50, 0.22)
+    when look=synth: rgba(255, 92, 200, 0.28)
+  // CRT scanlines
+  bbs.scan = rgba(0, 0, 0, 0.18)  scheme=fixed
+    when look=ansi: rgba(0, 0, 0, 0.12)
+    when look=micro: rgba(0, 0, 0, 0.13)
+    when look=teletext: rgba(0, 0, 0, 0.16)
+    when look=paper: transparent
+    when look=synth: rgba(0, 0, 0, 0.16)
+  // phosphor glow
+  bbs.halo = rgba(61, 255, 122, 0.55)  scheme=fixed
+    when look=amber: rgba(255, 176, 0, 0.55)
+    when look=ansi: rgba(84, 224, 255, 0.35)
+    when look=micro: rgba(167, 157, 255, 0.4)
+    when look=teletext: transparent
+    when look=paper: transparent
+    when look=synth: rgba(255, 92, 200, 0.65)
+  // the stripes of fan-fold paper
+  bbs.band = transparent  scheme=fixed
+    when look=paper: #dfeeda
 
-  crt.page = #080f0b  scheme=fixed
-  crt.bar = #102017  scheme=fixed
-  crt.row = #14281b  scheme=fixed
-  crt.fill = #223b2a  scheme=fixed
-  crt.ink = #cdf6d7  scheme=fixed pair=crt.row
-  crt.muted = #98ba9f  scheme=fixed pair=crt.row
-  crt.line = #31593d  scheme=fixed
-  crt.surface = #0b1810  scheme=fixed
-  crt.border = #537f5d  scheme=fixed
-  crt.grid = #152c1c  scheme=fixed
-  crt.glow = #173323  scheme=fixed
-  crt.signal = #a2ffb7  scheme=fixed pair=crt.surface
-  crt.channel = #ffd28b  scheme=fixed pair=crt.surface
+  // The menu: its ground, each entry (the colour of its text, and its block when chosen), the ink on that block
+  bbs.tabbar = #0d3319  scheme=fixed
+    when look=amber: #3b2505
+    when look=ansi: #c4c4c4
+    when look=micro: #2a1f68
+    when look=teletext: #000000
+    when look=paper: #1c6438
+    when look=synth: #1d0a35
+  bbs.tab1 = #7dfca4  scheme=fixed pair=bbs.tabbar
+    when look=amber: #ffb733
+    when look=ansi: #00002b
+    when look=micro: #ffffff
+    when look=teletext: #ff6a5c
+    when look=paper: #ffffff
+    when look=synth: #ff8ade
+  bbs.tab2 = #7dfca4  scheme=fixed pair=bbs.tabbar
+    when look=amber: #ffb733
+    when look=ansi: #00002b
+    when look=micro: #ffffff
+    when look=teletext: #00ff00
+    when look=paper: #ffffff
+    when look=synth: #7df9ff
+  bbs.tab3 = #7dfca4  scheme=fixed pair=bbs.tabbar
+    when look=amber: #ffb733
+    when look=ansi: #00002b
+    when look=micro: #ffffff
+    when look=teletext: #ffff00
+    when look=paper: #ffffff
+    when look=synth: #ffe66d
+  bbs.tab4 = #7dfca4  scheme=fixed pair=bbs.tabbar
+    when look=amber: #ffb733
+    when look=ansi: #00002b
+    when look=micro: #ffffff
+    when look=teletext: #00ffff
+    when look=paper: #ffffff
+    when look=synth: #6bffb8
+  bbs.tab5 = #7dfca4  scheme=fixed pair=bbs.tabbar
+    when look=amber: #ffb733
+    when look=ansi: #00002b
+    when look=micro: #ffffff
+    when look=teletext: #ff86ff
+    when look=paper: #ffffff
+    when look=synth: #c9a2ff
+  bbs.tabink = #03110a  scheme=fixed
+    when look=amber: #170c00
+    when look=ansi: #ffffff
+    when look=micro: #1d1250
+    when look=teletext: #000000
+    when look=paper: #1c6438
+    when look=synth: #1a0420
 
-  // Game content has its own palette, including warmer wood and felt.
-  woodLight = light-dark(#f0d9b5, #cdb68f)
-  woodDark = light-dark(#a77a58, #9a7250)
-  squareInk = light-dark(#3b2a18, #2e2012)
-  woodFrame = light-dark(#6b4a2b, #4a3220)
-  lastMoveTint = light-dark(rgba(255, 221, 51, 0.42), rgba(255, 221, 51, 0.34))
-  pickedTint = light-dark(rgba(46, 160, 67, 0.55), rgba(46, 160, 67, 0.55))
-  moveDot = light-dark(rgba(20, 20, 20, 0.28), rgba(20, 20, 20, 0.34))
-  checkGlow = light-dark(rgba(220, 38, 38, 0.95), rgba(239, 68, 68, 0.95))
-  onTone = light-dark(#ffffff, #ffffff)
-  toneTurn = light-dark(#0b57d0, #0b57d0)
-  toneWin = light-dark(#1a7f37, #1a7f37)
-  toneLose = light-dark(#cf222e, #cf222e)
-  toneCheck = light-dark(#a34200, #a34200)
-  toneWait = light-dark(#57606a, #57606a)
-  tileHit = light-dark(#4a7d45, #4a7d45)
-  tileNear = light-dark(#8f7508, #8f7508)
-  tileMiss = light-dark(#6b6f71, #3a3a3c)
-  feltGreen = light-dark(#1f6b45, #174f34)
-  feltEdge = light-dark(#134a30, #0f3523)
-  chalk = light-dark(#f5f1e6, #f5f1e6)
+  // A panel: a thin frame, doubled in the DOS look, and a hard shadow.
+  bbs.panel: box-shadow = 6px 6px 0 bbs.shade
+    when look=ansi: inset 0 0 0 3px bbs.surface, inset 0 0 0 4px bbs.line, 8px 8px 0 bbs.shade
+    when look=teletext: none
+    when look=paper: 3px 3px 0 bbs.shade
+  bbs.frame: length = 2px
+    when look=ansi: 1px
+    when look=paper: 1px
+
+  // Game pieces and boards keep their own colours in every look.
+  woodLight = #cdb68f  scheme=fixed
+  woodDark = #9a7250  scheme=fixed
+  squareInk = #2e2012  scheme=fixed
+  woodFrame = #4a3220  scheme=fixed
+  lastMoveTint = rgba(255, 221, 51, 0.34)  scheme=fixed
+  pickedTint = rgba(46, 160, 67, 0.55)  scheme=fixed
+  moveDot = rgba(20, 20, 20, 0.34)  scheme=fixed
+  checkGlow = rgba(239, 68, 68, 0.95)  scheme=fixed
+  onTone = #ffffff  scheme=fixed
+  toneWin = #1a7f37  scheme=fixed
+  toneLose = #cf222e  scheme=fixed
+  toneCheck = #a34200  scheme=fixed
+  toneWait = #57606a  scheme=fixed
+  tileHit = #4a7d45  scheme=fixed
+  tileNear = #8f7508  scheme=fixed
+  tileMiss = #3a3a3c  scheme=fixed
+  feltGreen = #174f34  scheme=fixed
+  feltEdge = #0f3523  scheme=fixed
+  chalk = #f5f1e6  scheme=fixed

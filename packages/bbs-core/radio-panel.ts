@@ -57,15 +57,15 @@ export class RadioPanel implements FrameLink {
   }
 
   async run(id: string, operation: string, draft: string, names: Map<string, string>) {
-    if (this.busy || !this.nodes.has(id)) throw new Error('Volvé a elegir el contacto.');
+    if (this.busy || !this.nodes.has(id)) throw new Error('Vuelve a elegir el contacto.');
     this.busy = true;
     try {
       if (operation === 'send' || operation === 'read') {
-        if (this.room !== id) throw new Error('Entrá en la sala primero.');
+        if (this.room !== id) throw new Error('Entra en la sala primero.');
         if (operation === 'send') {
           const text = utf8Encode(draft.trim());
           if (!this.writable) throw new Error('Sala de solo lectura.');
-          if (!text.length || text.length > 140) throw new Error('Usá entre 1 y 140 bytes.');
+          if (!text.length || text.length > 140) throw new Error('Usa entre 1 y 140 bytes.');
           this.lastTime = Math.max(this.lastTime + 1, Math.floor(Date.now() / 1000));
           const frame = new Uint8Array(13 + text.length);
           frame[0] = 2;

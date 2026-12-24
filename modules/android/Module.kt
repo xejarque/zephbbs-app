@@ -75,7 +75,7 @@ internal fun matchingLine(text: String, seq: Int): String? {
     if (start < 0) return null
     val line = text.substring(start)
     val fields = line.split(':')
-    if (fields.size < 4 || (fields[1] != "OK" && fields[1] != "ERR") || fields[2] != seq.toString()) return null
+    if (fields.size < 4 || (fields[1] != "OK" && fields[1] != "ERR" && fields[1] != "PART") || fields[2] != seq.toString()) return null
     return line
 }
 
@@ -147,8 +147,25 @@ class Module : ExactModule() {
         fun matchesContact(selected: String) = expectedContactPk == null || expectedContactPk == selected
         var armed = false
         var written = false
-        var response: String? = null
+        var response: List<String>? = null
         var timer: Runnable? = null
+        private val parts = sortedMapOf<Int, String>()
+        private var partCount = 0
+
+        /**
+         * The whole reply once `line` completes it. A long one comes as
+         * "@B1:PART:<seq>:<i>/<n>:<chunk>" frames, in any order; `more` runs for each that leaves others to come.
+         */
+        fun collect(line: String, more: () -> Unit): List<String>? {
+            if (!line.startsWith("@B1:PART:")) return listOf(line)
+            val (index, count) = line.split(':')[3].split('/').mapNotNull { it.toIntOrNull() }
+                .takeIf { it.size == 2 } ?: return null
+            if (count !in 1..6 || index !in 1..count || (parts.isNotEmpty() && partCount != count)) return null
+            partCount = count
+            if (parts.putIfAbsent(index, line) != null) return null
+            if (parts.size < count) { more(); return null }
+            return parts.values.toList()
+        }
     }
     private class Link(val id: Long, var opening: ExactReply?) {
         var chooser: BleChooser? = null
@@ -188,7 +205,7 @@ class Module : ExactModule() {
             compareBy<Map.Entry<String, String>> { !bbsName.containsMatchIn(it.value) }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.value },
         )?.forEach { contacts.put(JSONObject().put("pkHex", it.key).put("name", it.value)) }
-        return JSONObject().put("supported", supported()).put("connected", l?.connected == true)
+        return JSONObject().put("supported", supported()).put("multipart", true).put("connected", l?.connected == true)
             .put("connectionId", if (l?.connected == true) l.id else 0L)
             .put("mode", if (l?.isNus == true) "ble-nus" else "ble-modem")
             .put("deviceName", l?.name.orEmpty())
@@ -274,7 +291,7 @@ class Module : ExactModule() {
             it.isFinishing || it.isDestroyed || it.window?.decorView?.isShown != true
         }
         if (screen == null) {
-            reply.fail("Abrí la aplicación para conectar el Companion.")
+            reply.fail("Abre la aplicación para conectar el Companion.")
             return
         }
         // A new connect takes the link over, as the web bridge's `connectBle` does: the
@@ -307,7 +324,7 @@ class Module : ExactModule() {
     private fun choose(l: Link, chooser: BleChooser) {
         if (link !== l || !chooser.isAdded) return
         try {
-            if (adapter?.isEnabled != true) { down(l, "Activá Bluetooth antes de conectar el Companion."); return }
+            if (adapter?.isEnabled != true) { down(l, "Activa Bluetooth antes de conectar el Companion."); return }
             val cd = chooser.activity.getSystemService(CompanionDeviceManager::class.java)
                 ?: error("CompanionDeviceManager")
             val request = AssociationRequest.Builder().setSingleDevice(false)
@@ -637,8 +654,8 @@ class Module : ExactModule() {
             if (expected !is String || expected != recipient) { reply.fail(contactChanged); return }
             expected
         } else null
-        if (l.syncing) { reply.fail("Esperá a que termine la sincronización de contactos."); return }
-        if (recipient !in l.contacts) { reply.fail("Elegí primero el contacto del repetidor BBS."); return }
+        if (l.syncing) { reply.fail("Espera a que termine la sincronización de contactos."); return }
+        if (recipient !in l.contacts) { reply.fail("Elige primero el contacto del repetidor BBS."); return }
         // The app names the session it built this request for; a request from a link that has
         // already ended must not reach this one. An absent id is not a claim about this link.
         val supplied = request.opt("connectionId")
@@ -705,16 +722,23 @@ class Module : ExactModule() {
                 "SysOp OK.", "Post failed (invalid board or full).", "Error al publicar (tablero lleno o invalido)." -> false
                 else -> reply in sysOpDeleteReplies
             }
-            reply.takeIf { matches }
-        } else if (sender == s.expectedContactPk) matchingLine(text, s.seq) else return
+            reply.takeIf { matches }?.let { listOf(it) }
+        } else if (sender == s.expectedContactPk) matchingLine(text, s.seq)?.let { line ->
+            s.collect(line) {
+                cancel(s.timer)
+                s.timer = timer(s.timeout) { expire(l, s) }
+            }
+        } else return
         resolveSend(l, s)
     }
     private fun resolveSend(l: Link, s: Send) {
-        val line = s.response?.takeIf { s.written } ?: return
+        val lines = s.response?.takeIf { s.written } ?: return
         cancel(s.timer)
         if (link !== l || l.sending !== s) return
         l.sending = null
-        s.reply.send(JSONObject().put("ok", true).put("line", line))
+        val answer = JSONObject().put("ok", true).put("line", lines.first())
+        if (lines.size > 1) answer.put("lines", JSONArray(lines))
+        s.reply.send(answer)
         sendNext(l)
     }
 

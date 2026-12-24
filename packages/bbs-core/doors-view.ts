@@ -2,6 +2,62 @@
 // respuestas de texto del firmware (BbsDoors.cpp). El nodo solo contesta una línea por jugada:
 // la app recuerda lo que hace falta para dibujar la partida (intentos, letras probadas, totales).
 
+// ---------------------------------------------------------------------------------------------
+// Trivia: the question comes in one line, "¿…? a)X b)Y c)Z (/trivia a|b|c)"
+// ---------------------------------------------------------------------------------------------
+
+export interface TriviaSession {
+  status: DoorStatus;
+  question: string;
+  options: { id: string; label: string }[];
+  picked: string;
+  answer: string;
+  points: number;
+  streak: number;
+}
+
+export const newTriviaSession = (): TriviaSession =>
+  ({ status: 'idle', question: '', options: [], picked: '', answer: '', points: 0, streak: 0 });
+
+export function applyTriviaReply(s: TriviaSession, sent: string, reply: string): void {
+  const asked = /^(.*?) a\)(.*?) b\)(.*?) c\)(.*?)(?: \(\/trivia.*)?$/.exec(reply);
+  if (asked) {
+    s.status = 'playing';
+    s.question = asked[1]!;
+    s.options = ['a', 'b', 'c'].map((id, i) => ({ id, label: asked[i + 2]! }));
+    s.picked = '';
+    s.answer = '';
+    return;
+  }
+  const wrong = /^(?:Fallo|Wrong) \(([abc])\)/.exec(reply);
+  if (!wrong && !/^Correct/.test(reply)) return;
+  s.picked = sent.toLowerCase();
+  s.answer = wrong?.[1] ?? s.picked;
+  s.status = wrong ? 'lost' : 'won';
+  s.points = Number(/\+(\d+)\s?pts/.exec(reply)?.[1] ?? 0);
+  s.streak = Number(/racha:(\d+)/.exec(reply)?.[1] ?? 0);
+}
+
+export interface TriviaView {
+  status: DoorStatus;
+  question: string;
+  options: { id: string; label: string; state: KeyState }[];
+  message: string;
+}
+
+export function triviaView(s: TriviaSession): TriviaView {
+  const options = s.options.map(({ id, label }) => ({
+    id,
+    label,
+    state: (s.answer === '' ? 'free' : id === s.answer ? 'hit' : id === s.picked ? 'miss' : 'free') as KeyState,
+  }));
+  const message = s.status === 'idle' ? 'Preguntas de radio, 5 puntos por acierto.'
+    : s.status === 'playing' ? 'Elige una respuesta.'
+    : s.status === 'won' ? `¡Correcto! +${s.points} puntos · racha de ${s.streak}`
+    : `Era la ${s.answer.toUpperCase()}. La racha vuelve a cero.`;
+  return { status: s.status, question: s.question, options, message };
+}
+
 export type KeyState = 'hit' | 'near' | 'miss' | 'free';
 export type TileState = 'hit' | 'near' | 'miss' | 'draft' | 'empty';
 export type DoorStatus = 'idle' | 'playing' | 'won' | 'lost';

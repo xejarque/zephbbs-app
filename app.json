@@ -1,4 +1,13 @@
 {
+  "host": {
+    "web": {},
+    "android": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  },
   "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "ZephBBS",
   "short_name": "ZephBBS",
@@ -9,13 +18,5 @@
   "app": {
     "id": "com.zephcore.zephbbs",
     "name": "ZephBBS"
-  },
-  "host": {
-    "web": {}
-  },
-  "deploy": {
-    "store": {
-      "web": "0"
-    }
   }
 }

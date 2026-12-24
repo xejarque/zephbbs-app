@@ -35,7 +35,7 @@ export class BbsCommunityError extends Error {
 }
 
 const errors: Record<string, string> = {
-  AUTH_REQ: 'Iniciá sesión para continuar.',
+  AUTH_REQ: 'Inicia sesión para continuar.',
   BAD_ARG: 'La BBS no aceptó los datos enviados.',
   BAD_LANG: 'La BBS no admite ese idioma.',
   DUP_OR_CLOSED: 'Ya votaste o la encuesta está cerrada.',
@@ -79,7 +79,7 @@ export class BbsCommunity {
 
   async postWall(text: string): Promise<number> {
     const message = text.trim();
-    if (!message) throw new RangeError('Escribí un mensaje antes de publicar.');
+    if (!message) throw new RangeError('Escribe un mensaje antes de publicar.');
     const reply = await this.request('WALL_POST', message);
     const id = Number(parseKv(reply.payload).id);
     if (!positiveInteger(id)) throw invalidReply();
@@ -101,7 +101,7 @@ export class BbsCommunity {
 
   async vote(pollId: number, option: number): Promise<void> {
     if (!positiveInteger(pollId) || !positiveInteger(option, 255)) {
-      throw new RangeError('Elegí una opción válida antes de votar.');
+      throw new RangeError('Elige una opción válida antes de votar.');
     }
     await this.request('POLL_VOTE', `${pollId}:${option}`);
   }

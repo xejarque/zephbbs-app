@@ -3,9 +3,17 @@ import type { Answer, Result, Sources } from './app.contract.d.ts';
 import {
   BbsAuthError,
   BbsClient,
+  type BbsFeedsSnapshot,
   type BbsGameState,
   MEDIA_MAX_BYTES,
   MockTransport,
+  type StationMeter,
+  ansiArtLines,
+  formatUptime,
+  BbsRooms,
+  explainBbsError,
+  refusalCode,
+  stationMeters,
   NativeBleTransport,
   utf8Decode,
   utf8Encode,
@@ -13,6 +21,9 @@ import {
 import { mediaPreviewSource } from './packages/bbs-core/media-preview.ts';
 import { buildGameView } from './packages/bbs-core/game-view.ts';
 import {
+  applyTriviaReply,
+  newTriviaSession,
+  triviaView,
   applyBlackjackReply,
   applyHangmanReply,
   applyWordleReply,
@@ -47,7 +58,7 @@ function currentDemoClient(): BbsClient {
   return demoMode === 'private' ? demoPrivateClient : demoMode === 'mail' ? demoMailClient : demoClient;
 }
 
-const communityLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
+const communityLinkError = 'El enlace con la BBS no está listo. Reconecta y selecciona un contacto BBS.';
 
 // Non-display link status keys. The display copy lives in the Contract, so a
 // dropped live link stays distinguishable from the offline demo.
@@ -72,7 +83,7 @@ function communityError(err: unknown, fallback: string): string {
 let privateGate = false;
 let privateAuthenticated = false;
 
-const loginLinkError = 'El enlace con la BBS no está listo. Reconectá y seleccioná un contacto BBS.';
+const loginLinkError = 'El enlace con la BBS no está listo. Reconecta y selecciona un contacto BBS.';
 
 function resetLogin(): void {
   privateGate = false;
@@ -85,19 +96,20 @@ function noteAuthRefusal(err: unknown): void {
   if (code.includes('AUTH_REQ')) privateGate = true;
 }
 
-let lastDoorReply = 'Elegí un minijuego para empezar.';
+let lastDoorReply = 'Elige un minijuego para empezar.';
 // What the screens draw of a door game; the node only answers one line per move.
 let doorSessions = {
   wordle: newWordleSession(),
   hangman: newHangmanSession(),
   blackjack: newBlackjackSession(),
+  trivia: newTriviaSession(),
 };
 function resetDoorSessions(): void {
-  doorSessions = { wordle: newWordleSession(), hangman: newHangmanSession(), blackjack: newBlackjackSession() };
+  doorSessions = { wordle: newWordleSession(), hangman: newHangmanSession(), blackjack: newBlackjackSession(), trivia: newTriviaSession() };
 }
 let lastLinkError = '';
 let lastLinkInfo = '';
-const liveLinkError = 'Live BBS is unavailable. Reconnect and select a BBS contact before retrying.';
+const liveLinkError = 'La BBS no está disponible. Vuelve a conectar y elige una BBS de tus contactos.';
 
 type NativeBridgeArg = Parameters<Sources['bbsStatus']>[3];
 
@@ -138,8 +150,9 @@ function replaceLink(next: typeof link): void {
   resetLogin();
 }
 
-function createLiveLink(native: NonNullable<NativeBridgeArg>, connectionId: number | undefined): LiveLink {
+function createLiveLink(native: NonNullable<NativeBridgeArg>, connectionId: number | undefined, multipart: boolean): LiveLink {
   const transport = new NativeBleTransport({ timeoutMs: 15000 });
+  transport.singleReplyOnly = !multipart;
   const lifetime = new AbortController();
   const client = new BbsClient(transport, { timeoutMs: 45000, nextSequence: () => nextLiveSequence++ });
   transport.setConnected(true);
@@ -194,6 +207,12 @@ function isAuthReq(err: unknown): boolean {
  * succeeds, so that refusal opens the gate and leaves the screen empty instead of
  * failing the read.
  */
+/** A Lite node answers BAD_LIST or UNKNOWN_CMD to what it was built without: an empty section, not a failure. */
+function emptyIfMissing(err: unknown): never[] {
+  if (['BAD_LIST', 'UNKNOWN_CMD', 'BAD_FEED', 'NOT_FOUND'].includes(refusalCode(err))) return [];
+  throw err;
+}
+
 function guarded<T>(client: BbsClient, operation: () => Promise<T>, fallback: T): Promise<T> {
   return operation().catch((err: unknown) => {
     if (!isAuthReq(err)) throw err;
@@ -204,7 +223,7 @@ function guarded<T>(client: BbsClient, operation: () => Promise<T>, fallback: T)
 
 async function readyLink(native: NativeBridgeArg, expectedMailSession = ''): Promise<{
   client: BbsClient;
-  target?: { transport: NativeBleTransport; contactPk: string };
+  target?: { transport: NativeBleTransport; contactPk: string; modem: boolean };
 } | null> {
   const matches = (contact: string) => !expectedMailSession ||
     (!contactSelection && expectedMailSession === mailSessionKey(contact));
@@ -217,7 +236,7 @@ async function readyLink(native: NativeBridgeArg, expectedMailSession = ''): Pro
     if (isCurrentLiveLink(current, snap) && !snap.syncingContacts) {
       const contactPk = snap.selectedContactPk;
       if (contactPk && matches(contactPk)) {
-        return { client: current.client, target: { transport: current.transport, contactPk } };
+        return { client: current.client, target: { transport: current.transport, contactPk, modem: snap.mode === 'ble-modem' } };
       }
     }
   } catch {
@@ -236,6 +255,8 @@ interface NativeBleSnapshot {
   connectionId?: number;
   mode?: string;
   deviceName?: string;
+  /** The bridge returns every frame of a long reply. */
+  multipart?: boolean;
   selectedContactPk?: string;
   selectedContactName?: string;
   syncingContacts?: boolean;
@@ -282,7 +303,7 @@ const sources: Sources = {
   },
   radioAction: async ([id, operation, draft, session]) => {
     const current = link;
-    const result = { id, session, sent: false, text: 'Volvé a conectar el Companion por NUS.' };
+    const result = { id, session, sent: false, text: 'Vuelve a conectar el Companion por NUS.' };
     if (!current || current === 'disconnected' || !current.radio || session !== String(mailSessionEpoch)) return result;
     try {
       const text = await current.radio.run(id, operation, draft, current.names ?? new Map());
@@ -326,10 +347,12 @@ const sources: Sources = {
       return {
         nodeName: 'Companion BLE',
         motd: liveLinkError,
+        meters: [],
+        handle: '',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
-        transportLabel: 'BLE Disconnected',
+        transportLabel: 'BLE desconectado',
         transportKey: LINK_DROPPED,
         inboxSession,
         demoMail,
@@ -353,10 +376,12 @@ const sources: Sources = {
 
     if (isBle && (syncingContacts || !hasBleTarget)) {
       return {
-        nodeName: bleSnap.deviceName || 'BLE Companion',
+        nodeName: bleSnap.deviceName || 'Companion BLE',
         motd: syncingContacts
           ? syncProgressText || 'Sincronizando la tabla de contactos del Companion…'
-          : 'Conectado por BLE. Elegí un contacto BBS para sincronizar.',
+          : 'Conectado por BLE. Elige un contacto BBS para sincronizar.',
+        meters: [],
+        handle: '',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
@@ -401,17 +426,24 @@ const sources: Sources = {
       if (info.access === 'private') privateGate = true;
       privateAuthenticated = client.authenticated;
       let telemetryLine = 'Simulador de demostración sin conexión';
+      let meters: StationMeter[] = [];
+      // HELLO names the caller, not the station: its name comes in NODE.
+      let nodeName = selectedContactName || bleSnap.deviceName || 'BBS';
       try {
         const node = await client.nodeInfo();
-        telemetryLine = `${node.batteryMv} mV · SNR ${node.snrDb} dB · RSSI ${node.rssiDbm} dBm · ${node.neighbors} nbrs`;
+        telemetryLine = `${node.batteryMv} mV · SNR ${node.snrDb} dB · RSSI ${node.rssiDbm} dBm · ${node.neighbors} vecinos`;
+        meters = stationMeters(node);
+        if (node.name) nodeName = node.name;
       } catch {
         // Keep default telemetry string if NODE isn't supported yet
       }
 
       const bleTrace = await refreshBleTrace();
       return {
-        nodeName: info.nodeName,
+        nodeName,
+        handle: info.handle,
         motd: info.motd,
+        meters,
         unreadMail: info.unreadMail,
         pendingTurns: info.pendingTurns,
         boardsCount: info.boardsCount,
@@ -439,8 +471,10 @@ const sources: Sources = {
       const errMsg = err instanceof Error ? err.message : 'HELLO failed';
       const bleTrace = await refreshBleTrace();
       return {
-        nodeName: bleSnap.deviceName || 'BLE Companion',
+        nodeName: bleSnap.deviceName || 'Companion BLE',
         motd: 'El contacto elegido no respondió al saludo @B1:HELLO.',
+        meters: [],
+        handle: '',
         unreadMail: 0,
         pendingTurns: 0,
         boardsCount: 0,
@@ -479,7 +513,7 @@ const sources: Sources = {
       const res = (await native.later({ op: 'ble_connect' })) as NativeBleSnapshot;
       if (intent !== linkIntent) return { ok: false, error: liveLinkError };
       const connected = Boolean(res?.connected);
-      if (connected) replaceLink(createLiveLink(native, res.connectionId));
+      if (connected) replaceLink(createLiveLink(native, res.connectionId, res.multipart === true));
       else if (link !== null) replaceLink('disconnected');
       return { ok: connected, error: '' };
     } catch (err) {
@@ -527,7 +561,7 @@ const sources: Sources = {
       try {
         await native.later({ op: 'ble_select_contact', pkHex });
         if (current && current !== 'disconnected' && link === current && contactSelection === selection) {
-          replaceLink(createLiveLink(native, current.connectionId));
+          replaceLink(createLiveLink(native, current.connectionId, !current.transport.singleReplyOnly));
         }
       } finally {
         if (contactSelection === selection) contactSelection = undefined;
@@ -554,10 +588,10 @@ const sources: Sources = {
     }
     try {
       await native.later({ op: 'ble_send_advert', flood: false });
-      lastLinkInfo = 'Aviso de un salto enviado. Esperá 2 s y tocá Actualizar o volvé a elegir la BBS.';
+      lastLinkInfo = 'Aviso de un salto enviado. Espera 2 s y toca Actualizar o vuelve a elegir la BBS.';
       return { ok: true, error: '' };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'No se pudo pedir el aviso al Companion.';
+      const msg = explainBbsError(err, 'No se pudo pedir el aviso al Companion.');
       lastLinkError = msg;
       return { ok: false, error: msg };
     }
@@ -685,7 +719,7 @@ const sources: Sources = {
   loadBulletins: async (_args, _store, _storage, native): Promise<Result<'loadBulletins'>> => {
     const client = await readyClient(native);
     if (!client) return [];
-    const items = await guarded(client, () => client.listBulletins(), []);
+    const items = await guarded(client, () => client.listBulletins(), []).catch(emptyIfMissing);
     return items.map((b) => ({
       id: String(b.id),
       key: b.key,
@@ -734,7 +768,8 @@ const sources: Sources = {
 
   loadPostDeletePermission: async ([active, session], _store, _storage, native): Promise<Result<'loadPostDeletePermission'>> => {
     const ready = active && session ? await readyLink(native, session) : null;
-    if (!ready?.target) return { session, allowed: false };
+    // The BBS modem carries no SysOp commands, so there is nothing to ask there.
+    if (!ready?.target || ready.target.modem) return { session, allowed: false };
     const { client, target } = ready;
     const sendLine = (line: string) => target.transport.sendLine(line, target.contactPk);
     const allowed = await client.isSysOp(sendLine).catch(() => false);
@@ -752,16 +787,16 @@ const sources: Sources = {
       await target.transport.sendLine(line, target.contactPk);
     };
     try {
-      await client.deleteBoardPost(Number(boardId), Number(postId), sendLine);
+      await client.deleteBoardPost(Number(boardId), Number(postId), sendLine, { asSysOp: !target.modem });
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo borrar la publicación.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo borrar la publicación.') };
     }
   },
 
   postToBoard: async ([boardId, message], _store, _storage, native): Promise<Result<'postToBoard'>> => {
     const text = message.trim();
-    if (!text) return { ok: false, error: 'Escribí un mensaje antes de enviarlo.' };
+    if (!text) return { ok: false, error: 'Escribe un mensaje antes de enviarlo.' };
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
@@ -769,7 +804,7 @@ const sources: Sources = {
       return { ok: true, error: '' };
     } catch (err) {
       noteAuthRefusal(err);
-      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo publicar el mensaje.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo publicar el mensaje.') };
     }
   },
 
@@ -827,7 +862,12 @@ const sources: Sources = {
     const client = await readyClient(native);
     if (!client) return [];
     try {
-      const users = await client.listUsers(1);
+      const users = [];
+      for (let page = 1, pages = 1; page <= pages; page++) {
+        const result = await client.listUsersPage(page);
+        users.push(...result.entries);
+        pages = Math.min(5, result.totalPages);
+      }
       return users.map((u) => ({
         handle: u.handle,
         isSysOp: u.isSysOp,
@@ -841,7 +881,7 @@ const sources: Sources = {
     const recipient = to.trim();
     const text = message.trim();
     if (!recipient || !text) {
-      return { ok: false, error: 'Recipient and message are required.' };
+      return { ok: false, error: 'Faltan el destinatario o el mensaje.' };
     }
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
@@ -850,10 +890,9 @@ const sources: Sources = {
       return { ok: true, error: '' };
     } catch (err) {
       noteAuthRefusal(err);
-      const raw = err instanceof Error ? err.message : 'Failed to send mail.';
-      const error = raw.includes('NOT_FOUND')
-        ? 'Recipient is not registered on this BBS yet. Pick a registered user below (users register automatically after their first message to the BBS).'
-        : raw;
+      const error = refusalCode(err) === 'NOT_FOUND'
+        ? 'Esa persona no está registrada en esta BBS. El registro es automático con su primer mensaje.'
+        : explainBbsError(err, 'No se pudo enviar el mensaje.');
       return { ok: false, error };
     }
   },
@@ -865,7 +904,77 @@ const sources: Sources = {
       await client.deleteMail(Number(mailId || 0));
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Failed to delete mail.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo eliminar el mensaje.') };
+    }
+  },
+
+  // One short request per board with messages, and only when asked: the radio is slow and shared.
+  loadNews: async ([wanted], _store, _storage, native): Promise<Result<'loadNews'>> => {
+    const none = { entries: [], error: '' };
+    const client = wanted > 0 ? await readyClient(native) : null;
+    if (!client) return none;
+    const entries: Result<'loadNews'>['entries'] = [];
+    try {
+      for (const board of await client.listBoards()) {
+        if (board.postCount === 0) continue;
+        const page = await client.readBoardPage(board.id, 1, undefined, { preview: true });
+        const latest = [...page.entries].sort((a, b) => b.seq - a.seq).slice(0, 2);
+        entries.push(...latest.map((post) => ({
+          id: `${board.id}-${post.seq}`, boardId: String(board.id), postId: String(post.seq),
+          board: board.name, author: post.author, text: post.text,
+        })));
+      }
+      return { entries, error: '' };
+    } catch (err) {
+      noteAuthRefusal(err);
+      return { entries, error: explainBbsError(err, 'No se pudieron leer las novedades.') };
+    }
+  },
+
+  loadRooms: async ([active, page], _store, _storage, native): Promise<Result<'loadRooms'>> => {
+    const none = { on: false, name: '', access: 'open', canRead: false, canPost: false, page: 1, totalPages: 1, messages: [], known: [], error: '' };
+    if (!active) return none;
+    const client = await readyClient(native);
+    if (!client) return { ...none, error: liveLinkError };
+    const rooms = new BbsRooms(client);
+    try {
+      const { on, name, access, canRead, canPost } = await rooms.info();
+      const posts = on && canRead ? await rooms.read(page) : { page: 1, totalPages: 1, messages: [] };
+      const known = page === 1 ? await rooms.list() : [];
+      return {
+        on, name, access, canRead, canPost, page: posts.page, totalPages: posts.totalPages,
+        messages: posts.messages.map((m, i) => ({ id: `${m.timestamp}-${i}`, author: m.author, text: m.text })),
+        known: known.filter((room) => !room.local).map((room) => ({
+          id: room.pkHex, name: room.name || room.pkHex,
+          detail: `${room.hops === 0 ? 'Directa' : room.hops === 1 ? '1 salto' : `${room.hops} saltos`} · oída hace ${formatUptime(room.ageSecs)}`,
+        })),
+        error: '',
+      };
+    } catch (err) {
+      noteAuthRefusal(err);
+      return { ...none, error: explainBbsError(err, 'No se pudo leer la sala.') };
+    }
+  },
+
+  roomSignIn: async ([password], _store, _storage, native): Promise<Result<'roomSignIn'>> => {
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
+    try {
+      await new BbsRooms(client).signIn(password);
+      return { ok: true, error: '' };
+    } catch (err) {
+      return { ok: false, error: explainBbsError(err, 'La sala rechazó la contraseña.') };
+    }
+  },
+
+  roomPost: async ([message], _store, _storage, native): Promise<Result<'roomPost'>> => {
+    const client = await readyClient(native);
+    if (!client) return { ok: false, error: liveLinkError };
+    try {
+      await new BbsRooms(client).post(message.trim());
+      return { ok: true, error: '' };
+    } catch (err) {
+      return { ok: false, error: explainBbsError(err, 'No se pudo publicar en la sala.') };
     }
   },
 
@@ -887,9 +996,9 @@ const sources: Sources = {
   createGame: async ([kind, opponent = '', side = 'w'], _store, _storage, native): Promise<Result<'createGame'>> => {
     // The node resolves the handle or key prefix. Only reject unsafe wire input here.
     if (/[:\x00-\x1f\x7f]/.test(opponent)) {
-      return { ok: false, error: 'Ingresá un indicativo o prefijo de clave pública válido.' };
+      return { ok: false, error: 'Escribe un indicativo o prefijo de clave pública válido.' };
     }
-    if (side !== 'w' && side !== 'b') return { ok: false, error: 'Elegí blancas o negras.' };
+    if (side !== 'w' && side !== 'b') return { ok: false, error: 'Elige blancas o negras.' };
     const opponentToken = opponent.trim() || 'bot';
     // Firmware's opp_tok[24] reserves one byte for the C-string terminator.
     let bytes = 0;
@@ -897,7 +1006,7 @@ const sources: Sources = {
       const codePoint = char.codePointAt(0)!;
       bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
       if (bytes > 23) {
-        return { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acortá el indicativo o el prefijo.' };
+        return { ok: false, error: 'El rival no puede superar los 23 bytes en UTF-8. Acorta el indicativo o el prefijo.' };
       }
     }
     const client = await readyClient(native);
@@ -906,8 +1015,8 @@ const sources: Sources = {
       const k = kind === 'k' ? 'k' : 'c';
       const created = await client.newGame(k, opponentToken, side);
       return { ok: true, error: `${created.kind}:${created.id}` };
-    } catch {
-      return { ok: false, error: 'La BBS no pudo crear la partida. Revisá el rival y volvé a intentar.' };
+    } catch (err) {
+      return { ok: false, error: refusalCode(err) === 'NOT_FOUND' ? 'Ese rival no está registrado en la BBS.' : explainBbsError(err, 'La BBS no pudo crear la partida. Revisa el rival y vuelve a intentarlo.') };
     }
   },
 
@@ -917,7 +1026,7 @@ const sources: Sources = {
       return {
         id: '',
         kind: 'c',
-        title: 'Elegí una partida',
+        title: 'Elige una partida',
         statusLabel: 'Sin partida',
         turnLabel: '-',
         sideLabel: '-',
@@ -966,14 +1075,14 @@ const sources: Sources = {
   submitGameMove: async ([kind, idStr, moveStr], _store, _storage, native): Promise<Result<'submitGameMove'>> => {
     const k = kind === 'k' ? 'k' : 'c';
     const mv = moveStr.trim();
-    if (!mv) return { ok: false, error: 'Elegí las casillas o escribí un movimiento.' };
+    if (!mv) return { ok: false, error: 'Elige las casillas o escribe un movimiento.' };
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
       await client.gameMove(k, Number(idStr || 1), mv);
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo enviar el movimiento.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo enviar el movimiento.') };
     }
   },
 
@@ -985,7 +1094,7 @@ const sources: Sources = {
       await client.gameResign(k, Number(idStr || 1));
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo abandonar la partida.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo abandonar la partida.') };
     }
   },
 
@@ -1004,10 +1113,12 @@ const sources: Sources = {
 
   loadHangman: async (): Promise<Result<'loadHangman'>> => hangmanView(doorSessions.hangman),
 
+  loadTrivia: async (): Promise<Result<'loadTrivia'>> => triviaView(doorSessions.trivia),
+
   loadBlackjack: async (): Promise<Result<'loadBlackjack'>> => blackjackView(doorSessions.blackjack),
 
   playDoor: async ([game, arg], _store, _storage, native): Promise<Result<'playDoor'>> => {
-    const g = game === 'hangman' ? 'hangman' : game === 'bj' ? 'bj' : 'wordle';
+    const g = game === 'hangman' || game === 'bj' || game === 'trivia' ? game : 'wordle';
     const client = await readyClient(native);
     if (!client) return { ok: false, error: liveLinkError };
     try {
@@ -1015,10 +1126,11 @@ const sources: Sources = {
       lastDoorReply = await client.doorAction(g, sent);
       if (g === 'wordle') applyWordleReply(doorSessions.wordle, sent, lastDoorReply);
       else if (g === 'hangman') applyHangmanReply(doorSessions.hangman, sent, lastDoorReply);
+      else if (g === 'trivia') applyTriviaReply(doorSessions.trivia, sent, lastDoorReply);
       else applyBlackjackReply(doorSessions.blackjack, lastDoorReply);
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo enviar el comando del minijuego.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo enviar el comando del minijuego.') };
     }
   },
 
@@ -1035,7 +1147,10 @@ const sources: Sources = {
         headlines: [],
       };
     }
-    const snap = await guarded(client, () => client.feeds(), null);
+    const snap = await guarded<BbsFeedsSnapshot | null>(client, () => client.feeds(), null).catch((err) => {
+      emptyIfMissing(err);
+      return null;
+    });
     if (!snap) {
       return {
         weatherLoc: '-', tempText: '-', windText: '-', solarSummary: '-', bandsSummary: '-',
@@ -1045,11 +1160,11 @@ const sources: Sources = {
     const tempC = (snap.weather.tempTenthsC / 10).toFixed(1);
     const windKmh = (snap.weather.windTenthsKmh / 10).toFixed(1);
     return {
-      weatherLoc: snap.weather.location,
-      tempText: `${tempC} °C · ${snap.weather.humidity}% HR`,
-      windText: `Viento ${windKmh} km/h · Precipitación ${snap.weather.precipPct}%`,
-      solarSummary: `SFI ${snap.solar.sfi} · SN ${snap.solar.sunspots} · A=${snap.solar.aIndex} K=${snap.solar.kIndex} · ${snap.solar.xray}`,
-      bandsSummary: `80m ${snap.solar.band80m} · 20m ${snap.solar.band20m} · 15m ${snap.solar.band15m}`,
+      weatherLoc: snap.weather.valid ? snap.weather.location : 'Sin datos del tiempo',
+      tempText: !snap.weather.valid ? 'El nodo aún no los ha recibido.' : `${tempC} °C · ${snap.weather.humidity}% HR`,
+      windText: !snap.weather.valid ? '' : `Viento ${windKmh} km/h · Precipitación ${snap.weather.precipPct}%${snap.weather.old ? ' · dato antiguo' : ''}`,
+      solarSummary: !snap.solar.valid ? 'Sin datos de propagación.' : `SFI ${snap.solar.sfi} · SN ${snap.solar.sunspots} · A=${snap.solar.aIndex} K=${snap.solar.kIndex} · ${snap.solar.xray}${snap.solar.old ? ' · dato antiguo' : ''}`,
+      bandsSummary: !snap.solar.valid ? '' : `80m ${snap.solar.band80m} · 20m ${snap.solar.band20m} · 15m ${snap.solar.band15m}`,
       newsSource: snap.news.source,
       headlines: snap.news.headlines.map((h) => `#${h.id} ${h.title}`),
     };
@@ -1087,24 +1202,24 @@ const sources: Sources = {
         crcHex: dl.actualCrcHex,
         crcOk: dl.crcOk,
         previewSrc: dl.crcOk ? mediaPreviewSource(dl.info.kind, dl.bytes) : '',
-        previewLines: dl.crcOk && dl.info.kind === 'ansi' ? utf8Decode(dl.bytes).split('\n').map((text, idx) => ({
+        previewLines: dl.crcOk && dl.info.kind === 'ansi' ? ansiArtLines(utf8Decode(dl.bytes)).map((spans, idx) => ({
           id: String(idx),
-          text: (text || ' ').replace(/ /g, '\u00a0'),
+          spans,
         })) : [],
         error: '',
       };
     } catch (error) {
       if (epoch !== mailSessionEpoch) return empty;
       if (isAuthReq(error)) noteAuthRefusal(error);
-      return { ...empty, error: error instanceof Error ? error.message : 'No se pudo descargar el archivo.' };
+      return { ...empty, error: explainBbsError(error, 'No se pudo descargar el archivo.') };
     }
   },
 
   uploadMedia: async ([kind, title, content, path, pickedSize, session], _store, storage, native): Promise<Result<'uploadMedia'>> => {
     const cleanTitle = title.trim();
-    if (!cleanTitle) return { ok: false, error: 'Escribí un título.' };
+    if (!cleanTitle) return { ok: false, error: 'Escribe un título.' };
     if (kind !== 'ansi' && kind !== 'img' && kind !== 'aud') {
-      return { ok: false, error: 'Elegí texto ANSI, imagen BMP o audio WAV.' };
+      return { ok: false, error: 'Elige texto ANSI, imagen BMP o audio WAV.' };
     }
     if (kind !== 'ansi' && link !== null) return { ok: false, error: 'La subida de BMP y WAV está disponible en la demostración.' };
     const sizeError = `El archivo debe tener entre 1 y ${MEDIA_MAX_BYTES} bytes.`;
@@ -1120,12 +1235,12 @@ const sources: Sources = {
     try {
       let bytes: Uint8Array;
       if (kind === 'ansi') {
-        if (!content.trim()) return { ok: false, error: 'Escribí el contenido ANSI.' };
+        if (!content.trim()) return { ok: false, error: 'Escribe el contenido ANSI.' };
         bytes = utf8Encode(content);
       } else {
         const leaf = path.slice('app:/tmp/picked/'.length);
         if (!path.startsWith('app:/tmp/picked/') || !/^[A-Za-z0-9._-]+$/.test(leaf) || leaf === '.' || leaf === '..') {
-          return { ok: false, error: 'Elegí el archivo con el selector.' };
+          return { ok: false, error: 'Elige el archivo con el selector.' };
         }
         if (!Number.isInteger(pickedSize) || pickedSize < 1 || pickedSize > MEDIA_MAX_BYTES) {
           return { ok: false, error: sizeError };
@@ -1136,13 +1251,13 @@ const sources: Sources = {
         }
         if (bytes.length < 1 || bytes.length > MEDIA_MAX_BYTES) return { ok: false, error: sizeError };
         if (!mediaPreviewSource(kind, bytes)) {
-          return { ok: false, error: kind === 'img' ? 'Elegí un BMP de 24 bits sin compresión.' : 'Elegí un WAV con audio PCM.' };
+          return { ok: false, error: kind === 'img' ? 'Elige un BMP de 24 bits sin compresión.' : 'Elige un WAV con audio PCM.' };
         }
       }
       const id = await client.mediaUpload(kind, cleanTitle, bytes, undefined, sendLine);
       return { ok: true, error: String(id) };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : 'No se pudo subir el archivo.' };
+      return { ok: false, error: explainBbsError(error, 'No se pudo subir el archivo.') };
     }
   },
 
@@ -1153,7 +1268,7 @@ const sources: Sources = {
       await client.mediaDelete(Number(mediaId || 0));
       return { ok: true, error: '' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Media delete failed.' };
+      return { ok: false, error: explainBbsError(err, 'No se pudo eliminar el archivo.') };
     }
   },
 };
