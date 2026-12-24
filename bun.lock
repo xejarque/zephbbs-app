@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "zephbbs-app",
+      "dependencies": {
+        "@zephbbs/desktop-ble": "file:./packages/desktop-ble",
+      },
+    },
+  },
+  "packages": {
+    "@zephbbs/desktop-ble": ["@zephbbs/desktop-ble@file:packages/desktop-ble", {}],
+  }
+}

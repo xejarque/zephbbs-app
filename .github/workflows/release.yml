@@ -46,9 +46,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with: { bun-version: 1.4.2 }
+      - run: bun install --frozen-lockfile
       - run: bun test packages/bbs-core app-ble.test.ts web-ble-connect.test.ts web-ble-trace.test.ts
       - run: bun install --frozen-lockfile && bun run typecheck && bun test
         working-directory: apps/tui
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+          cargo test --locked --manifest-path apps/ble-helper/Cargo.toml
 
   terminal:
     needs: version
@@ -83,7 +87,7 @@ jobs:
           - { platform: macos-arm64, os: xcode-27, targets: aarch64-apple-darwin }
           - { platform: linux-x64, os: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
           - { platform: linux-arm64, os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-gnu }
-          - { platform: windows-x64, os: windows-2025, targets: x86_64-pc-windows-msvc, exact: 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2 }
+          - { platform: windows-x64, os: windows-2025, targets: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -99,7 +103,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config clang libudev-dev libinput-dev libdrm-dev \
-            libgbm-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev
+            libgbm-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev libdbus-1-dev
 
       - name: Android SDK
         if: matrix.platform == 'android'
@@ -111,9 +115,6 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >>"$GITHUB_ENV"
 
       - name: Exact and Rust
-        # Windows takes the tag exact2-final: the commit in exact.mjs cannot bake TypeScript there.
-        env:
-          EXACT_REF: ${{ matrix.exact }}
         run: .ci/prepare.sh ${{ matrix.targets }}
 
       - name: Web
@@ -151,13 +152,25 @@ jobs:
           bun exact.mjs mac --distribution --unsigned --json | tee build.json
           mkdir out && ditto -c -k --keepParent "$(tail -1 build.json | jq -r .path)" "out/$OUT.zip"
 
+      # The Bluetooth of the Linux and Windows apps, which open it from their own folder. No radio here:
+      # it must start, answer and say why it cannot connect.
+      - name: Bluetooth helper
+        if: startsWith(matrix.platform, 'linux') || startsWith(matrix.platform, 'windows')
+        run: |
+          cargo build --release --locked --manifest-path apps/ble-helper/Cargo.toml
+          said=$( (echo '{"id":1,"request":{"op":"ble_status"}}'; echo '{"id":2,"request":{"op":"ble_connect"}}'; sleep 5) |
+            apps/ble-helper/target/release/zbbs-ble)
+          echo "$said"
+          grep -q '"supported":true.*"id":1' <<<"$said"
+          grep -q '"error":"Bluetooth no está disponible.*"id":2' <<<"$said"
+
       - name: Linux
         if: startsWith(matrix.platform, 'linux')
         run: |
           bun exact.mjs linux --json | tee build.json
           bin=$(tail -1 build.json | jq -r .path)
           mkdir -p "out/$OUT"
-          cp "$bin" "out/$OUT/zephbbs" && cp LICENSE "out/$OUT/"
+          cp "$bin" "out/$OUT/zephbbs" && cp LICENSE apps/ble-helper/target/release/zbbs-ble "out/$OUT/"
           find "$(dirname "$bin")" -maxdepth 1 -name '*.so' -exec cp {} "out/$OUT/" \;
           strip "out/$OUT/zephbbs"
           # It must open a window and stay up.
@@ -174,11 +187,11 @@ jobs:
         run: |
           bun exact.mjs windows --release --out dist-windows --json | tee build.json
           ls -la dist-windows
-          mkdir out && mv dist-windows "out/$OUT" && cp LICENSE "out/$OUT/"
+          mkdir out && mv dist-windows "out/$OUT" && cp LICENSE apps/ble-helper/target/release/zbbs-ble.exe "out/$OUT/"
           # It must open and stay up.
           mkdir smoke
           pwsh -NoProfile -Command '
-            $app = Start-Process (Get-ChildItem "out/$env:OUT" -Filter *.exe | Select-Object -First 1).FullName -PassThru
+            $app = Start-Process (Get-ChildItem "out/$env:OUT" -Filter *.exe | Where-Object Name -ne zbbs-ble.exe | Select-Object -First 1).FullName -PassThru
             Start-Sleep 15
             Add-Type -AssemblyName System.Windows.Forms, System.Drawing
             $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds

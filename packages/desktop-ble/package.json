@@ -1,0 +1,11 @@
+{
+  "name": "@zephbbs/desktop-ble",
+  "version": "1.0.0",
+  "private": true,
+  "description": "El Bluetooth de las apps de Linux y Windows: pasa las peticiones de app.ts al programa zbbs-ble, que va junto a la app.",
+  "exports": {
+    ".": "./exact.json",
+    "./linux": "./linux/exact.json",
+    "./windows": "./windows/exact.json"
+  }
+}

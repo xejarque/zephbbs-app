@@ -35,6 +35,7 @@ import {
   wordleView,
 } from './packages/bbs-core/doors-view.ts';
 
+import { desktopBridge } from './desktop-ble.ts';
 import { BbsCommunity, BbsCommunityError, type ProfileField } from './packages/bbs-core/community.ts';
 
 export const grants = 'device.bluetooth purpose.bluetooth\nfs.read app:/tmp/picked';
@@ -263,6 +264,9 @@ interface NativeBleSnapshot {
   syncProgressText?: string;
   bleTrace?: string;
   contacts?: { pkHex: string; name: string }[];
+  /** Mac, Linux and Windows leave the choice of radio to the app: what is in reach while it is open. */
+  picking?: boolean;
+  devices?: { id: string; name: string }[];
 }
 
 // The board-game words are app-owned copy, except the ones a pinned assertion fixes: the
@@ -498,6 +502,30 @@ const sources: Sources = {
         loginGate: privateGate,
         loginAuthenticated: privateAuthenticated,
       };
+    }
+  },
+
+  loadRadioPick: async (_args, _store, _storage, native): Promise<Result<'loadRadioPick'>> => {
+    if (!native?.available) return { picking: false, devices: [] };
+    native.watch('ble');
+    try {
+      const snap = (await native.later({ op: 'ble_status' })) as NativeBleSnapshot;
+      return {
+        picking: snap.picking === true,
+        devices: (snap.devices ?? []).map((d) => ({ id: String(d.id), name: String(d.name) })),
+      };
+    } catch {
+      return { picking: false, devices: [] };
+    }
+  },
+
+  // The answer to the choice is connectBleLink's, which is still waiting.
+  pickRadio: async ([id], _store, _storage, native): Promise<Result<'pickRadio'>> => {
+    try {
+      await native?.later(id === '' ? { op: 'ble_pick_cancel' } : { op: 'ble_pick', id });
+      return { ok: true, error: '' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo elegir ese Companion.' };
     }
   },
 
@@ -1274,5 +1302,5 @@ const sources: Sources = {
 };
 
 export const answer: Answer = (source, args, store, storage, native) => {
-  return sources[source](args, store, storage, native);
+  return sources[source](args, store, storage, native?.available ? native : desktopBridge());
 };

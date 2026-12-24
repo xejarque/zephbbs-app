@@ -13,7 +13,10 @@ Habla con el **Repeater-Native BBS** de [ZephtaCore](https://github.com/xejarque
 | Web (Chrome, Edge, Arc) | Sí | Conexión y respuesta de una BBS real en macOS. Falta probar escritura y reconexión con radio |
 | Android | Implementado | El APK compila. Sin probar en un teléfono |
 | iPhone y iPad | Implementado | Solo en el simulador |
-| macOS, Linux y Windows | No | Solo la demo |
+| macOS | Implementado | Busca radios con el Bluetooth de un Mac. Falta conectar con una radio real |
+| Linux y Windows | Implementado | Conexión y lectura con una radio simulada. Falta probar con una real |
+
+En Linux y Windows, empareja antes el Companion en los ajustes de Bluetooth del sistema si no te pide el PIN al conectar.
 
 ## Estado de desarrollo
 
@@ -84,6 +87,7 @@ del tablón, buzón o partida antes de repetir la operación.
    - Transporte desacoplado (`BbsTransport`):
      - `MockTransport`: modo offline determinista para desarrollar y probar todas las pantallas sin hardware.
      - `NativeBleTransport` + `modules/web/index.js` (y los módulos nativos de Android y Apple en `modules/`): puente Bluetooth (`ble-nus` y `ble-modem`) con caché incremental de contactos por nodo (`zephbbs_ble_cache_<pk>`).
+   - En Linux y Windows, Exact solo admite un paquete en Rust sin dependencias: `packages/desktop-ble` pasa las peticiones a `zbbs-ble` (`apps/ble-helper`, con `btleplug`), un programa que va en la misma carpeta que la app. Sin él, la app se queda en la demo.
 2. **Host UI (`expo/exact`)**
    - Vistas declarativas en `app.contract` y lógica/fuentes en `app.ts`.
    - Tests E2E declarativos en `app.test.contract`.
@@ -92,10 +96,10 @@ del tablón, buzón o partida antes de repetir la operación.
 
 ## Requisitos
 
-1. **Checkout de `expo/exact`** en `../exact` (commit `2e399fc48`):
+1. **Checkout de `expo/exact`** en `../exact` (Exact 2, commit `63fdaeac5` de la rama `exact2-release`):
    ```sh
    git clone https://github.com/expo/exact.git ../exact
-   git -C ../exact checkout --detach 2e399fc48
+   git -C ../exact checkout --detach 63fdaeac5
    ```
    *(También puedes indicar otra ruta con `EXACT=/ruta/a/exact`.)*
 2. **Bun 1.4.2** (en `~/.bun-1.4.2/bin/bun`; `exact.mjs` lo detecta automáticamente):
@@ -147,6 +151,13 @@ bun exact.mjs web-build --out dist
 bun exact.mjs serve dist
 # o bien: npm start
 
+# App de Linux o Windows con Bluetooth: el programa auxiliar va junto al ejecutable
+# (en Debian y Ubuntu hacen falta pkg-config y libdbus-1-dev)
+cargo build --release --manifest-path apps/ble-helper/Cargo.toml
+ZBBS_BLE_HELPER=$PWD/apps/ble-helper/target/release/zbbs-ble bun exact.mjs linux --run
+# Sin radio, con una BBS de mentira
+ZBBS_BLE_HELPER=$PWD/tools/fake-ble-helper.ts bun exact.mjs linux --run
+
 # Compilar un APK de desarrollo sin instalarlo (requiere el Android SDK)
 bun exact.mjs android --no-install
 ```
@@ -170,8 +181,7 @@ sh tools/landing/build.sh /tmp/zephbbs-web
 2. Ensaya sin publicar: `git push origin HEAD:release-check/0.2.0`. Borra la rama al terminar.
 3. Publica: `git tag v0.2.0 && git push origin v0.2.0`. Un sufijo, como `v0.2.0-beta.1`, la marca como preliminar.
 
-Solo se publica si pasan las pruebas y compilan todas las plataformas. El commit de Exact es el que indica `exact.mjs`,
-salvo en Windows, que usa `exact2-final` porque esa versión corrige la compilación de TypeScript.
+Solo se publica si pasan las pruebas y compilan todas las plataformas. El commit de Exact es el que indica `exact.mjs`.
 
 El APK se firma con una clave temporal salvo que existan los secretos `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` y `ANDROID_KEY_PASSWORD`. Las apps de Apple y Windows salen sin firmar.
@@ -182,7 +192,11 @@ El APK se firma con una clave temporal salvo que existan los secretos `ANDROID_K
 export PATH="$HOME/.bun-1.4.2/bin:$HOME/.cargo/bin:$PATH"
 
 # Tests unitarios de protocolo y cliente (@B1:, CRC-16, MockTransport, NativeBleTransport)
+"$HOME/.bun-1.4.2/bin/bun" install
 "$HOME/.bun-1.4.2/bin/bun" test packages/bbs-core
+
+# Enlace Bluetooth de Linux y Windows
+cargo test --manifest-path apps/ble-helper/Cargo.toml
 
 # Tests E2E Web de Contract (app.test.contract)
 bun exact.mjs test web

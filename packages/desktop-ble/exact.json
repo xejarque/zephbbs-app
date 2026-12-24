@@ -1,0 +1,45 @@
+{
+  "kind": "interface",
+  "name": "@zephbbs/desktop-ble",
+  "version": "1.0.0",
+  "shapes": {
+    "BridgeAnswer": {
+      "text": "string",
+      "error": "string"
+    }
+  },
+  "names": [
+    {
+      "source": "bleStatus",
+      "live": true,
+      "contract": false,
+      "answers": "BridgeAnswer",
+      "substitute": {
+        "default": {
+          "text": "{\"supported\":false}",
+          "error": ""
+        }
+      }
+    },
+    {
+      "source": "bleReady",
+      "live": true,
+      "contract": false,
+      "answers": "BridgeAnswer",
+      "substitute": {
+        "default": {
+          "text": "{\"supported\":false}",
+          "error": ""
+        }
+      }
+    },
+    {
+      "send": "bleRequest",
+      "contract": false,
+      "options": {
+        "request": "string"
+      },
+      "answers": "BridgeAnswer"
+    }
+  ]
+}

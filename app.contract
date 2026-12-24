@@ -470,6 +470,14 @@ shape BleContact
   pkHex: string
   name: string
 
+shape NearRadio
+  id: string
+  name: string
+
+shape RadioPick
+  picking: bool
+  devices: NearRadio[]
+
 shape Viewport
   width: number
 
@@ -1004,6 +1012,7 @@ component App
 
   resource status = bbsStatus() as shape BbsStatus
   resource radioTargets = loadRadioTargets(top(nav).name == "link" and status.isBle and not status.syncingContacts, status.inboxSession, status.totalContactsCount) as shape RadioNode[] else empty()
+  resource radioPick = loadRadioPick() as shape RadioPick else empty()
   resource boards = loadBoards() as shape Board[] else empty()
   resource bulletins = loadBulletins() as shape Bulletin[] else empty()
   resource bulletinDetail = loadBulletinDetail(activeBulletinId) as shape BulletinDetail
@@ -1031,6 +1040,7 @@ component App
   mutation pollVoted as shape OpReply then afterPollVote
   mutation profileSaved as shape CommunityProfileReply then afterProfileSave
 
+  mutation radioPicked as shape OpReply
   mutation linkChanged as shape OpReply refreshes status, boards, bulletins, bbsUsers
   mutation radioResult as shape RadioReply then afterRadio
   mutation contactPicked as shape OpReply refreshes status, boards, bulletins, bbsUsers then afterContactPicked
@@ -1159,6 +1169,9 @@ component App
     if top(nav).name != "link"
       nav = push(nav, "/link")
     send linkChanged = connectBleLink()
+
+  action chooseNearRadio(id: string)
+    send radioPicked = pickRadio(id)
 
   action switchDemo
     passwordDraft = ""
@@ -1617,7 +1630,7 @@ component App
             text "L enlace · A aspecto · T tema"
       column class=(wide ? StageWide : Stage)
         for t in nav.tabs key=t.name
-          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
+          column role="tabpanel" id=`panel-${t.name}` display=(t.name == "media" and not isDemoLink(status.transportKey) ? "none" : "flex") position="absolute" inset=0
             for e in t.stack key=e.id
               if e.name == "boards"
                 column navigationKey=`${e.id}` navigationBar="none" navigationSplit="none" navigationScroll=`scroll-${e.id}` class=(wide ? Page : PageTabs)
@@ -1661,7 +1674,7 @@ component App
                               Icon(name="link")
                               column flex=1 min-width=0 gap="4px"
                                 text (status.bleSupported ? "Conectar el Companion" : "Bluetooth no disponible aquí") color="bbs.hi" testId="home-connect-label"
-                                text (status.bleSupported ? "Empareja tu radio MeshCore por Bluetooth" : "Usa la app de iPhone o Android, o Chrome o Edge en un ordenador") color="bbs.dim"
+                                text (status.bleSupported ? "Empareja tu radio MeshCore por Bluetooth" : "Usa la app de tu móvil u ordenador, o Chrome o Edge") color="bbs.dim"
                               if status.bleSupported
                                 text "►" aria-hidden=true color="bbs.dim"
                             text (status.transportKey == "bleDisconnected" ? "Vuelve a conectar para seguir con la BBS en vivo." : "Mientras tanto, esta es la demostración sin conexión.") color="bbs.dim" padding="4px 10px 8px 10px"
@@ -1924,8 +1937,20 @@ component App
                     text "Enlace con la BBS" role="heading" aria-level=2 class=BarTitle
                   scroll id=`scroll-${e.id}` class=Scroll
                     column class=Body
-                      if status.syncingContacts or pending(linkChanged) or pending(contactPicked) or (not status.helloFailed and pending(status)) or pending(advertSent)
+                      if not radioPick.picking and (status.syncingContacts or pending(linkChanged) or pending(contactPicked) or (not status.helloFailed and pending(status)) or pending(advertSent))
                         Busy(label=(status.syncingContacts ? (status.syncProgressText != "" ? status.syncProgressText : "Sincronizando los contactos del Companion…") : pending(advertSent) ? "Enviando un aviso de un salto desde el Companion…" : "Conectando y hablando con la BBS por LoRa…"))
+                      if radioPick.picking
+                        Panel(title="Elige tu Companion", id="link-pick-heading")
+                          Busy(label=(radioPick.devices.length == 0 ? "Buscando radios MeshCore cerca…" : "Sigo buscando. Elige la tuya:"))
+                          for d in radioPick.devices key=d.id
+                            button appearance="none" press=chooseNearRadio(d.id) disabled=pending(radioPicked) class=Row testId=`near-${d.id}`
+                              Icon(name="link")
+                              text d.name flex=1 min-width=0 overflow-wrap="anywhere" color="bbs.hi"
+                              text "►" aria-hidden=true color="bbs.dim"
+                          text "La primera vez, el sistema puede pedirte el PIN de la radio. Si no sale, emparéjala antes en los ajustes de Bluetooth." color="bbs.dim" padding="8px 10px"
+                          button appearance="none" press=chooseNearRadio("") disabled=pending(radioPicked) class=Row testId="near-cancel"
+                            Icon(name="close")
+                            text "Cancelar" flex=1 min-width=0
                       Panel(title="Cambiar el enlace", id="link-switch-heading")
                         button appearance="none" press=connectBle disabled=(not status.bleSupported or pending(linkChanged)) class=Row testId="btn-connect-ble"
                           Icon(name="link")

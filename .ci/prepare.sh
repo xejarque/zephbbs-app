@@ -15,6 +15,7 @@ git -c core.autocrlf=false clone --quiet --filter=blob:none --no-checkout https:
 git -C "$exact" config core.autocrlf false
 git -C "$exact" checkout --quiet --detach "$ref"
 bun install --frozen-lockfile --cwd "$exact"
+bun install --frozen-lockfile
 
 pin=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$exact/rust-toolchain.toml")
 targets=()

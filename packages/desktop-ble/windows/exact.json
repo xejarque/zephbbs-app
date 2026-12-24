@@ -1,0 +1,20 @@
+{
+  "kind": "implementation",
+  "implements": "@zephbbs/desktop-ble@^1.0",
+  "platform": "windows",
+  "targets": [
+    "windows"
+  ],
+  "shapes": {},
+  "options": {},
+  "names": [],
+  "views": [],
+  "hatches": [],
+  "sources": {
+    "rust": [
+      "../linux/lib.rs"
+    ]
+  },
+  "artifacts": [],
+  "class": "DesktopBle"
+}

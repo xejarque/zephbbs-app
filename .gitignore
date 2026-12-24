@@ -1,4 +1,5 @@
 /target/
+/apps/ble-helper/target/
 /dist/
 /out/
 /dist.*

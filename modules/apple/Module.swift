@@ -114,10 +114,10 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     private var replyParts: [Int: String] = [:]
     private var replyPartCount = 0
     private var waitRound = 0
-    #if os(iOS) && canImport(UIKit)
-    private var backgroundObserver: NSObjectProtocol?
     private var candidates: [(peripheral: CBPeripheral, label: String)] = []
     private var discoveryStarted = false
+    #if os(iOS) && canImport(UIKit)
+    private var backgroundObserver: NSObjectProtocol?
     private var picker: UIAlertController?
     #endif
     private let changed: (String) -> Void
@@ -197,14 +197,17 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             let order = lhs.localizedCaseInsensitiveCompare(rhs)
             return order == .orderedSame ? a < b : order == .orderedAscending
         }
-        #if os(iOS) && canImport(UIKit)
         let supported = central.map { ![.unsupported, .unauthorized].contains($0.state) } ?? true
+        #if os(macOS)
+        // The Mac's picker is the app's own screen, as on Linux and Windows.
+        let picking = attempt != nil && peer == nil
+        let devices = picking ? candidates.map { ["id": $0.peripheral.identifier.uuidString, "name": $0.label] } : []
         #else
-        // No picker on the other Apple hosts yet, so the app offers no button
-        // that could not keep its promise.
-        let supported = false
+        let picking = false
+        let devices: [[String: String]] = []
         #endif
         return [
+            "picking": picking, "devices": devices,
             "supported": supported, "multipart": true, "connected": connected, "mode": wire.rawValue,
             "connectionId": connected ? attempt ?? 0 : 0,
             "deviceName": name, "selectedContactPk": selected,
@@ -245,7 +248,19 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
                 fail("Abre la aplicación para elegir un Companion por Bluetooth."); return
             }
             if connected { send(snapshot()); return }
-            guard attempt == nil, retiring == nil else {
+            let patience = 45.0
+            #else
+            // "Change or reconnect" lets the current link go and chooses again.
+            if connected { down("Se cerró la conexión Bluetooth para cambiar de Companion.") }
+            let patience = 90.0
+            #endif
+            #if os(macOS)
+            // Letting go ends while the person chooses; `connect(to:)` checks it.
+            let free = attempt == nil
+            #else
+            let free = attempt == nil && retiring == nil
+            #endif
+            guard free else {
                 fail("Espera a que termine la operación Bluetooth anterior."); return
             }
             nextAttempt += 1
@@ -254,13 +269,24 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             connectReply = (send, fail)
             if let central { startScan(central) }
             else { central = CBCentralManager(delegate: self, queue: .main) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+            changed("ble")
+            DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
                 guard let self, self.attempt == id, self.peer == nil, !self.connected else { return }
                 self.down("No se eligió ningún Companion a tiempo.")
             }
-            #else
-            fail("Esta plataforma no dispone de un selector Bluetooth compatible.")
-            #endif
+        #if os(macOS)
+        case "ble_pick":
+            guard let raw = request["id"] as? String, let device = UUID(uuidString: raw), let id = attempt, peer == nil,
+                  candidates.contains(where: { $0.peripheral.identifier == device }) else {
+                fail("La selección Bluetooth ya no está disponible."); return
+            }
+            connect(to: device, attempt: id)
+            changed("ble")
+            send(snapshot())
+        case "ble_pick_cancel":
+            if attempt != nil, peer == nil { down("Se canceló la selección de Bluetooth.") }
+            send(snapshot())
+        #endif
         case "ble_disconnect":
             // Idle bridge: nothing to end, and no refresh to announce.
             if busy { down("Se cerró la conexión Bluetooth.") }
@@ -307,19 +333,21 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     // MARK: - Discovery and the picker
 
     private func startScan(_ manager: CBCentralManager) {
-        #if os(iOS) && canImport(UIKit)
         guard let id = attempt, peer == nil, !discoveryStarted else { return }
         switch manager.state {
         case .poweredOn:
             discoveryStarted = true
             manager.scanForPeripherals(withServices: Wire.allCases.map { $0.uuid(0) })
+            #if os(iOS) && canImport(UIKit)
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                 self?.showPicker(for: id)
             }
+            #else
+            _ = id
+            #endif
         case .unknown, .resetting: break
         default: down("Bluetooth no está disponible. Revisa los permisos y activalo.")
         }
-        #endif
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -337,7 +365,6 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        #if os(iOS) && canImport(UIKit)
         guard attempt != nil, peer == nil, central.state == .poweredOn, central.isScanning,
               candidates.count < 12,
               !candidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) else { return }
@@ -347,6 +374,8 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         }).trimmingCharacters(in: .whitespacesAndNewlines)
         let label = cleaned.isEmpty ? "Companion sin nombre" : String(cleaned.prefix(48))
         candidates.append((peripheral, label))
+        #if os(macOS)
+        changed("ble")
         #endif
     }
 
@@ -392,23 +421,36 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
                                   scene: UIWindowScene) {
         guard attempt == id, picker === alert, peer == nil else { return }
         picker = nil
+        guard UIApplication.shared.applicationState == .active, scene.activationState == .foregroundActive else {
+            down("La selección Bluetooth ya no está disponible."); return
+        }
+        connect(to: deviceID, attempt: id)
+    }
+    #endif
+
+    private func connect(to deviceID: UUID, attempt id: Int) {
         guard retiring == nil, let central, central.state == .poweredOn,
-              UIApplication.shared.applicationState == .active, scene.activationState == .foregroundActive,
               let candidate = candidates.first(where: { $0.peripheral.identifier == deviceID }) else {
             down("La selección Bluetooth ya no está disponible."); return
         }
         let peripheral = candidate.peripheral
+        central.stopScan()
         candidates.removeAll()
         peer = peripheral
         name = candidate.label
         peripheral.delegate = self
         central.connect(peripheral)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+        #if os(macOS)
+        // The first pairing includes typing the PIN in the system's prompt.
+        let patience = 60.0
+        #else
+        let patience = 20.0
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
             guard let self, self.attempt == id, !self.connected else { return }
             self.down("No se pudo conectar con el Companion a tiempo.")
         }
     }
-    #endif
 
     // MARK: - Connection
 
@@ -598,9 +640,9 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         syncToken = nil
         attempt = nil
         handshake = nil
-        #if os(iOS) && canImport(UIKit)
         candidates.removeAll()
         discoveryStarted = false
+        #if os(iOS) && canImport(UIKit)
         let obsolete = picker
         picker = nil
         if let obsolete, !obsolete.isBeingDismissed,
@@ -733,14 +775,12 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             fail("Espera a que termine la sincronización de contactos y vuelve a intentar."); return
         }
         var expectedContactPk: String?
-        #if os(iOS)
         if let claim = request["expectedContactPk"] {
             guard let key = claim as? String, key.utf8.elementsEqual(selected.utf8) else {
                 fail(Self.contactChanged); return
             }
             expectedContactPk = key
         }
-        #endif
         guard !selected.isEmpty else {
             fail("Elige primero el contacto del repetidor BBS."); return
         }

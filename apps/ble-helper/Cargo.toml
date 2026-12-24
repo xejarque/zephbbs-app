@@ -1,0 +1,19 @@
+[package]
+name = "zbbs-ble"
+version = "0.1.0"
+edition = "2021"
+description = "Bluetooth para las apps de escritorio de ZephBBS en Linux y Windows"
+publish = false
+
+[dependencies]
+btleplug = "0.13.7"
+futures = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+uuid = "1"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[workspace]
