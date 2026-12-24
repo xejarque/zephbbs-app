@@ -791,7 +791,7 @@ test "al elegir una pieza solo se pueden tocar sus destinos legales"
 test "los temas se aplican al momento y se guardan al recargar"
   clock data
   expect state selectedTheme == "phosphor"
-  expect tree has "crt-overlay"
+  expect tree missing "crt-overlay"
   tap "open-appearance"
   clock settle
   expect tree has "theme-preview"
@@ -804,15 +804,15 @@ test "los temas se aplican al momento y se guardan al recargar"
   expect state look == "synth"
   tap "toggle-crt"
   tap "toggle-smooth"
-  expect tree missing "crt-overlay"
+  expect tree has "crt-overlay"
   tap "appearance-close"
   clock settle
   reload
   clock data
   expect state selectedTheme == "synth"
-  expect state crtEffects == false
-  expect state smoothText == true
-  expect tree missing "crt-overlay"
+  expect state crtEffects == true
+  expect state smoothText == false
+  expect tree has "crt-overlay"
   expect tree has "node-crt"
 
 test "el tema guardado por la versión anterior pasa a Fósforo"

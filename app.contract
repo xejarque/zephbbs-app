@@ -866,8 +866,8 @@ fn glyph(name: string): string = match name {
 component App
   // The looks are the values of the design's look axis (app.forma).
   state selectedTheme = "phosphor" persist
-  state crtEffects = true persist
-  state smoothText = false persist
+  state crtEffects = false persist
+  state smoothText = true persist
   // Versions before the redesign stored "system".
   derive look = selectedTheme == "system" ? "phosphor" : selectedTheme
   resource media = exactViewport() as shape Viewport
