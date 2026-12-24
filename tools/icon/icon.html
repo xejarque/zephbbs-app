@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Icono de ZephBBS</title>
+<!-- Dibuja assets/icon-1024.png. Captura esta página a 1024x1024. -->
+<style>html,body{margin:0;background:#04140b}canvas{display:block}</style><canvas id="c" width="1024" height="1024"></canvas>
+<script>
+const g=document.getElementById('c').getContext('2d');
+const bg=g.createRadialGradient(512,470,60,512,512,740);bg.addColorStop(0,'#0c3a20');bg.addColorStop(1,'#020a05');
+g.fillStyle=bg;g.fillRect(0,0,1024,1024);
+// The letter Z on a 9x9 grid, with radio waves at its shoulder, inside the 80 % safe zone of a maskable icon.
+const rows=['XXXXXXXXX','XXXXXXXXX','......XXX','.....XXX.','...XXX...','..XXX....','XXX......','XXXXXXXXX','XXXXXXXXX'];
+const p=58,x0=512-4.5*p,y0=512-4.5*p-14;
+const ink=['#eafff0','#eafff0','#7dffa8','#4dff88','#4dff88','#4dff88','#4dff88','#ffb347','#ffb347'];
+g.shadowColor='rgba(77,255,136,.55)';g.shadowBlur=46;
+for(let pass=0;pass<2;pass++){rows.forEach((r,y)=>{g.fillStyle=ink[y];[...r].forEach((c,x)=>{if(c==='X')g.fillRect(x0+x*p,y0+y*p,p+1,p+1)})});g.shadowBlur=0}
+g.fillStyle='#ffb347';g.fillRect(x0,y0+10*p,p*2.2,p*.55);
+g.fillStyle='rgba(0,0,0,.2)';for(let y=0;y<1024;y+=16)g.fillRect(0,y,1024,6);
+</script>

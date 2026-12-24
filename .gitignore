@@ -1,5 +1,6 @@
 /target/
 /dist/
+/out/
 /dist.*
 /dist-windows/
 /node_modules/

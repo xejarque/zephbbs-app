@@ -1,13 +1,4 @@
 {
-  "host": {
-    "web": {},
-    "android": {}
-  },
-  "deploy": {
-    "store": {
-      "web": "0"
-    }
-  },
   "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "ZephBBS",
   "short_name": "ZephBBS",
@@ -15,8 +6,51 @@
   "start_url": "/",
   "display": "standalone",
   "lang": "es",
+  "icons": [
+    {
+      "src": "assets/icon-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
   "app": {
     "id": "com.zephcore.zephbbs",
     "name": "ZephBBS"
+  },
+  "host": {
+    "web": {},
+    "ios": {},
+    "macos": {
+      "window": {
+        "width": 1200,
+        "height": 820,
+        "minWidth": 360,
+        "minHeight": 560
+      }
+    },
+    "android": {},
+    "linux": {
+      "window": {
+        "width": 1200,
+        "height": 820
+      }
+    },
+    "windows": {
+      "window": {
+        "width": 1200,
+        "height": 820
+      }
+    }
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "ios": "0",
+      "macos": "0",
+      "android": "0",
+      "linux": "0",
+      "windows": "0"
+    }
   }
 }

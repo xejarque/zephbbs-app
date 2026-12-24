@@ -1,0 +1,194 @@
+# Builds every platform and publishes them as a GitHub release.
+#   Release:   git tag v0.2.0 && git push origin v0.2.0
+#   Rehearsal: push to a branch named release-check/<anything>; it builds all and publishes nothing.
+# See "Publicar una versión" in README.md.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+    branches: ['release-check/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  EXACT_BUILD_NUMBER: ${{ github.run_number }}
+  EXACT_UPDATE_TRUST: production
+  # The Hermes bundles left expo/ibex for expo/ibex2 (expo/exact#4181). Their digests are still checked.
+  HERMES_LEAN_SYS_MIRROR: https://github.com/expo/ibex2/releases/download
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v=0.0.0; fi
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.2 }
+      - run: bun test packages/bbs-core app-ble.test.ts web-ble-connect.test.ts web-ble-trace.test.ts
+      - run: bun install --frozen-lockfile && bun run typecheck && bun test
+        working-directory: apps/tui
+
+  terminal:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: xcode-27, target: macos-arm64 }
+          - { os: macos-15-intel, target: macos-x64 }
+          - { os: ubuntu-22.04, target: linux-x64 }
+          - { os: ubuntu-22.04-arm, target: linux-arm64 }
+          - { os: windows-2025, target: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.2 }
+      - run: .ci/package-tui.sh "zbbs-terminal-${{ needs.version.outputs.version }}-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: 'terminal-${{ matrix.target }}', path: out/, if-no-files-found: error }
+
+  app:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: web, os: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
+          - { platform: android, os: ubuntu-24.04, targets: x86_64-unknown-linux-gnu aarch64-linux-android }
+          - { platform: ios, os: xcode-27, targets: aarch64-apple-darwin aarch64-apple-ios }
+          - { platform: macos-arm64, os: xcode-27, targets: aarch64-apple-darwin }
+          - { platform: linux-x64, os: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-gnu }
+          - { platform: windows-x64, os: windows-2025, targets: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      EXACT_VERSION: ${{ needs.version.outputs.version }}
+      OUT: zephbbs-${{ needs.version.outputs.version }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.2 }
+
+      - name: System packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config clang libudev-dev libinput-dev libdrm-dev \
+            libgbm-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev
+
+      - name: Android SDK
+        if: matrix.platform == 'android'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;27.1.12297006' >/dev/null || true
+          test -d "$ANDROID_HOME/platforms/android-37.2" && test -d "$ANDROID_HOME/ndk/27.1.12297006"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >>"$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >>"$GITHUB_ENV"
+
+      - name: Exact and Rust
+        run: .ci/prepare.sh ${{ matrix.targets }}
+
+      - name: Web
+        if: matrix.platform == 'web'
+        run: |
+          bun exact.mjs web-build --out dist
+          mkdir out && (cd dist && zip -qr "../out/$OUT.zip" .)
+
+      # With no upload key among the secrets, the APK carries a throwaway debug key.
+      - name: Android
+        if: matrix.platform == 'android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d >"$RUNNER_TEMP/upload.jks"
+            export EXACT_KEYSTORE="$RUNNER_TEMP/upload.jks" EXACT_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+            export EXACT_KEY_ALIAS="$KEY_ALIAS" EXACT_KEY_PASSWORD="$KEY_PASSWORD"
+          fi
+          bun exact.mjs android --release --no-install --json | tee build.json
+          mkdir out && cp "$(tail -1 build.json | jq -r .path)" "out/$OUT.apk"
+
+      - name: iPhone and iPad (unsigned)
+        if: matrix.platform == 'ios'
+        run: |
+          mkdir out
+          bun exact.mjs ios --device --archive "out/$OUT-sin-firmar.ipa" --unsigned --json
+
+      - name: macOS
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          bun exact.mjs mac --distribution --unsigned --json | tee build.json
+          mkdir out && ditto -c -k --keepParent "$(tail -1 build.json | jq -r .path)" "out/$OUT.zip"
+
+      - name: Linux
+        if: startsWith(matrix.platform, 'linux')
+        run: |
+          bun exact.mjs linux --json | tee build.json
+          bin=$(tail -1 build.json | jq -r .path)
+          mkdir -p "out/$OUT"
+          cp "$bin" "out/$OUT/zephbbs" && cp LICENSE "out/$OUT/"
+          find "$(dirname "$bin")" -maxdepth 1 -name '*.so' -exec cp {} "out/$OUT/" \;
+          strip "out/$OUT/zephbbs"
+          tar -czf "out/$OUT.tar.gz" -C out "$OUT" && rm -r "out/$OUT"
+
+      - name: Windows
+        if: startsWith(matrix.platform, 'windows')
+        run: |
+          bun exact.mjs windows --release --out dist-windows --json | tee build.json
+          ls -la dist-windows
+          mkdir out && mv dist-windows "out/$OUT" && cp LICENSE "out/$OUT/"
+          (cd out && 7z a -bso0 "$OUT.zip" "$OUT" && rm -r "$OUT")
+
+      - uses: actions/upload-artifact@v4
+        with: { name: 'app-${{ matrix.platform }}', path: out/, if-no-files-found: error }
+
+  publish:
+    needs: [version, test, terminal, app]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: |
+          cd files
+          sha256sum * >SHA256SUMS.txt
+          cd ..
+          notes="releases/v$VERSION.md"
+          args=(--title "ZephBBS $VERSION" --verify-tag)
+          if [ -f "$notes" ]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
+          case "$VERSION" in *-*) args+=(--prerelease) ;; esac
+          gh release create "v$VERSION" files/* "${args[@]}"
