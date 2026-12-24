@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Prepares a clean CI machine to build one platform: the Exact commit that exact.mjs
-# records, its pinned Rust, and the Hermes bundle of each target named.
+# records (or EXACT_REF), its pinned Rust, and the Hermes bundle of each target named.
 #   .ci/prepare.sh <rust-target>...
 set -euo pipefail
 
-ref=$(sed -n 's/^const commit = "\([0-9a-f]\{40\}\)";$/\1/p' exact.mjs)
+ref=${EXACT_REF:-$(sed -n 's/^const commit = "\([0-9a-f]\{40\}\)";$/\1/p' exact.mjs)}
 [ -n "$ref" ] || { echo "exact.mjs no indica el commit de Exact" >&2; exit 1; }
 
 root=$PWD

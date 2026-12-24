@@ -170,7 +170,8 @@ sh tools/landing/build.sh /tmp/zephbbs-web
 2. Ensaya sin publicar: `git push origin HEAD:release-check/0.2.0`. Borra la rama al terminar.
 3. Publica: `git tag v0.2.0 && git push origin v0.2.0`. Un sufijo, como `v0.2.0-beta.1`, la marca como preliminar.
 
-Solo se publica si pasan las pruebas y compilan todas las plataformas. El commit de Exact es el que indica `exact.mjs`.
+Solo se publica si pasan las pruebas y compilan todas las plataformas. El commit de Exact es el que indica `exact.mjs`,
+salvo en Windows, que usa `exact2-final` porque esa versión corrige la compilación de TypeScript.
 
 El APK se firma con una clave temporal salvo que existan los secretos `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` y `ANDROID_KEY_PASSWORD`. Las apps de Apple y Windows salen sin firmar.

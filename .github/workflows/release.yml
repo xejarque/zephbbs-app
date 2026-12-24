@@ -83,7 +83,7 @@ jobs:
           - { platform: macos-arm64, os: xcode-27, targets: aarch64-apple-darwin }
           - { platform: linux-x64, os: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
           - { platform: linux-arm64, os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-gnu }
-          - { platform: windows-x64, os: windows-2025, targets: x86_64-pc-windows-msvc }
+          - { platform: windows-x64, os: windows-2025, targets: x86_64-pc-windows-msvc, exact: 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -111,6 +111,9 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >>"$GITHUB_ENV"
 
       - name: Exact and Rust
+        # Windows takes the tag exact2-final: the commit in exact.mjs cannot bake TypeScript there.
+        env:
+          EXACT_REF: ${{ matrix.exact }}
         run: .ci/prepare.sh ${{ matrix.targets }}
 
       - name: Web
@@ -139,8 +142,8 @@ jobs:
       - name: iPhone and iPad (unsigned)
         if: matrix.platform == 'ios'
         run: |
-          mkdir out
-          bun exact.mjs ios --device --archive "out/$OUT-sin-firmar.ipa" --unsigned --json
+          bun exact.mjs ios --device --archive "target/$OUT-sin-firmar.ipa" --unsigned --json
+          mkdir out && mv "target/$OUT-sin-firmar.ipa" out/
 
       - name: macOS
         if: startsWith(matrix.platform, 'macos')
@@ -157,6 +160,13 @@ jobs:
           cp "$bin" "out/$OUT/zephbbs" && cp LICENSE "out/$OUT/"
           find "$(dirname "$bin")" -maxdepth 1 -name '*.so' -exec cp {} "out/$OUT/" \;
           strip "out/$OUT/zephbbs"
+          # It must open a window and stay up.
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick libxkbcommon-x11-0 >/dev/null
+          mkdir smoke
+          xvfb-run -a -s '-screen 0 1280x900x24' bash -c '
+            "out/$OUT/zephbbs" & app=$!
+            sleep 15 && import -window root smoke/linux.png
+            kill -0 $app && kill $app'
           tar -czf "out/$OUT.tar.gz" -C out "$OUT" && rm -r "out/$OUT"
 
       - name: Windows
@@ -165,10 +175,25 @@ jobs:
           bun exact.mjs windows --release --out dist-windows --json | tee build.json
           ls -la dist-windows
           mkdir out && mv dist-windows "out/$OUT" && cp LICENSE "out/$OUT/"
+          # It must open and stay up.
+          mkdir smoke
+          pwsh -NoProfile -Command '
+            $app = Start-Process (Get-ChildItem "out/$env:OUT" -Filter *.exe | Select-Object -First 1).FullName -PassThru
+            Start-Sleep 15
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+            [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+            $i.Save("$PWD/smoke/windows.png")
+            if ($app.HasExited) { throw "La app se cerró con el código $($app.ExitCode)" }
+            Stop-Process $app'
           (cd out && 7z a -bso0 "$OUT.zip" "$OUT" && rm -r "$OUT")
 
       - uses: actions/upload-artifact@v4
         with: { name: 'app-${{ matrix.platform }}', path: out/, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'smoke-${{ matrix.platform }}', path: smoke/, if-no-files-found: ignore }
 
   publish:
     needs: [version, test, terminal, app]
@@ -182,7 +207,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: files, merge-multiple: true }
+        with: { path: files, pattern: '{app,terminal}-*', merge-multiple: true }
       - run: |
           cd files
           sha256sum * >SHA256SUMS.txt
