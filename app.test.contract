@@ -940,6 +940,24 @@ test "los atajos cambian de sección y de tema" on web
   type "app" key "t"
   expect state look == "amber"
 
+test "los atajos abren aspecto y enlace y redactan un mensaje" on web
+  clock data
+  type "app" key "a"
+  clock settle
+  expect tree has "theme-ansi"
+  type "app" key "Escape"
+  clock settle
+  expect tree missing "theme-ansi"
+  type "app" key "2"
+  clock settle
+  clock data
+  type "app" key "n"
+  clock settle
+  expect tree has "mail-compose-title"
+  type "app" key "Escape"
+  clock settle
+  expect tree missing "mail-compose-title"
+
 test "la demo permite elegir y enviar una imagen y un audio"
   clock data
   tap "tab-media"

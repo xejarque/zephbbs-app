@@ -649,7 +649,103 @@ function sendAndWait(line, seq, timeoutMs = 15000, connection = connectionId, ex
   return run;
 }
 
+// Desktop keyboard: the arrows move the focus to the nearest control on that
+// side, and scroll when there is none. Tab, Enter and Space stay the browser's.
+const FOCUSABLE = 'a[href],button,input,textarea,select,[tabindex]:not([tabindex="-1"])';
+const ARROWS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+
+function reachable(el) {
+  if (el.disabled || el.closest('[inert],[hidden],[aria-hidden="true"]')) return false;
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height || getComputedStyle(el).visibility !== 'visible') return false;
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+  const hit = document.elementFromPoint(x, y);
+  // Under another screen or a sheet; a control scrolled below a bar still counts.
+  return !hit || el.contains(hit) || hit.contains(el) || scroller(el)?.contains(hit) || isBar(hit);
+}
+
+const isBar = (el) => Boolean(el.closest('[role="tablist"],header'));
+
+function scroller(el) {
+  for (let node = el?.parentElement; node; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
+  }
+  return null;
+}
+
+function nearest(from, [dx, dy], all) {
+  const a = from.getBoundingClientRect();
+  let best = null;
+  let bestScore = Infinity;
+  for (const el of all) {
+    if (el === from) continue;
+    const b = el.getBoundingClientRect();
+    const ahead = dx > 0 ? b.left - a.right : dx < 0 ? a.left - b.right : dy > 0 ? b.top - a.bottom : a.top - b.bottom;
+    if (ahead < -4) continue;
+    const gap = dx ? Math.max(0, b.top - a.bottom, a.top - b.bottom) : Math.max(0, b.left - a.right, a.left - b.right);
+    const drift = dx ? Math.abs(b.top + b.height / 2 - a.top - a.height / 2) : Math.abs(b.left - a.left);
+    const score = Math.max(0, ahead) + gap * 4 + drift * 0.3;
+    if (score < bestScore) [best, bestScore] = [el, score];
+  }
+  return best;
+}
+
+function onArrow(event) {
+  const dir = ARROWS[event.key];
+  if (!dir || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const active = document.activeElement;
+  if (active?.matches('textarea,select,[contenteditable="true"],input:not([type="checkbox"],[type="radio"])')) {
+    // A one-line field keeps left and right for the caret; up and down leave it.
+    if (!active.matches('input') || dir[0]) return;
+  }
+  // Tabs and radio groups already walk their own axis.
+  const group = active?.closest('[role="tablist"],[role="radiogroup"]');
+  if (group) {
+    const column = getComputedStyle(group).flexDirection.startsWith('column');
+    // The tablist walks only left and right, so the side menu's up and down are ours.
+    if (column && dir[1] && group.matches('[role="tablist"]')) {
+      const tabs = [...group.querySelectorAll('[role="tab"]')].filter(reachable);
+      const tab = tabs[(tabs.indexOf(active) + dir[1] + tabs.length) % tabs.length];
+      event.preventDefault();
+      event.stopPropagation();
+      tab?.focus({ focusVisible: true });
+      tab?.click();
+      return;
+    }
+    if (column ? dir[1] : dir[0]) return;
+  }
+  const all = [...document.querySelectorAll(FOCUSABLE)].filter(reachable);
+  const from = active && active !== document.body && all.includes(active) ? active : null;
+  let next = from ? nearest(from, dir, group ? all.filter((el) => !group.contains(el)) : all)
+    : all.find((el) => !isBar(el)) ?? all[0];
+  // Coming back into the tabs lands on the current one.
+  const tabs = next?.closest('[role="tablist"]');
+  if (tabs && tabs !== group) next = tabs.querySelector('[aria-selected="true"]') ?? next;
+  event.preventDefault();
+  event.stopPropagation();
+  if (next) {
+    next.focus({ focusVisible: true });
+    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  } else {
+    (scroller(active) ?? [...document.querySelectorAll('*')].find((el) => el.firstElementChild && scroller(el.firstElementChild) === el))
+      ?.scrollBy({ top: dir[1] * 120 });
+  }
+}
+
+let keyboardReady = false;
+function setupKeyboard() {
+  if (keyboardReady || typeof document === 'undefined') return;
+  keyboardReady = true;
+  document.addEventListener('keydown', onArrow, true);
+  const style = document.createElement('style');
+  style.textContent = '#exact-root :focus-visible { outline: 2px solid currentColor !important; outline-offset: -2px; }';
+  document.head.append(style);
+}
+
 export function connect({ changed, agent }) {
+  setupKeyboard();
   if (typeof changed === 'function') notifyChanged = changed;
   isAgent = Boolean(agent);
 }

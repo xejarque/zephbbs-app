@@ -912,7 +912,18 @@ component App
         refreshAll()
       else if key == "t" or key == "T"
         nextTheme()
-      else if key == "Escape" and stack(nav).length > 1
+      else if key == "l" or key == "L"
+        if top(nav).name != "link"
+          openLinkSheet()
+      else if key == "a" or key == "A"
+        if top(nav).name != "appearance"
+          openAppearance()
+      else if (key == "n" or key == "N") and (not status.loginGate or status.loginAuthenticated)
+        if top(nav).name == "board"
+          openCompose(top(nav).params.id)
+        else if top(nav).name == "mail"
+          openMailCompose()
+      else if (key == "Escape" or key == "Backspace") and stack(nav).length > 1
         goBack()
 
   action openAppearance
@@ -1600,8 +1611,10 @@ component App
                 Meters(meters=status.meters)
           box flex=1
           column gap="4px" color="bbs.dim" testId="key-hints"
+            text "Flechas mover · Enter abrir"
             text "1-5 secciones · Esc volver"
-            text "R actualizar · T tema"
+            text "N nuevo · R actualizar"
+            text "L enlace · A aspecto · T tema"
       column class=(wide ? StageWide : Stage)
         for t in nav.tabs key=t.name
           column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
