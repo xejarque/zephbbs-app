@@ -1,0 +1,16 @@
+{
+  "name": "ZephBBS",
+  "short_name": "ZephBBS",
+  "id": "com.zephcore.zephbbs",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "assets/icon-1024-WPGNwV8t.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "lang": "es"
+}

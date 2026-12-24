@@ -1,0 +1,5 @@
+ZephTerm.ttf is built by tools/font/build-font.ts.
+
+- Text glyphs: unscii-8 by Viznut, released into the public domain, http://viznut.fi/unscii/.
+  Drawn at double height, with the accents redrawn.
+- Icons (U+E000 to U+E019): drawn for ZephBBS (tools/font/icons.txt), under this repository's licence.

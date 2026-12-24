@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="es" data-tema="fosforo">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZephBBS: una BBS por radio LoRa</title>
+<meta name="description" content="Cliente gráfico para una BBS que vive dentro de un repetidor LoRa: tablones, correo, partidas y salas, sin Internet. Pruébalo en el navegador.">
+<meta property="og:title" content="ZephBBS: una BBS por radio LoRa">
+<meta property="og:description" content="Tablones, correo y partidas dentro de un repetidor, sin Internet.">
+<meta property="og:image" content="https://xejarque.github.io/zephbbs-app/img/icon-512.png">
+<link rel="icon" href="img/zbbs-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="img/icon-512.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="w">
+<a class="logo" href="#top" aria-label="ZBBS, inicio"><svg class="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 550 160" shape-rendering="crispEdges" role="img" aria-label="ZBBS"><path fill="currentColor" d="M10 0h140v10h-140zM0 10h160v10h-160zM190 10h90v10h-90zM320 10h90v10h-90zM460 10h90v10h-90zM0 20h160v10h-160zM190 20h100v10h-100zM320 20h100v10h-100zM450 20h100v10h-100zM0 30h30v10h-30zM130 30h30v10h-30zM190 30h30v10h-30zM260 30h30v10h-30zM320 30h30v10h-30zM390 30h30v10h-30zM450 30h30v10h-30zM0 40h30v10h-30zM130 40h30v10h-30zM190 40h30v10h-30zM260 40h30v10h-30zM320 40h30v10h-30zM390 40h30v10h-30zM450 40h30v10h-30zM0 50h90v10h-90zM130 50h30v10h-30zM190 50h90v10h-90zM320 50h90v10h-90zM450 50h90v10h-90zM0 60h70v10h-70zM110 60h50v10h-50zM190 60h100v10h-100zM320 60h100v10h-100zM460 60h90v10h-90zM0 70h50v10h-50zM90 70h70v10h-70zM190 70h30v10h-30zM260 70h30v10h-30zM320 70h30v10h-30zM390 70h30v10h-30zM520 70h30v10h-30zM0 80h30v10h-30zM70 80h90v10h-90zM190 80h30v10h-30zM260 80h30v10h-30zM320 80h30v10h-30zM390 80h30v10h-30zM520 80h30v10h-30zM0 90h30v10h-30zM90 90h20v10h-20zM130 90h30v10h-30zM190 90h30v10h-30zM260 90h30v10h-30zM320 90h30v10h-30zM390 90h30v10h-30zM520 90h30v10h-30zM0 100h30v10h-30zM90 100h20v10h-20zM130 100h30v10h-30zM190 100h100v10h-100zM320 100h100v10h-100zM450 100h100v10h-100zM0 110h160v10h-160zM190 110h100v10h-100zM320 110h100v10h-100zM450 110h100v10h-100zM0 120h160v10h-160zM190 120h90v10h-90zM320 120h90v10h-90zM450 120h90v10h-90zM10 130h140v10h-140zM30 140h30v10h-30zM30 150h10v10h-10z"/><path fill="var(--accent)" d="M110 90h20v10h-20zM110 100h20v10h-20z"/></svg></a>
+<nav aria-label="Secciones"><a href="#que-es">Qué es</a><a href="#dentro">Qué hay dentro</a><a href="#empezar">Empezar</a><a href="#estado">Estado</a><a href="https://github.com/xejarque/zephbbs-app">Código</a></nav>
+</div></header>
+<main id="top">
+<div class="w hero">
+<h1>Un tablón de anuncios dentro de un repetidor</h1>
+<p class="lead">ZephBBS es la app para entrar en una BBS que funciona por radio LoRa. Lees tablones, mandas correo y juegas al ajedrez con quien tengas al alcance de la malla. No hace falta Internet, ni cobertura, ni una cuenta.</p>
+<p class="btns"><button class="btn" id="encender" type="button">Probar la demo aquí</button><a class="btn alt" href="demo/">Abrir la app a pantalla completa</a></p>
+<figure class="crt" id="crt">
+<div class="temas" role="group" aria-label="Tema de la página"><button type="button" data-t="fosforo" aria-pressed="true">Fósforo</button><button type="button" data-t="ambar" aria-pressed="false">Ámbar</button><button type="button" data-t="sysopansi" aria-pressed="false">SysOp ANSI</button><button type="button" data-t="micro64" aria-pressed="false">Micro 64</button><button type="button" data-t="teletexto" aria-pressed="false">Teletexto</button><button type="button" data-t="papelcontinuo" aria-pressed="false">Papel continuo</button><button type="button" data-t="synthwave" aria-pressed="false">Synthwave</button></div>
+<div class="pant"><img id="foto" src="img/tema-fosforo.webp" width="1120" height="760" alt="Pantalla de inicio de ZephBBS: estación, señal, tablones, boletines y comunidad"></div>
+<figcaption id="pie">Fósforo. Verde P1, el clásico. La app trae estos siete temas; elige uno y la página se viste igual.</figcaption>
+</figure>
+</div>
+
+<section class="w dos" id="que-es">
+<div class="txt"><h2>Qué es una BBS, y qué hace aquí</h2>
+<p>En los ochenta y noventa, antes de la web, la gente llamaba con un módem al ordenador de otra persona. Allí encontraba mensajes, archivos y juegos. A eso se le llamaba BBS, <i>bulletin board system</i>.</p>
+<p>Esta recupera la idea y cambia el teléfono por radio. La BBS vive en un <b>repetidor LoRa con firmware ZephtaCore</b>, por ejemplo una caja con un panel solar en un tejado o en un monte. Guarda los mensajes en su propia memoria, sin un ordenador al lado.</p>
+<p>Un chat de malla se pierde si no estabas escuchando. Un tablón se queda: lo que alguien publica por la mañana lo lees tú por la noche.</p></div>
+<div class="marco"><h3>Para quién</h3>
+<ul class="menu"><li><b>Grupos locales</b><span>Avisos, quedadas y normas en un sitio que no depende de nadie más.</span></li><li><b>Montaña</b><span>Dejar un mensaje a quien pase después por la zona.</span></li><li><b>Radio</b><span>Un servicio al que merece la pena apuntar la antena.</span></li><li><b>Nostalgia</b><span>El aspecto es el de entonces. La lentitud también.</span></li></ul></div>
+</section>
+
+<section class="w">
+<h2>El camino de un mensaje</h2>
+<ol class="via"><li><b>Tu pantalla</b><span>La app en el navegador o en el móvil.</span></li><li><b>Tu radio</b><span>Un Companion MeshCore, enlazado por Bluetooth.</span></li><li><b>La malla</b><span>LoRa, directo o saltando por otros repetidores.</span></li><li><b>La BBS</b><span>El repetidor guarda la publicación y te confirma que ha llegado.</span></li></ol>
+</section>
+
+<section class="w" id="dentro">
+<h2>Qué hay dentro</h2>
+<div class="dos"><ul class="menu">
+<li><b>Tablones</b><span>Leer y publicar por temas. Puedes retirar lo que escribiste: la BBS comprueba que la clave es la tuya.</span></li>
+<li><b>Novedades</b><span>Lo último de cada tablón, solo cuando lo pides, para no ocupar la radio.</span></li>
+<li><b>Correo</b><span>Mensajes privados entre usuarios de la BBS, con aviso de los no leídos.</span></li>
+<li><b>Partidas</b><span>Ajedrez y damas contra el bot u otra persona. Las jugadas ilegales se descartan antes de gastar radio.</span></li>
+<li><b>Minijuegos</b><span>Wordle, ahorcado, blackjack y trivia, con clasificación.</span></li>
+<li><b>Comunidad</b><span>Muro de firmas, encuesta, directorio y tu perfil.</span></li>
+<li><b>Noticias</b><span>Tiempo, actividad solar y titulares, si la BBS los publica.</span></li></ul>
+<ul class="menu">
+<li><b>Boletines</b><span>Textos fijos del SysOp: normas, guías, avisos.</span></li>
+<li><b>Salas</b><span>El chat de la sala del nodo y las que oiga tu radio, aunque no entres en ninguna BBS.</span></li>
+<li><b>Vecinos</b><span>A quién oye un repetidor, con MeshCore y Meshtastic por separado.</span></li>
+<li><b>BBS privadas</b><span>Entrada con contraseña cuando el SysOp la pone.</span></li>
+<li><b>Teclado</b><span><kbd>1</kbd> a <kbd>4</kbd> secciones, <kbd>R</kbd> actualizar, <kbd>N</kbd> nuevo, <kbd>T</kbd> tema, <kbd>Esc</kbd> volver.</span></li>
+<li><b>Bytes a la vista</b><span>Los formularios cuentan bytes, porque cada mensaje tiene que caber en una trama LoRa.</span></li></ul></div>
+<div class="fotos">
+<figure><img src="img/movil-home.webp" width="780" height="1688" loading="lazy" alt="Inicio en el móvil"><figcaption>Inicio y señal</figcaption></figure>
+<figure><img src="img/movil-board.webp" width="780" height="1688" loading="lazy" alt="Un tablón con dos publicaciones"><figcaption>Un tablón</figcaption></figure>
+<figure><img src="img/movil-mail.webp" width="780" height="1688" loading="lazy" alt="Buzón de correo"><figcaption>Correo</figcaption></figure>
+<figure><img src="img/movil-chess.webp" width="780" height="1688" loading="lazy" alt="Partida de ajedrez contra el bot"><figcaption>Ajedrez por radio</figcaption></figure></div>
+</section>
+
+<section class="w dos" id="empezar">
+<div class="txt"><h2>Empezar</h2>
+<ol class="pasos">
+<li><b>Mira la demo.</b> No necesita radio: los datos son de ejemplo y nada sale de tu navegador.</li>
+<li><b>Consigue un Companion MeshCore con Bluetooth.</b> Es la radio que llevas encima.</li>
+<li><b>Ten una BBS al alcance.</b> Si no hay ninguna, monta la tuya: instala <a href="https://xejarque.github.io/ZephtaCore/">ZephtaCore</a> como repetidor en una placa con memoria suficiente y actívala con <code>mc.bbs.enable on</code>.</li>
+<li><b>Abre la app en Chrome o Edge</b> de escritorio, pulsa «Conectar el Companion» y elige la BBS de la lista.</li></ol>
+<p>Una BBS aparece si su nombre contiene <code>BBS</code> o <code>ZBBS</code> y tu radio ha oído su anuncio.</p></div>
+<div class="marco"><h3>Compilar la web</h3>
+<p>Hace falta Bun 1.4.2, Rust y una copia de expo/exact. El README tiene los pasos completos.</p>
+<pre>git clone https://github.com/xejarque/zephbbs-app
+cd zephbbs-app
+bun exact.mjs web</pre>
+<p>¿Prefieres la terminal? Existe <a href="https://xejarque.github.io/zephbbs-cli/">zbbs</a>.</p></div>
+</section>
+
+<section class="w" id="estado">
+<h2>Qué funciona hoy</h2>
+<div class="tabla"><table><thead><tr><th>Plataforma</th><th>Bluetooth</th><th>Qué se ha comprobado</th></tr></thead><tbody>
+<tr><th>Web (Chrome, Edge)</th><td>Sí</td><td>Conexión y respuesta de una BBS real en macOS. Escribir y reconectar, pendiente de probar con radio.</td></tr>
+<tr><th>Android</th><td>Programado</td><td>El APK compila. Falta probarlo en un teléfono.</td></tr>
+<tr><th>iPhone</th><td>Programado</td><td>Solo en el simulador.</td></tr>
+<tr><th>macOS, Linux, Windows</th><td>No</td><td>Solo la demo.</td></tr></tbody></table></div>
+<div class="txt" style="margin-top:28px"><p>Todavía no hay instaladores publicados. La versión web es la forma de usarla.</p>
+<p>LoRa manda muy pocos datos por segundo, así que abrir un tablón tarda unos segundos. Si una publicación, un correo o una jugada se queda sin confirmar, la app no la repite sola. Mira si llegó antes de volver a enviarla.</p>
+<p>La sección Archivos aparece en la demo, pero los firmwares publicados se compilan sin almacenamiento de archivos.</p></div>
+</section>
+
+<section class="w" id="familia">
+<h2>Los otros proyectos</h2>
+<p class="txt">ZephBBS es una pieza de un conjunto: dos firmwares para la radio y cuatro formas de hablar con ella.</p>
+<ul class="menu fam">
+<li><a href="https://xejarque.github.io/meshtacore-firmware/">Meshtacore</a><span>Firmware. Parte de Meshtastic y le añade MeshCore en la misma radio, comandos por radio y herramientas para nodos remotos.</span></li>
+<li><a href="https://xejarque.github.io/ZephtaCore/">ZephtaCore</a><span>Firmware. Parte de ZephCore, compatible con MeshCore, y le añade Meshtastic. Puede alojar una BBS dentro del repetidor.</span></li>
+<li><a href="https://xejarque.github.io/nexus-android/">MeshtaCore para Android</a><span>App de móvil. Mensajes, nodos y mapa de las dos redes, con diagnóstico de radio y administración de repetidores.</span></li>
+<li><a href="https://xejarque.github.io/Remote-Terminal-for-MeshCore/">RemoteTerm</a><span>Servidor web. Deja la radio en casa y úsala desde el navegador. Este fork entiende los dos firmwares.</span></li>
+<li><a href="https://xejarque.github.io/zephbbs-cli/">zbbs</a><span>La misma BBS desde una ventana de terminal.</span></li>
+</ul></section>
+</main>
+<footer><div class="w"><p>Código con licencia <a href="https://github.com/xejarque/zephbbs-app/blob/main/LICENSE">MIT</a>. La letra ZephTerm parte de unscii-8, de Viznut, en dominio público. Capturas con datos de ejemplo.</p><p>Proyecto independiente. No está afiliado a MeshCore ni a Meshtastic®, marca registrada de Meshtastic LLC.</p></div></footer>
+<script>
+const L={"fosforo":["Fósforo","Verde P1, el clásico"],"ambar":["Ámbar","Monitor de 1983"],"sysopansi":["SysOp ANSI","Azul de MS-DOS"],"micro64":["Micro 64","38911 bytes libres"],"teletexto":["Teletexto","Página 100"],"papelcontinuo":["Papel continuo","Claro, para leer al sol"],"synthwave":["Synthwave","Neón de medianoche"]};
+const $=i=>document.getElementById(i),R=document.documentElement;
+function tema(k){if(!L[k])return;R.dataset.tema=k;for(const b of document.querySelectorAll('[data-t]'))b.setAttribute('aria-pressed',b.dataset.t===k);const f=$('foto');if(f)f.src='img/tema-'+k+'.webp';$('pie').textContent=f?L[k][0]+'. '+L[k][1]+'.':'Demo en marcha. Dentro de ella, la tecla T cambia de tema.';try{localStorage.setItem('zbbs-web-tema',k)}catch{}}
+document.querySelector('.temas').onclick=e=>e.target.dataset.t&&tema(e.target.dataset.t);
+try{tema(localStorage.getItem('zbbs-web-tema'))}catch{}
+$('encender').onclick=()=>{const p=document.querySelector('.pant');if(!p.querySelector('iframe')){p.innerHTML='<iframe src="demo/" title="Demo de ZephBBS" allow="bluetooth"></iframe>';$('crt').classList.add('viva');$('pie').textContent='Demo en marcha, con datos de ejemplo. Dentro de ella, la tecla T cambia de tema.'}$('crt').scrollIntoView({block:'start'})};
+</script>
+</body></html>

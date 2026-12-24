@@ -1,0 +1,164 @@
+{
+  "routes": [
+    {
+      "name": "boards",
+      "pattern": "/",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "login",
+      "pattern": "/login",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "board",
+      "pattern": "/board/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "boardPost",
+      "pattern": "/board/:id/post/:post/:page",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "compose",
+      "pattern": "/compose/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "bulletin",
+      "pattern": "/bulletin/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "link",
+      "pattern": "/link",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "appearance",
+      "pattern": "/tema",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "community",
+      "pattern": "/comunidad",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "rooms",
+      "pattern": "/salas",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "communityWall",
+      "pattern": "/comunidad/muro",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "communityPoll",
+      "pattern": "/comunidad/encuesta",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "communityProfile",
+      "pattern": "/comunidad/perfil",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "mail",
+      "pattern": "/mail",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "mailItem",
+      "pattern": "/mail/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "mailCompose",
+      "pattern": "/mail-compose",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "games",
+      "pattern": "/games",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "game",
+      "pattern": "/game/:kind/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "door",
+      "pattern": "/door/:game",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "feeds",
+      "pattern": "/feeds",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "media",
+      "pattern": "/media",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "mediaItem",
+      "pattern": "/media/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "mediaUpload",
+      "pattern": "/media-upload",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "notfound",
+      "pattern": "",
+      "render": "client",
+      "notfound": true
+    }
+  ],
+  "files": {
+    "assets/icon-1024.png": "assets/icon-1024-WPGNwV8t.png",
+    "assets/ZephTerm.ttf": "assets/ZephTerm-BNJS9LPB.ttf",
+    "picker-glue.js": "picker-glue-YfmooXPJ.js",
+    "storage-request.js": "storage-request-Kp-h93fi.js",
+    "style.css": "style-EkY0cT6X.css",
+    "app.js": "app-CM4HEUEZ.js",
+    "canvas-capture-D1ClTkvY.js": "canvas-capture-D1ClTkvY.js",
+    "fragment-Bfm55I2u.js": "fragment-Bfm55I2u.js",
+    "input-glue-DDjaT8Np.js": "input-glue-DDjaT8Np.js",
+    "media-glue-Bl2khv_-.js": "media-glue-Bl2khv_-.js",
+    "native-C1RA_4o9.js": "native-C1RA_4o9.js",
+    "storage-environment-ZabEiExM.js": "storage-environment-ZabEiExM.js",
+    "symbol-roles-t-avUqIW.js": "symbol-roles-t-avUqIW.js",
+    "ts-sqlite-DttALVWN.js": "ts-sqlite-DttALVWN.js"
+  }
+}
