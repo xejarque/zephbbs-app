@@ -828,6 +828,9 @@ fn isMoveTarget(legalKnown: bool, reach: string, picked: string, coord: string):
 // Bytes of a text as UTF-8: every escaped byte is "%XX", three characters for one.
 fn utf8Bytes(value: string): number = (2 * encodeURIComponent(value).replaceAll("%", "").length - encodeURIComponent(value).length)
 
+// The 160-byte radio line also carries the recipient of a mail (mailTextMax in bbs-core).
+fn mailLimit(recipient: string): number = utf8Bytes(recipient.trim()) <= 7 ? 128 : utf8Bytes(recipient.trim()) >= 135 ? 0 : 135 - utf8Bytes(recipient.trim())
+
 fn squareColor(dark: bool): string = dark ? "woodDark" : "woodLight"
 fn toneColor(tone: string): string = tone == "turn" ? "bbs.sel" : tone == "win" ? "toneWin" : tone == "lose" ? "toneLose" : tone == "check" ? "toneCheck" : "toneWait"
 fn boardHint(myTurn: bool, active: bool, picked: string): string = not active ? "" : not myTurn ? "Cuando mueva tu rival, toca Actualizar para ver su jugada." : picked == "" ? "Toca una de tus piezas para ver a dónde puede ir." : "Toca una casilla marcada para mover."
@@ -960,6 +963,13 @@ component App
   // Reads of a game while the bot thinks; its move reaches the app only when asked for.
   state botReads = 0
   state deletingPostRoute = ""
+  // The screen that asked, so a slow answer never closes or covers another one.
+  state postRoute = ""
+  state mailRoute = ""
+  state mailDeleteRoute = ""
+  state matchRoute = ""
+  state uploadRoute = ""
+  state mediaDeleteRoute = ""
   state postDeleteError = ""
   state postDeleteNotice = ""
   state postPageBoardId = ""
@@ -1023,13 +1033,13 @@ component App
   resource bbsUsers = loadBbsUsers() as shape BbsUser[] else empty()
   resource news = loadNews(newsSession == status.inboxSession ? newsAsked : 0) as shape NewsList
   resource rooms = loadRooms(top(nav).name == "rooms", roomPage) as shape RoomsView
-  resource triviaGame = loadTrivia() as shape TriviaView
+  resource triviaGame = loadTrivia(status.inboxSession) as shape TriviaView
   resource gamesList = loadGames() as shape GameSummary[] else empty()
   resource gameDetail = loadGameDetail(activeGameKind, activeGameId) as shape GameDetail
   resource doorsPanel = loadDoorsPanel(rankingKind) as shape DoorsPanel
-  resource wordleGame = loadWordle(wordleDraft) as shape WordleView
-  resource hangmanGame = loadHangman() as shape HangmanView
-  resource blackjackGame = loadBlackjack() as shape BlackjackView
+  resource wordleGame = loadWordle(wordleDraft, status.inboxSession) as shape WordleView
+  resource hangmanGame = loadHangman(status.inboxSession) as shape HangmanView
+  resource blackjackGame = loadBlackjack(status.inboxSession) as shape BlackjackView
   resource feedsData = loadFeeds() as shape FeedsView
   resource mediaItems = loadMediaList(mediaPage) as shape MediaPage else empty()
   resource mediaDetail = downloadMedia(activeMediaId, status.inboxSession) as shape MediaDownloaded
@@ -1220,7 +1230,7 @@ component App
     send contactPicked = selectBleContact(pkHex)
 
   action afterContactPicked
-    if top(nav).name == "link"
+    if top(nav).name == "link" and (match contactPicked { case some(r) => r.ok, case none => false })
       nav = back(nav)
 
   action resyncContacts
@@ -1270,7 +1280,7 @@ component App
     refresh rooms
 
   action postToRoom
-    if roomDraft.trim() != "" and utf8Bytes(roomDraft.trim()) <= 151 and not pending(roomPosted)
+    if roomDraft.trim() != "" and utf8Bytes(roomDraft.trim()) <= 136 and not pending(roomPosted)
       roomNotice = ""
       send roomPosted = roomPost(roomDraft.trim())
 
@@ -1405,12 +1415,14 @@ component App
 
   action submitPost(boardId: string)
     if draftMessage.trim() != "" and not pending(sentPost)
+      postRoute = `${top(nav).id}`
       send sentPost = postToBoard(boardId, draftMessage.trim())
 
   action afterPost
-    postError = postErrMsg
-    if postErrMsg == "" and top(nav).name == "compose"
-      nav = back(nav)
+    if `${top(nav).id}` == postRoute
+      postError = postErrMsg
+      if postErrMsg == ""
+        nav = back(nav)
 
   action pageMail(page: number)
     if top(nav).name == "mail" and not pending(mailList) and not pending(status) and page >= 1 and page <= mailList.totalPages
@@ -1441,20 +1453,23 @@ component App
     mailBody = v
 
   action submitMail
-    if mailTo.trim() != "" and mailBody.trim() != "" and not pending(sentMail)
+    if mailTo.trim() != "" and mailBody.trim() != "" and utf8Bytes(mailBody.trim()) <= mailLimit(mailTo) and not pending(sentMail)
+      mailRoute = `${top(nav).id}`
       send sentMail = sendMailMsg(mailTo.trim(), mailBody.trim())
 
   action afterMailSend
-    mailError = mailErrMsg
-    if mailErrMsg == "" and top(nav).name == "mailCompose"
-      nav = back(nav)
+    if `${top(nav).id}` == mailRoute
+      mailError = mailErrMsg
+      if mailErrMsg == ""
+        nav = back(nav)
 
   action removeMail(id: string)
     confirmKey = ""
+    mailDeleteRoute = `${top(nav).id}`
     send deletedMail = deleteMailMsg(id)
 
   action afterMailDelete
-    if deletedMailOk and top(nav).name == "mailItem"
+    if deletedMailOk and `${top(nav).id}` == mailDeleteRoute
       nav = back(nav)
 
   action startMatch(kind: string, opponent: string, side: string)
@@ -1462,6 +1477,7 @@ component App
     draftMove = ""
     gameError = ""
     matchError = ""
+    matchRoute = `${top(nav).id}`
     send gameCreated = createGame(kind, opponent, side)
 
   action toggleMatchOptions
@@ -1480,7 +1496,8 @@ component App
       let kind = createdGameTarget.startsWith("k:") ? "k" : "c"
       let id = createdGameTarget.slice(2)
       showMatchOptions = false
-      nav = push(nav, path("game", kind, id))
+      if `${top(nav).id}` == matchRoute
+        nav = push(nav, path("game", kind, id))
     else
       matchError = matchRejection
 
@@ -1590,6 +1607,7 @@ component App
 
   action submitMediaUpload
     if mediaTitle.trim() != "" and (mediaKind == "ansi" ? mediaBody.trim() != "" : isDemoLink(status.transportKey) and mediaPickedPath != "") and not pending(uploadedMedia)
+      uploadRoute = `${top(nav).id}`
       send uploadedMedia = uploadMedia(mediaKind, mediaTitle.trim(), mediaBody, mediaPickedPath, mediaPickedSize, status.inboxSession)
 
   action pageMedia(page: number)
@@ -1597,17 +1615,19 @@ component App
       mediaPage = page
 
   action afterMediaUpload
-    mediaError = mediaErrMsg
-    if mediaErrMsg == "" and top(nav).name == "mediaUpload"
-      mediaPage = 1
-      nav = back(nav)
+    if `${top(nav).id}` == uploadRoute
+      mediaError = mediaErrMsg
+      if mediaErrMsg == ""
+        mediaPage = 1
+        nav = back(nav)
 
   action removeMedia(id: string)
     confirmKey = ""
+    mediaDeleteRoute = `${top(nav).id}`
     send deletedMedia = deleteMediaItem(id)
 
   action afterMediaDelete
-    if deletedMediaOk and top(nav).name == "mediaItem"
+    if deletedMediaOk and `${top(nav).id}` == mediaDeleteRoute
       nav = back(nav)
 
   view
@@ -1886,8 +1906,8 @@ component App
                               column gap="8px" padding="8px 10px 12px 10px"
                                 textarea appearance="none" value=roomDraft input=editRoomDraft rows=2 aria-label="Mensaje para la sala" placeholder="Habla en la sala…" class=Field testId="room-input"
                                 row gap="12px" align-items="center" justify-content="space-between"
-                                  ByteCount(used=utf8Bytes(roomDraft.trim()), limit=151)
-                                  button appearance="none" press=postToRoom disabled=(roomDraft.trim() == "" or utf8Bytes(roomDraft.trim()) > 151 or pending(roomPosted)) class=BtnMain testId="room-send"
+                                  ByteCount(used=utf8Bytes(roomDraft.trim()), limit=136)
+                                  button appearance="none" press=postToRoom disabled=(roomDraft.trim() == "" or utf8Bytes(roomDraft.trim()) > 136 or pending(roomPosted)) class=BtnMain testId="room-send"
                                     text "Enviar"
                             else
                               text "Solo lectura: aquí no puedes escribir." color="bbs.dim" padding="8px 10px"
@@ -2263,12 +2283,12 @@ component App
                       Panel(title="Mensaje", id="mail-message-heading")
                         column gap="12px" padding="4px 10px 10px 10px"
                           textarea appearance="none" value=mailBody input=editMailBody placeholder="Escribe tu mensaje privado…" aria-label="Texto del mensaje" rows=5 class=Field testId="mail-body-input"
-                          ByteCount(used=utf8Bytes(mailBody.trim()), limit=128)
+                          ByteCount(used=utf8Bytes(mailBody.trim()), limit=mailLimit(mailTo))
                           if mailError != ""
                             text mailError role="alert" color="bbs.err" testId="mail-compose-error"
                           if pending(sentMail)
                             Busy(label="Enviando el mensaje privado por LoRa…")
-                          button appearance="none" press=submitMail aria-label="Enviar mensaje" disabled=(mailTo.trim() == "" or mailBody.trim() == "" or utf8Bytes(mailBody.trim()) > 128 or pending(sentMail)) class=BtnMain testId="mail-compose-send"
+                          button appearance="none" press=submitMail aria-label="Enviar mensaje" disabled=(mailTo.trim() == "" or mailBody.trim() == "" or utf8Bytes(mailBody.trim()) > mailLimit(mailTo) or pending(sentMail)) class=BtnMain testId="mail-compose-send"
                             Icon(name="send")
                             text "Enviar"
                       text "El correo llega a los usuarios registrados en la BBS de este repetidor." color="bbs.dim"

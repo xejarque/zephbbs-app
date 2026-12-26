@@ -3,6 +3,7 @@ import { layoutDetail } from './detail-render.ts';
 import type { Line } from './full-screen.ts';
 import { getLocale, t } from './i18n.ts';
 import type { RadioSession } from './radio.ts';
+import { plain } from './text.ts';
 import type { Detail, Message, ResourceView, Row } from './views.ts';
 
 export const RADIO_VIEW: ResourceView = {
@@ -19,8 +20,6 @@ export const RADIO_VIEW: ResourceView = {
     return { entries: [] };
   },
 };
-
-const plain = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, ' ');
 
 export const newMessages = (n: number): string => n === 1 ? t('1 new') : t('{n} new', { n });
 

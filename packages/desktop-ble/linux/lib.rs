@@ -1,8 +1,8 @@
 //! El puente de `app.ts` con `zbbs-ble` (`apps/ble-helper`) en Linux y Windows. Un paquete de Exact solo puede usar
 //! `exact_painted` y `std`, así que el Bluetooth vive en ese programa, que va junto al ejecutable de la app.
 //!
-//! Se abre con la primera petición, se le habla por su entrada y su salida (una línea JSON cada vez) y acaba al
-//! cerrarle la entrada. Si no está o se cierra, la app sigue con la demo y la petición siguiente lo abre otra vez.
+//! Se abre al pedirle algo que no sea el estado, se le habla por su entrada y su salida (una línea JSON cada vez) y
+//! acaba al cerrarle la entrada. Si no está o se cierra, la app sigue con la demo y volver a conectar lo abre otra vez.
 
 use exact_painted::package::{json, Context, Json, Notifier, Package, Reply};
 use std::collections::BTreeMap;
@@ -11,9 +11,11 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-type Pending = Arc<Mutex<BTreeMap<u64, Reply>>>;
+/// Las respuestas que faltan; `None` cuando el programa ya no va a contestar más.
+type Pending = Arc<Mutex<Option<BTreeMap<u64, Reply>>>>;
 
 const GONE: &str = "El programa de Bluetooth de ZephBBS se cerró. Vuelve a conectar.";
+const BROKEN: &str = "El programa de Bluetooth de ZephBBS no arranca. En Linux necesita BlueZ y libdbus.";
 const MISSING: &str = "Falta el programa de Bluetooth de ZephBBS. Descomprime la descarga entera y abre la app desde su carpeta.";
 
 struct Helper {
@@ -26,10 +28,7 @@ impl Drop for Helper {
     fn drop(&mut self) {
         // Con la entrada cerrada suelta el Companion y acaba solo.
         self.input = None;
-        let pending = std::mem::take(&mut *lock(&self.pending));
-        for (_, reply) in pending {
-            answer(reply, Err(GONE));
-        }
+        finish(&self.pending, GONE);
         for _ in 0..20 {
             if !matches!(self.child.try_wait(), Ok(None)) {
                 return;
@@ -58,6 +57,14 @@ fn answer(reply: Reply, result: Result<&Json, &str>) {
     });
 }
 
+/// No habrá más respuestas: falla las que faltan.
+fn finish(pending: &Pending, why: &str) {
+    let left = lock(pending).take();
+    for (_, reply) in left.into_iter().flatten() {
+        answer(reply, Err(why));
+    }
+}
+
 /// Junto a la app, o donde diga `ZBBS_BLE_HELPER` al desarrollar.
 fn program() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("ZBBS_BLE_HELPER") {
@@ -80,27 +87,26 @@ fn open(notifier: Notifier) -> Option<Helper> {
     let mut child = command.spawn().ok()?;
     let input = child.stdin.take();
     let output = child.stdout.take()?;
-    let pending = Pending::default();
+    let pending: Pending = Arc::new(Mutex::new(Some(BTreeMap::new())));
     let waiting = pending.clone();
     std::thread::spawn(move || {
+        let mut spoke = false;
         for line in BufReader::new(output).lines() {
             let Ok(line) = line else { break };
             let Ok(message) = line.parse::<Json>() else { continue };
+            spoke = true;
             match message["changed"].as_str() {
                 Some("ble") => notifier.changed("desktop-ble.bleStatus"),
                 Some(_) => notifier.changed("desktop-ble.bleReady"),
                 None => {
-                    let asked = message["id"].as_u64().and_then(|id| lock(&waiting).remove(&id));
+                    let asked = message["id"].as_u64().and_then(|id| lock(&waiting).as_mut()?.remove(&id));
                     if let Some(reply) = asked {
                         answer(reply, message["error"].as_str().map_or(Ok(&message["answer"]), Err));
                     }
                 }
             }
         }
-        let left = std::mem::take(&mut *lock(&waiting));
-        for (_, reply) in left {
-            answer(reply, Err(GONE));
-        }
+        finish(&waiting, if spoke { GONE } else { BROKEN });
         notifier.changed("desktop-ble.bleStatus");
         notifier.changed("desktop-ble.bleReady");
     });
@@ -109,8 +115,12 @@ fn open(notifier: Notifier) -> Option<Helper> {
 
 impl DesktopBle {
     fn ask(&mut self, request: &Json, reply: Reply) {
-        if self.helper.as_mut().is_some_and(|h| !matches!(h.child.try_wait(), Ok(None))) {
+        if self.helper.as_ref().is_some_and(|h| lock(&h.pending).is_none()) {
             self.helper = None;
+        }
+        // Leer el estado no abre el programa: su cierre hace releerlo, y uno que no arranca se abriría sin parar.
+        if self.helper.is_none() && request["op"] == "ble_status" && program().is_some() {
+            return answer(reply, Ok(&json!({ "supported": true, "multipart": true, "connected": false })));
         }
         if self.helper.is_none() {
             self.helper = open(self.context.notifier());
@@ -125,13 +135,14 @@ impl DesktopBle {
         };
         self.next += 1;
         let id = self.next;
-        lock(&helper.pending).insert(id, reply);
+        match lock(&helper.pending).as_mut() {
+            Some(pending) => pending.insert(id, reply),
+            None => return answer(reply, Err(GONE)),
+        };
         let line = json!({ "id": id, "request": request });
-        let sent = helper.input.as_mut().is_some_and(|input| writeln!(input, "{line}").and_then(|()| input.flush()).is_ok());
-        if !sent {
-            if let Some(reply) = lock(&helper.pending).remove(&id) {
-                answer(reply, Err(GONE));
-            }
+        if let Some(input) = helper.input.as_mut() {
+            // Si ya no escucha, se está cerrando: quien lee su salida contesta con el motivo.
+            let _ = writeln!(input, "{line}").and_then(|()| input.flush());
         }
     }
 }

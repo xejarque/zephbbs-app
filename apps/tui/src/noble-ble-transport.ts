@@ -10,6 +10,7 @@ import {
   NUS_TX_UUID,
 } from 'bbs-core';
 import { t } from './i18n.ts';
+import { plain } from './text.ts';
 
 export interface DiscoveredDevice {
   id: string;
@@ -74,6 +75,9 @@ export class NobleBleTransport extends GattBbsTransport {
   private readonly known = new Map<string, Peripheral>();
   private selectedId: string | null = null;
   private peripheral: Peripheral | null = null;
+  /** The connection in use, so that a reconnection takes the same one. */
+  private linkKind: GattBleMode | null = null;
+  private readonly listening: (() => void)[] = [];
 
   /** Scans for Companion-looking devices; resolves with the ones seen after `durationMs`. */
   async scan(durationMs = 4000, onFound?: (device: DiscoveredDevice) => void): Promise<DiscoveredDevice[]> {
@@ -96,22 +100,29 @@ export class NobleBleTransport extends GattBbsTransport {
 
   selectDevice(id: string): void {
     if (!this.known.has(id)) throw new Error(t('Unknown device {id}; run scan() first.', { id }));
+    if (id !== this.selectedId) {
+      this.setTargetContact('');
+      this.linkKind = null;
+    }
     this.selectedId = id;
   }
 
-  async connect(chooseLink: ChooseLink = async () => 'ble-modem'): Promise<void> {
+  /** Without `chooseLink` it goes back to the connection used last. */
+  async connect(chooseLink?: ChooseLink): Promise<void> {
     if (!this.selectedId) throw new Error(t('No BLE device selected.'));
     const peripheral = this.known.get(this.selectedId);
     if (!peripheral) throw new Error(t('Selected BLE device is no longer known; scan again.'));
 
     this.status = 'connecting';
     this.resetSession();
+    this.stopListening();
     try {
       await this.link(peripheral);
       this.peripheral = peripheral;
-      this.deviceName = peripheral.advertisement.localName || 'Companion';
+      this.deviceName = plain(peripheral.advertisement.localName ?? '') || 'Companion';
       peripheral.once('disconnect', () => this.clearLink());
       await this.openSession(peripheral, chooseLink);
+      this.linkKind = this.mode;
     } catch (err) {
       this.status = 'disconnected';
       await withTimeout('disconnect', peripheral.disconnectAsync(), HANG_UP_TIMEOUT_MS).catch(() => undefined);
@@ -121,11 +132,18 @@ export class NobleBleTransport extends GattBbsTransport {
 
   async disconnect(): Promise<void> {
     try {
-      await this.peripheral?.disconnectAsync();
+      if (this.peripheral) await withTimeout('disconnect', this.peripheral.disconnectAsync(), HANG_UP_TIMEOUT_MS);
+    } catch {
+      // The other end is gone or not answering: nothing left to hang up.
     } finally {
       this.peripheral = null;
+      this.stopListening();
       this.clearLink();
     }
+  }
+
+  private stopListening(): void {
+    for (const stop of this.listening.splice(0)) stop();
   }
 
   /** A computer holding keys the Companion has forgotten is refused without ever asking for the PIN. */
@@ -142,15 +160,22 @@ export class NobleBleTransport extends GattBbsTransport {
   }
 
   /** The second connection is the Companion's BBS modem; the main one is its Nordic UART. */
-  private async openSession(peripheral: Peripheral, chooseLink: ChooseLink): Promise<void> {
+  private async openSession(peripheral: Peripheral, chooseLink?: ChooseLink): Promise<void> {
     const modem = await this.openChannel(peripheral, BBS_SVC_UUID, BBS_RX_UUID, BBS_TX_UUID, (u8) =>
       this.handleModemPacket(u8),
-    ).catch(() => null);
-    if (modem && (await chooseLink()) === 'ble-modem') {
+    ).catch((err: unknown) => {
+      // Coming back, the main connection may belong to the phone by now: don't take it instead.
+      if (!chooseLink && this.linkKind === 'ble-modem') throw err;
+      return null;
+    });
+    if (modem && (chooseLink ? await chooseLink() : this.linkKind ?? 'ble-modem') === 'ble-modem') {
       await this.startModemSession((bytes) => this.write(modem.rx, bytes));
       return;
     }
-    if (modem) await withTimeout('unsubscribe', modem.tx.unsubscribeAsync());
+    if (modem) {
+      this.stopListening();
+      await withTimeout('unsubscribe', modem.tx.unsubscribeAsync());
+    }
     await this.openMainSession(peripheral);
   }
 
@@ -173,7 +198,7 @@ export class NobleBleTransport extends GattBbsTransport {
   }
 
   private describe(p: Peripheral): DiscoveredDevice {
-    return { id: p.id, name: p.advertisement.localName || p.address || p.id, rssi: p.rssi };
+    return { id: p.id, name: plain(p.advertisement.localName || p.address || p.id), rssi: p.rssi };
   }
 
   private write(rx: Characteristic, bytes: Uint8Array): Promise<void> {
@@ -196,7 +221,9 @@ export class NobleBleTransport extends GattBbsTransport {
     const rx = characteristics.find((c) => c.uuid === rxId);
     const tx = characteristics.find((c) => c.uuid === txId);
     if (!rx || !tx) throw new Error(t('Service {uuid} not exposed by device.', { uuid: serviceUuid }));
-    tx.on('data', (data: Buffer) => onPacket(new Uint8Array(data)));
+    const onData = (data: Buffer): void => onPacket(new Uint8Array(data));
+    tx.on('data', onData);
+    this.listening.push(() => tx.removeListener('data', onData));
     await withTimeout('subscribe', tx.subscribeAsync());
     return { rx, tx };
   }

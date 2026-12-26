@@ -1,8 +1,9 @@
 import { BoxRenderable, type CliRenderer, type KeyEvent, StyledText, TextRenderable } from '@opentui/core';
-import { type BbsClient, type BbsHelloInfo, type BbsNodeTelemetry, CompanionChannelError, GattBbsTransport, PUSH_RF_RX, RepeaterError, type RepeaterFailure, utf8Decode } from 'bbs-core';
+import { type BbsClient, type BbsHelloInfo, type BbsNodeTelemetry, GattBbsTransport, PUSH_RF_RX, utf8Decode } from 'bbs-core';
 import { type MonitorState, monitorBand, monitorRail } from './dashboards.ts';
 import { COMPACT_MENU_WIDTH, HEADER_HEIGHT, WIDE_MENU_WIDTH, Header, type Hint, sidebarLines } from './header.ts';
 import { layoutDetail, toStyledText } from './detail-render.ts';
+import { explain } from './errors.ts';
 import { type Line, center, fitLine, focusLine, spinner, toStyled } from './full-screen.ts';
 import { meterLine, sparkline } from './gauges.ts';
 import { helpDetail } from './help.ts';
@@ -18,7 +19,7 @@ import type { RadioSession } from './radio.ts';
 import { RADIO_VIEW, radioRows } from './radio-view.ts';
 import { keepPlaying, play } from './sound.ts';
 import { crtEnabled } from './settings.ts';
-import { type Suggestions, completion, moveHighlight } from './suggestions.ts';
+import { type Suggestions, accepted, completion, moveHighlight } from './suggestions.ts';
 import { fit, removeLastGrapheme, scrollOffset, tableColumns, wrap } from './text.ts';
 import { theme } from './theme.ts';
 import { type Detail, MENU_VIEW, SECTIONS, SETTINGS_VIEW, TOP_VIEWS, type ResourceView, type Row, type ViewAction, findView, homeShortcut, topView } from './views.ts';
@@ -58,6 +59,8 @@ interface ListState {
   loadFailed: boolean;
   status: { text: string; tone: Tone };
   navIndex: number;
+  /** It was left before its rows arrived. */
+  unread: boolean;
 }
 
 /** A text input shown in a popup (view switch, filter, action arguments). */
@@ -80,6 +83,9 @@ export interface AppOptions {
 export class App {
   private view: ResourceView = MENU_VIEW;
   private readonly history: ListState[] = [];
+  /** Answers that could not be sent, by what they were for. */
+  private readonly drafts = new Map<string, string[]>();
+  private watcher?: NewsWatcher;
   private rows: Row[] = [];
   private moreRows: Batch<Row>['more'];
   private filter = '';
@@ -186,8 +192,9 @@ export class App {
     this.paint();
     renderer.keyInput.on('keypress', (key: KeyEvent) => this.onKey(key));
     renderer.keyInput.on('paste', ({ bytes }) => {
-      if (this.prompt?.maxBytes === undefined) return;
-      const text = utf8Decode(bytes).replace(/[\u0000-\u001f\u007f]+/gu, ' ');
+      if (!this.prompt) return;
+      // Copied text often ends in a line break, which would spoil a password.
+      const text = utf8Decode(bytes).replace(/[\r\n]+$/, '').replace(/[\u0000-\u001f\u007f]+/gu, ' ');
       this.typeInto(this.prompt, this.prompt.buffer + text);
       this.render();
     });
@@ -250,6 +257,7 @@ export class App {
 
   private watch(everyMs: number): void {
     const watcher = new NewsWatcher(this.client);
+    this.watcher = watcher;
     const look = () => void this.lookForNews(watcher);
     look();
     this.watchTimer = setInterval(look, everyMs);
@@ -508,11 +516,12 @@ export class App {
       return;
     }
     const suggest = action.suggestions?.[answers.length];
+    const draft = action.draft && this.drafts.get(action.draft(row))?.[answers.length];
     this.openPrompt({
       title: t(action.label),
       label: t(label),
-      buffer: answers.length === 0 ? (action.initial?.(row) ?? '') : '',
-      maxBytes: action.inputMaxBytes,
+      buffer: draft ?? (answers.length === 0 ? action.initial?.(row) : undefined) ?? '',
+      maxBytes: typeof action.inputMaxBytes === 'function' ? action.inputMaxBytes(row, answers) : action.inputMaxBytes,
       secret: action.secret && answers.length === 0,
       suggestions: suggest ? this.loadSuggestions(suggest) : undefined,
       onSubmit: (value) => this.collectAnswers(action, row, [...answers, value]),
@@ -522,7 +531,7 @@ export class App {
 
   /** Starts empty and fills in when the BBS answers; if it can't, the user just types. */
   private loadSuggestions(load: (client: BbsClient) => Promise<string[]>): Suggestions {
-    const suggestions: Suggestions = { options: null, highlighted: 0 };
+    const suggestions: Suggestions = { options: null, highlighted: -1 };
     void load(this.client)
       .catch(() => [])
       .then((options) => {
@@ -537,8 +546,12 @@ export class App {
     this.setStatus(t('{label}…', { label: t(action.label) }), 'busy');
     this.popup.show(busyView(t(action.label)));
     play('loading');
+    const draft = action.draft?.(row);
+    if (draft) this.drafts.set(draft, answers);
     try {
       const message = await action.run(this.client, row, answers);
+      if (draft) this.drafts.delete(draft);
+      if (message !== null && action.postsTo) this.watcher?.posted(action.postsTo(row));
       if (message === null) {
         this.popup.hide();
         this.setStatus(t('cancelled'), 'info');
@@ -601,7 +614,7 @@ export class App {
     } else if (key.name === 'return') {
       if (prompt.maxBytes !== undefined && Buffer.byteLength(prompt.buffer) > prompt.maxBytes) return;
       this.closePrompt();
-      prompt.onSubmit(completion(prompt.suggestions, prompt.buffer));
+      prompt.onSubmit(accepted(prompt.suggestions, prompt.buffer));
     } else if (key.name === 'tab') {
       this.typeInto(prompt, completion(prompt.suggestions, prompt.buffer));
     } else if (prompt.suggestions && (key.name === 'up' || key.name === 'down')) {
@@ -615,7 +628,7 @@ export class App {
 
   private typeInto(prompt: Prompt, value: string): void {
     prompt.buffer = value;
-    if (prompt.suggestions) prompt.suggestions.highlighted = 0;
+    if (prompt.suggestions) prompt.suggestions.highlighted = -1;
     prompt.onChange?.(value);
   }
 
@@ -790,6 +803,7 @@ export class App {
         this.syncNavigation();
         if (this.view === MENU_VIEW) this.navIndex = previous.navIndex;
         this.updateRadioRows();
+        if (previous.unread) void this.loadView(this.view).then(() => this.render());
       } else if (this.view !== MENU_VIEW) {
         this.switchTo(MENU_VIEW);
       }
@@ -827,8 +841,9 @@ export class App {
     if (view === MENU_VIEW) {
       this.history.length = 0;
     } else {
+      const unread = this.loading !== null && !this.loading.cancellable;
       const { view: current, rows, moreRows, filter, selected, offset, loadFailed, status, navIndex } = this;
-      this.history.push({ view: current, rows, moreRows, filter, selected, offset, loadFailed, status, navIndex });
+      this.history.push({ view: current, rows, moreRows, filter, selected, offset, loadFailed, status, navIndex, unread });
     }
     this.switchTo(view);
   }
@@ -1175,25 +1190,6 @@ export class App {
   }
 }
 
-const REPEATER_FAILURES: Record<RepeaterFailure, () => string> = {
-  timeout: () => t('the repeater did not answer'),
-  refused: () => t('your Companion refused the request'),
-  login: () => t('wrong password, or the repeater did not answer'),
-  firmware: () => t('update your Companion firmware to reach repeaters over this connection'),
-};
-
 function errorMessage(err: unknown): string {
-  const reason = err instanceof CompanionChannelError ? channelError(err)
-    : err instanceof RepeaterError ? REPEATER_FAILURES[err.failure]() : err instanceof Error ? err.message : String(err);
-  return t('error: {message}', { message: reason });
-}
-
-function channelError(error: CompanionChannelError): string {
-  switch (error.reason) {
-    case 'main-link': return t('Channel chat needs the main BLE connection. The second connection keeps the mobile app on the main link.');
-    case 'disconnected': return t('The Companion is disconnected.');
-    case 'timeout': return t('The Companion did not answer the channel request.');
-    case 'refused': return t('The Companion refused the channel send.');
-    case 'unconfirmed': return t('The Companion did not confirm the send. Your draft is saved for this session.');
-  }
+  return t('error: {message}', { message: explain(err) });
 }

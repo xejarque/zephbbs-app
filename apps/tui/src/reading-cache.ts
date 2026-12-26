@@ -31,6 +31,12 @@ export class ReadingCache {
     writeJson(this.path, this.entries);
   }
 
+  /** For a reading that was cut short: it never replaces a fuller copy. */
+  savePartial(key: string, value: unknown, size: (value: never) => number): void {
+    const saved = this.read<never>(key);
+    if (!saved || size(value as never) >= size(saved.value)) this.save(key, value);
+  }
+
   read<T>(key: string): Saved<T> | undefined {
     return (isMail(key) ? this.mail.get(key) : this.entries[key]) as Saved<T> | undefined;
   }

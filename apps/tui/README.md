@@ -166,6 +166,11 @@ Si tu repetidor tiene contraseña de invitado, entra por **Admin** con la de adm
 - Cada 5 minutos la app mira si hay correo o mensajes nuevos, y avisa con un sonido.
 - Si la BBS no responde, se muestra la copia local con su antigüedad. El correo privado solo se conserva en memoria durante la sesión. Al abrir cada caché, la app elimina las copias de correo de versiones anteriores.
 
+- Al publicar o escribir correo, un contador muestra los bytes usados y el máximo. Si el envío falla, el texto
+  reaparece al volver a abrir el mismo formulario durante la sesión.
+- Si se corta el Bluetooth, la siguiente petición vuelve a conectar con el mismo Companion, por la misma conexión
+  y con la misma BBS.
+
 ### Aspecto
 
 En **Ajustes** encontrarás **Idioma**, **Tema** y **Pantalla**. El punto `●` indica el idioma y
@@ -188,6 +193,8 @@ efecto CRT y la fila muestra su estado.
 | `d` | Borrar (correo, medios y, si eres SysOp, publicaciones) |
 | `/` | Filtrar la lista |
 | `:bbs` | Desconectar y elegir de nuevo la placa Bluetooth y la BBS |
+| `Tab` al escribir | Completar con la primera sugerencia. `Intro` envía lo que has escrito, o la sugerencia elegida con `↑` `↓` |
+| `Ctrl+C` | Colgar y salir |
 | `:` | Ir a una vista (`:correo`, `:tablones`, `:menu`…) |
 | `r` | Refrescar |
 | `m` | Ver más, cuando un tablón o una lista tiene más páginas |

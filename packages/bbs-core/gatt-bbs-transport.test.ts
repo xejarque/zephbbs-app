@@ -237,7 +237,7 @@ describe('GattBbsTransport', () => {
     expect(new TextDecoder().decode(frame.subarray(8))).toBe('@B1:HELLO:1');
   });
 
-  test('NUS session learns contacts, selects the first as target and notifies', async () => {
+  test('NUS session learns contacts, targets none by itself and notifies', async () => {
     const t = new FakeGattTransport();
     await t.openNus();
     expect(t.mode).toBe('ble-nus');
@@ -250,7 +250,7 @@ describe('GattBbsTransport', () => {
     t.feedNus(nusContactPacket([1, 2, 3, 4, 5, 6], 'Repeater renamed'));
 
     expect(t.getContacts().map((c) => c.name)).toEqual(['Repeater renamed', 'Other']);
-    expect(t.getTargetContact()).toBe('010203040506');
+    expect(t.getTargetContact()).toBe('');
     expect(seen).toEqual([1, 2, 2]);
   });
 
@@ -388,7 +388,11 @@ test('room login, signed posts and writes are isolated from the selected BBS', a
   link.setTargetContact('eeeeeeeeeeee');
   const login = link.enterRoom(key, 'abc');
   await flush();
+  link.feedNus(Uint8Array.of(PACKET_DEVICE_TIME, 0, 0, 0, 0));
+  await flush();
   expect(link.written.at(-1)?.[0]).toBe(0x1a);
+  link.feedNus(Uint8Array.of(6, 0, 1, 0, 0, 0, 0, 0, 0, 0));
+  await flush();
   link.feedNus(Uint8Array.of(0x85, 0, ...pk, 0, 0, 0, 0, 2, 2));
   expect(await login).toBe(true);
   const post = [0xff, 2, 1, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, ...utf8Encode('hola')];

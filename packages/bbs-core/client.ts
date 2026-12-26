@@ -16,13 +16,17 @@ import {
   SYSOP_ROLE_PROBE,
   isSysOpProbeSuccess,
   isSysOpReply,
+  assertLineFits,
+  assertTextFits,
+  mailTextMax,
+  postTextMax,
   parseKv,
   sanitizeMediaTitle,
   splitMediaChunks,
 } from './protocol.ts';
 import { B1Reassembler, parseB1Part } from './multipart.ts';
 import { checkMove, parseCheckersBoard, parseChessFen } from './game-rules.ts';
-import { BbsReplyTimeout, type BbsTransport } from './transport.ts';
+import { BbsLinkClosedError, BbsReplyTimeout, type BbsTransport } from './transport.ts';
 
 export const PASS_MAX_LENGTH = 16;
 
@@ -285,8 +289,18 @@ function unvalidatedMove(kind: 'c' | 'k', move: string): string {
   return kind === 'k' ? typed.toLowerCase().replace(/[-x\s]/g, '') : typed;
 }
 
+/** Clients sharing a link share its count, so a late reply to one never answers another. */
+const sequences = new WeakMap<BbsTransport, number>();
+
+function nextOnLink(transport: BbsTransport): number {
+  const seq = (sequences.get(transport) ?? 0) + 1;
+  sequences.set(transport, seq);
+  return seq;
+}
+
 interface PendingRequest {
   answer(res: B1Response): void;
+  fail(error: Error): void;
   /** Part of a long answer arrived: the rest gets the full waiting time again. */
   keepWaiting(): void;
 }
@@ -301,13 +315,16 @@ export class BbsClient {
   /** Last state read or answered per game on this link; stale after the rival moves until refreshed. */
   private readonly knownGames = new Map<string, BbsGameState>();
 
-  private seq = 1;
   private readonly nextSequence: () => number;
   private pending = new Map<number, PendingRequest>();
   private readonly reassembler = new B1Reassembler();
   private unsub: (() => void) | null = null;
   private readonly timeoutMs: number;
-  private authenticatedSession = false;
+  /** The link session whose PASS was accepted; a reconnect or another BBS starts a new one. */
+  private authenticatedOn: { session: object | undefined } | null = null;
+  /** Goes up when the link closes: commands issued before are never sent on the next one. */
+  private generation = 0;
+  private abortSysOp: (() => void) | null = null;
   private nextMediaRequestAt = 0;
   private readonly serialize: boolean;
   private queue: Promise<unknown> = Promise.resolve();
@@ -321,25 +338,41 @@ export class BbsClient {
   ) {
     this.serialize = options.serialize ?? false;
     this.timeoutMs = options.timeoutMs ?? 45000;
-    this.nextSequence = options.nextSequence ?? (() => this.seq++);
+    this.nextSequence = options.nextSequence ?? (() => nextOnLink(this.transport));
   }
 
   /** True only after this session's PASS frame was accepted by the BBS. */
   get authenticated(): boolean {
-    return this.authenticatedSession;
+    return this.authenticatedOn !== null && this.authenticatedOn.session === this.transport.requestSession;
   }
 
   setTransport(next: BbsTransport): void {
     this.unsub?.();
     this.unsub = null;
-    this.pending.clear();
-    this.authenticatedSession = false;
+    this.abandonRequests();
     this.transport = next;
+  }
+
+  private abandonRequests(): void {
+    this.generation++;
+    this.authenticatedOn = null;
+    for (const request of [...this.pending.values()]) request.fail(new BbsLinkClosedError());
+    this.abortSysOp?.();
+  }
+
+  private assertSameLink(generation: number): void {
+    if (generation !== this.generation) throw new BbsLinkClosedError();
   }
 
   async connect(): Promise<void> {
     if (!this.unsub) {
-      this.unsub = this.transport.onLine((line) => this.receive(line));
+      const { transport } = this;
+      const offs = [
+        transport.onLine((line) => this.receive(line)),
+        transport.onDisconnect?.(() => this.abandonRequests()),
+        transport.onSendRefused?.((line, error) => this.pending.get(Number(line.split(':')[2]))?.fail(error)),
+      ];
+      this.unsub = () => { for (const off of offs) off?.(); };
     }
     if (this.transport.status !== 'connected') {
       await this.transport.connect();
@@ -356,8 +389,7 @@ export class BbsClient {
   async disconnect(): Promise<void> {
     this.unsub?.();
     this.unsub = null;
-    this.pending.clear();
-    this.authenticatedSession = false;
+    this.abandonRequests();
     await this.transport.disconnect();
   }
 
@@ -367,14 +399,20 @@ export class BbsClient {
    */
   sendCommand(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     if (!this.serialize) return this.dispatch(cmd, args, sendLine);
-    const run = this.queue.then(() => this.dispatch(cmd, args, sendLine));
+    const { generation } = this;
+    const run = this.queue.then(() => {
+      this.assertSameLink(generation);
+      return this.dispatch(cmd, args, sendLine);
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }
 
   private async dispatch(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     if (!this.unsub || this.transport.status !== 'connected') {
+      const { generation } = this;
       await this.connect();
+      this.assertSameLink(generation);
     }
     const transport = this.transport;
     const session = transport.requestSession;
@@ -392,6 +430,7 @@ export class BbsClient {
   private attempt(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     const seq = this.nextSequence();
     const line = formatB1Command(cmd, seq, args);
+    assertLineFits(line);
 
     return new Promise<B1Response>((resolve, reject) => {
       let sent = false;
@@ -415,6 +454,10 @@ export class BbsClient {
         answer: (res) => {
           forget();
           resolve(res);
+        },
+        fail: (error) => {
+          forget();
+          reject(error);
         },
       });
       keepWaiting();
@@ -441,7 +484,7 @@ export class BbsClient {
 
   async hello(): Promise<BbsHelloInfo> {
     const res = await this.requireOk('HELLO');
-    const kv = parseKv(res.payload);
+    const kv = parseKv(res.payload, 'm');
     return {
       version: kv.v ?? '1',
       lang: kv.lang ?? 'en',
@@ -494,7 +537,7 @@ export class BbsClient {
           : 'La BBS rechazó la contraseña.',
       );
     }
-    this.authenticatedSession = true;
+    this.authenticatedOn = { session: this.transport.requestSession };
   }
 
   async listBoards(page?: number): Promise<BbsBoardSummary[]> {
@@ -502,7 +545,7 @@ export class BbsClient {
     let pages = page ?? 1;
     for (let current = page ?? 1; current <= pages; current++) {
       const res = await this.requireOk('LIST', `boards:${current}`);
-      if (page === undefined) pages = res.totalPages;
+      if (page === undefined) pages = Math.min(12, res.totalPages); // the node keeps 12 at most
       if (!res.payload) continue;
       for (const item of res.payload.split('|')) {
         const [id, name, count] = item.split(':');
@@ -540,6 +583,7 @@ export class BbsClient {
   }
 
   async postBoard(boardId: number, message: string): Promise<number> {
+    assertTextFits(message, postTextMax(boardId));
     const res = await this.requireOk('POST', `${boardId}:${message}`);
     const kv = parseKv(res.payload);
     return Number(kv.seq ?? 0);
@@ -608,6 +652,7 @@ export class BbsClient {
   }
 
   async sendMail(target: string, text: string): Promise<number> {
+    assertTextFits(text, mailTextMax(target));
     const res = await this.requireOk('MAIL_SEND', `${target}:${text}`);
     const kv = parseKv(res.payload);
     return Number(kv.id ?? 0);
@@ -655,6 +700,8 @@ export class BbsClient {
           settled = true;
           clearTimeout(timer);
           off();
+          offRefused?.();
+          this.abortSysOp = null;
         };
         const failed = () => {
           if (settled) return;
@@ -669,6 +716,8 @@ export class BbsClient {
           finish();
           resolve(line.trim());
         });
+        const offRefused = transport.onSendRefused?.((line) => { if (line === command) failed(); });
+        this.abortSysOp = failed;
         const timer = setTimeout(failed, this.timeoutMs);
         Promise.resolve().then(() => sendLine ? sendLine(command) : transport.sendLine(command)).catch(failed);
       });
@@ -941,14 +990,14 @@ export class BbsClient {
   }
 
   private async sendMediaCommand(cmd: string, args: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
-    const transport = this.transport;
+    const { transport, generation } = this;
     if (transport.mode.startsWith('ble-')) {
       // The radio BBS's shared reply bucket replenishes one token every four seconds.
       const now = performance.now();
       const scheduled = Math.max(now, this.nextMediaRequestAt);
       this.nextMediaRequestAt = scheduled + 4000;
       if (scheduled > now) await new Promise<void>((resolve) => setTimeout(resolve, scheduled - now));
-      if (transport !== this.transport) throw new Error('BBS transport changed during transfer');
+      this.assertSameLink(generation);
     }
     return this.sendCommand(cmd, args, sendLine);
   }

@@ -178,6 +178,33 @@ describe('mesh sections', () => {
   });
 });
 
+test('an answer that arrives after changing repeater is not kept for the new one', async () => {
+  const service = new NodeService({ ...mesh(), link: new MockRepeaterLink({ latencyMs: 30 }) });
+  const [first, second] = service.repeaters();
+  service.choose(first!);
+  await service.readStats();
+  const status = service.readStats().catch(() => 'discarded');
+  await Bun.sleep(5);
+  service.choose(second!);
+  expect(await status).toBe('discarded');
+  expect(service.history()).toEqual([]);
+  expect(service.data).toEqual({});
+
+  service.choose(first!);
+  const login = service.loginAdmin('admin').catch(() => 'discarded');
+  await Bun.sleep(5);
+  service.choose(second!);
+  expect(await login).toBe('discarded');
+  expect(service.isAdmin).toBe(false);
+});
+
+test('an empty command runs nothing', async () => {
+  const ui = await boots();
+  await chooseRepeater(ui);
+  await ui.press('escape', 'a', 'enter', 'admin', 'enter', 'escape', 'escape', 'x', 'enter', '\b', '\b', '\b', 'enter');
+  expect(ui.service.console).toEqual([]);
+});
+
 function luminance([r, g, b]: number[]): number {
   const linear = (value: number) => value / 255 <= 0.04045 ? value / 3294.6 : ((value / 255 + 0.055) / 1.055) ** 2.4;
   return 0.2126 * linear(r!) + 0.7152 * linear(g!) + 0.0722 * linear(b!);

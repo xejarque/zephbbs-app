@@ -107,8 +107,15 @@ for (const { event, opcode, header, status, noise } of [
       expect(selected.bleTrace).toBe(safe.join(' | '));
 
       // Entirely synthetic wire input; this test does not implement PASS.
-      const line = '@B1:PASS:7:CLAVE_FICTICIA_ñ' + (modem ? 'x'.repeat(250) : '');
-      const wire = encode(line).subarray(0, modem ? 255 : undefined);
+      const secret = '@B1:PASS:7:CLAVE_FICTICIA_ñ';
+      const line = secret + (modem ? 'x'.repeat(255 - encode(secret).length) : '');
+      const wire = encode(line);
+      if (modem) {
+        // One byte more does not fit the frame's length byte: refused whole, never cut.
+        await expect(later({ op: 'ble_send_and_wait', line: line + 'x', seq: 7, timeoutMs: 2000 }))
+          .rejects.toThrow('La trama BBS es demasiado larga.');
+        expect(writes.some((packet) => packet[0] === 0x02)).toBe(false);
+      }
       expect(await later({ op: 'ble_send_and_wait', line, seq: 7, timeoutMs: 2000 }))
         .toEqual({ ok: true, line: response });
       const sent = writes.find((packet) => packet[0] === 0x02)!;

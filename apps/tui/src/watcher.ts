@@ -13,6 +13,12 @@ export class NewsWatcher {
 
   constructor(private readonly client: BbsClient) {}
 
+  /** The user's own post is not news. */
+  posted(boardId: number): void {
+    const before = this.postCounts.get(boardId);
+    if (before !== undefined) this.postCounts.set(boardId, before + 1);
+  }
+
   /** Two requests. The first look only takes note of what is there. */
   async look(): Promise<Look> {
     const hello = await this.client.hello();

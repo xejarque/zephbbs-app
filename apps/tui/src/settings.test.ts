@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { getLocale, setLocale } from './i18n.ts';
 import { chooseLanguage, defaultConfigPath, initSettings, isLanguageOverridden, languageChoice, systemLocale } from './settings.ts';
 
@@ -44,6 +44,8 @@ describe('initSettings', () => {
     writeFileSync(path, JSON.stringify({ language: 'klingon' }));
     expect(initSettings({ path, env: { LANG: 'es_ES' } })).toBe('es');
     expect(languageChoice()).toBe('auto');
+    writeFileSync(path, 'null');
+    expect(initSettings({ path, env: { LANG: 'es_ES' } })).toBe('es');
   });
 });
 
@@ -64,6 +66,19 @@ describe('chooseLanguage', () => {
     expect(getLocale()).toBe('es');
     expect(languageChoice()).toBe('auto');
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ language: 'auto' });
+  });
+
+  test('replaces the file in one step, through a symlink too', () => {
+    const path = tmp();
+    const link = join(mkdtempSync(join(tmpdir(), 'zephbbs-link-')), 'config.json');
+    initSettings({ path, env: {} });
+    chooseLanguage('es');
+    symlinkSync(path, link);
+    initSettings({ path: link, env: {} });
+    chooseLanguage('en');
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ language: 'en' });
+    expect(readdirSync(dirname(path))).toEqual(['config.json']);
   });
 
   test('still applies the language when saving fails', () => {

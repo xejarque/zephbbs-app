@@ -34,6 +34,24 @@ export type MockAccess = 'open' | 'private';
 
 export class BbsReplyTimeout extends Error {}
 
+/** The link dropped, was closed or was swapped before the BBS answered. */
+export class BbsLinkClosedError extends Error {
+  constructor() {
+    super('Se cerró la conexión antes de que la BBS respondiera.');
+    this.name = 'BbsLinkClosedError';
+  }
+}
+
+/** The Companion said at once that it did not put the message on air. */
+export class BbsSendRefusedError extends Error {
+  constructor(readonly status: number) {
+    super(status === 1
+      ? 'El Companion no tiene esa BBS entre sus contactos.'
+      : 'El Companion no pudo enviar el mensaje. Vuelve a intentarlo.');
+    this.name = 'BbsSendRefusedError';
+  }
+}
+
 export interface BbsTransport {
   /** Changes on disconnect or target selection, even if the same BBS is reselected. */
   readonly requestSession?: object;
@@ -44,6 +62,9 @@ export interface BbsTransport {
   disconnect(): Promise<void>;
   sendLine(line: string): Promise<void>;
   onLine(cb: (line: string) => void): () => void;
+  onDisconnect?(cb: () => void): () => void;
+  /** A line already written that the Companion then refused to transmit. */
+  onSendRefused?(cb: (line: string, error: BbsSendRefusedError) => void): () => void;
 }
 
 interface MockPost {

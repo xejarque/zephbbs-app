@@ -8,6 +8,11 @@ import { bytesToHex, hexToBytes, utf8Decode, utf8Encode } from './protocol.ts';
 export interface FrameLink {
   sendFrame(frame: Uint8Array): Promise<void>;
   onFrame(cb: (frame: Uint8Array) => void): () => void;
+  /**
+   * Sends a command and resolves with the Companion's own SENT or ERR for it. A link shared with
+   * other commands needs this: on `onFrame` nothing tells whose SENT or ERR it is.
+   */
+  readonly sendRequest?: (frame: Uint8Array) => Promise<Uint8Array>;
 }
 
 export const COMPANION = {
@@ -162,7 +167,7 @@ export function parseSensors(data: Uint8Array): Sensors {
 interface Exchange<T> {
   frame: Uint8Array;
   /** Returns the answer once `reply` is it; `tag` is the one the Companion gave this request. */
-  read: (reply: Uint8Array, tag: number | null) => T | undefined;
+  read: (reply: Uint8Array, tag: number | null, sentAt: number) => T | undefined;
 }
 
 export class RepeaterClient {
@@ -253,17 +258,16 @@ export class RepeaterClient {
   /** Sends a packet along `path` (first byte of each node's key) and reports the SNR at every hop. */
   trace(path: number[]): Promise<TraceResult> {
     const tag = (Math.random() * 0xffffffff) >>> 0;
-    const startedAt = Date.now();
     return this.exchange({
       frame: this.frame(COMPANION.SEND_TRACE_PATH, u32le(tag), u32le(0), [0], path),
-      read: (reply) => {
+      read: (reply, _tag, sentAt) => {
         if (reply[0] !== FRAME.TRACE || reply.length < 13 || view(reply).getUint32(4, true) !== tag) return undefined;
         const length = reply[2]!;
         const hops = Array.from(reply.subarray(12, 12 + length), (hash, i) => ({
           hash: hash.toString(16).padStart(2, '0'),
           snrDb: int8(reply[12 + length + i]!) / 4,
         }));
-        return { hops, returnSnrDb: int8(reply[12 + 2 * length]!) / 4, roundTripMs: Date.now() - startedAt };
+        return { hops, returnSnrDb: int8(reply[12 + 2 * length]!) / 4, roundTripMs: Date.now() - sentAt };
       },
     });
   }
@@ -293,7 +297,9 @@ export class RepeaterClient {
 
   private perform<T>({ frame, read }: Exchange<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      const { sendRequest } = this.link;
       let tag: number | null = null;
+      let sentAt = Date.now();
       let timer: ReturnType<typeof setTimeout>;
       const finish = (settle: () => void): void => {
         clearTimeout(timer);
@@ -304,20 +310,27 @@ export class RepeaterClient {
         clearTimeout(timer);
         timer = setTimeout(() => finish(() => reject(new RepeaterError('timeout'))), ms);
       };
-      const unsubscribe = this.link.onFrame((reply) => {
+      /** True when `reply` was the Companion taking or refusing the command. */
+      const accepted = (reply: Uint8Array): boolean => {
         if (reply[0] === FRAME.ERR) {
           finish(() => reject(new RepeaterError('refused')));
-        } else if (reply[0] === FRAME.SENT && reply.length >= 10) {
-          tag = view(reply).getUint32(2, true);
-          // The Companion knows how long this route takes; never wait less than that.
-          expireIn(Math.max(this.timeoutMs, view(reply).getUint32(6, true) + TIMEOUT_MARGIN_MS));
-        } else {
-          const answer = read(reply, tag);
-          if (answer !== undefined) finish(() => resolve(answer));
+          return true;
         }
+        if (reply[0] !== FRAME.SENT || reply.length < 10) return false;
+        tag = view(reply).getUint32(2, true);
+        sentAt = Date.now();
+        // The Companion knows how long this route takes; never wait less than that.
+        expireIn(Math.max(this.timeoutMs, view(reply).getUint32(6, true) + TIMEOUT_MARGIN_MS));
+        return true;
+      };
+      const unsubscribe = this.link.onFrame((reply) => {
+        if (!sendRequest && accepted(reply)) return;
+        const answer = read(reply, tag, sentAt);
+        if (answer !== undefined) finish(() => resolve(answer));
       });
       expireIn(this.timeoutMs);
-      this.link.sendFrame(frame).catch((err) => finish(() => reject(err)));
+      const sending = sendRequest ? sendRequest(frame).then((reply) => void accepted(reply)) : this.link.sendFrame(frame);
+      sending.catch((err) => finish(() => reject(err)));
     });
   }
 }

@@ -7,6 +7,7 @@ import { newsPreview } from './news.ts';
 import { panel } from './panel.ts';
 import type { RadioSession } from './radio.ts';
 import { newMessages } from './radio-view.ts';
+import { plain as safe } from './text.ts';
 import { theme } from './theme.ts';
 
 export interface MonitorState {
@@ -19,7 +20,6 @@ export interface MonitorState {
   link: string;
 }
 
-const safe = (value: string): string => value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, ' ');
 const stat = (label: string, value: string): Line => [[label.padEnd(10) + ' ', theme.dim], [value, theme.value]];
 const dbm = (value: number | undefined): string => measurement(value || NaN, 'dBm');
 

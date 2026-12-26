@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { type Locale, detectLocale, parseLocale, setLocale } from './i18n.ts';
+import { readJson, replaceFile } from './json-file.ts';
 import { DEFAULT_THEME, THEME_NAMES, type ThemeName, applyTheme } from './theme.ts';
 
 /** "auto" follows the environment / OS; otherwise a language the user picked explicitly. */
@@ -39,12 +39,8 @@ export function defaultConfigPath(env: Env): string {
 type Preferences = Pick<State, 'choice' | 'theme' | 'crt'>;
 
 function readPreferences(path: string): Preferences {
-  let saved: { language?: string; theme?: string; crt?: boolean } = {};
-  try {
-    saved = JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    // No file yet, or not readable: defaults.
-  }
+  // No file yet, or not readable: defaults.
+  const saved = readJson<{ language?: string; theme?: string; crt?: boolean }>(path) ?? {};
   return {
     choice: saved.language === 'es' || saved.language === 'en' ? saved.language : 'auto',
     theme: THEME_NAMES.find((name) => name === saved.theme) ?? DEFAULT_THEME,
@@ -57,8 +53,7 @@ function savePreferences(): void {
   if (!state.path) return;
   const { choice: language, theme, crt } = state;
   const changed = { language, ...(theme !== DEFAULT_THEME && { theme }), ...(crt && { crt }) };
-  mkdirSync(dirname(state.path), { recursive: true });
-  writeFileSync(state.path, `${JSON.stringify(changed, null, 2)}\n`);
+  replaceFile(state.path, `${JSON.stringify(changed, null, 2)}\n`);
 }
 
 /** Loads the saved preferences, applies the theme and the resulting language, and returns it. */

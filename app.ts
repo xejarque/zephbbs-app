@@ -97,7 +97,8 @@ function noteAuthRefusal(err: unknown): void {
   if (code.includes('AUTH_REQ')) privateGate = true;
 }
 
-let lastDoorReply = 'Elige un minijuego para empezar.';
+const NO_DOOR_REPLY = 'Elige un minijuego para empezar.';
+let lastDoorReply = NO_DOOR_REPLY;
 // What the screens draw of a door game; the node only answers one line per move.
 let doorSessions = {
   wordle: newWordleSession(),
@@ -106,6 +107,7 @@ let doorSessions = {
   trivia: newTriviaSession(),
 };
 function resetDoorSessions(): void {
+  lastDoorReply = NO_DOOR_REPLY;
   doorSessions = { wordle: newWordleSession(), hangman: newHangmanSession(), blackjack: newBlackjackSession(), trivia: newTriviaSession() };
 }
 let lastLinkError = '';
@@ -591,6 +593,9 @@ const sources: Sources = {
         if (current && current !== 'disconnected' && link === current && contactSelection === selection) {
           replaceLink(createLiveLink(native, current.connectionId, !current.transport.singleReplyOnly));
         }
+      } catch (err) {
+        lastLinkError = explainBbsError(err, 'No se pudo elegir ese contacto.');
+        return { ok: false, error: lastLinkError };
       } finally {
         if (contactSelection === selection) contactSelection = undefined;
       }
@@ -602,7 +607,12 @@ const sources: Sources = {
     lastLinkError = '';
     lastLinkInfo = '';
     if (native?.available) {
-      await native.later({ op: 'ble_refresh_contacts' });
+      try {
+        await native.later({ op: 'ble_refresh_contacts' });
+      } catch (err) {
+        lastLinkError = explainBbsError(err, 'No se pudieron leer los contactos.');
+        return { ok: false, error: lastLinkError };
+      }
     }
     return { ok: true, error: '' };
   },

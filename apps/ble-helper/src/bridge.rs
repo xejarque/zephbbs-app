@@ -53,6 +53,7 @@ enum Due {
     Pick(u64),
     Connect(u64),
     Sync(u64),
+    Write(u64),
     Reply(u64),
 }
 
@@ -94,7 +95,11 @@ struct Waiting {
 const NO_LINK: &str = "El Companion no está conectado por Bluetooth.";
 const MOVED: &str = "El contacto del repetidor BBS cambió antes del envío.";
 const BAD_LINE: &str = "Trama o secuencia BBS no válida para esta conexión.";
+const FULL: &str = "La cola de escrituras Bluetooth está llena.";
 const QUEUE: usize = 32;
+/// Lo que puede pasar sin que llegue ningún contacto; una lista larga tarda más en total.
+const SYNC_MS: u64 = 30_000;
+const WRITE_MS: u64 = 8_000;
 
 const SYSOP: [&str; 13] = [
     "SysOp OK.",
@@ -127,6 +132,8 @@ pub struct Bridge {
     connected: bool,
     syncing: bool,
     sync: u64,
+    /// Llegaron contactos desde que se miró el plazo de la sincronización.
+    sync_alive: bool,
     awaiting_self: bool,
     name: String,
     selected: String,
@@ -264,6 +271,10 @@ impl Bridge {
                     self.out.push(Out::Reply(asked, self.snapshot()));
                     return;
                 }
+                if self.writes.len() >= QUEUE {
+                    self.fail(asked, FULL);
+                    return;
+                }
                 self.begin_sync();
                 let list = if self.wire == Some(Wire::Modem) { 0x01 } else { 0x04 };
                 self.enqueue(vec![list], After::Snapshot(asked), Some(asked), None);
@@ -398,7 +409,14 @@ impl Bridge {
                 self.down("No se pudo conectar con el Companion a tiempo.");
             }
             Some(Due::Sync(id)) if self.syncing && self.sync == id => {
-                self.down("El Companion no terminó de sincronizar los contactos a tiempo.");
+                if std::mem::take(&mut self.sync_alive) {
+                    self.after(SYNC_MS, Due::Sync(id));
+                } else {
+                    self.down("El Companion no terminó de sincronizar los contactos a tiempo.");
+                }
+            }
+            Some(Due::Write(id)) if self.writing.as_ref().is_some_and(|w| w.0 == id) => {
+                self.down("La escritura Bluetooth no terminó a tiempo.");
             }
             Some(Due::Reply(round)) if self.waiting.as_ref().is_some_and(|w| w.round == round) => {
                 if let Some(late) = self.waiting.take() {
@@ -434,12 +452,11 @@ impl Bridge {
         self.syncing = true;
         self.contacts.clear();
         self.nodes.clear();
-        self.frames.clear();
-        self.radio_on = false;
+        self.sync_alive = false;
         self.progress = 0;
         self.sync = self.token();
         self.signal();
-        self.after(30_000, Due::Sync(self.sync));
+        self.after(SYNC_MS, Due::Sync(self.sync));
     }
 
     fn finish_sync(&mut self) {
@@ -472,10 +489,9 @@ impl Bridge {
 
     fn enqueue(&mut self, bytes: Vec<u8>, after: After, asked: Option<u64>, line: Option<u64>) {
         if self.writes.len() >= QUEUE {
-            let why = "La cola de escrituras Bluetooth está llena.";
             match asked {
-                Some(asked) => self.fail(asked, why),
-                None => self.down(why),
+                Some(asked) => self.fail(asked, FULL),
+                None => self.down(FULL),
             }
             return;
         }
@@ -500,6 +516,7 @@ impl Bridge {
             let attempt = self.attempt.unwrap_or(0);
             self.out.push(Out::Write(attempt, token, write.bytes.clone()));
             self.writing = Some((token, write));
+            self.after(WRITE_MS, Due::Write(token));
         }
     }
 
@@ -511,7 +528,13 @@ impl Bridge {
         if let Err(why) = result {
             match (write.line, write.asked) {
                 (Some(line), _) => self.line_failed(line, &why),
-                (None, Some(asked)) => self.fail(asked, &why),
+                (None, Some(asked)) => {
+                    self.fail(asked, &why);
+                    // Sin la petición de contactos no hay lista ni forma de saber cuál queda.
+                    if matches!(write.after, After::Snapshot(_)) {
+                        return self.down(&why);
+                    }
+                }
                 (None, None) => return self.down(&why),
             }
             return self.pump();
@@ -549,6 +572,7 @@ impl Bridge {
                 }
             }
             0x81 if self.syncing && n >= 3 => {
+                self.sync_alive = true;
                 let mut at = 3;
                 let mut page = Vec::new();
                 for _ in 0..bytes[2] {
@@ -604,6 +628,7 @@ impl Bridge {
                 }
             }
             0x03 if !self.awaiting_self && n >= 132 => {
+                self.sync_alive = true;
                 let key = hex(&bytes[1..7]);
                 if matches!(bytes[33], 2 | 3) {
                     self.nodes.insert(key.clone(), format!("{}{}", bytes[33], hex(&bytes[1..33])));
@@ -617,15 +642,11 @@ impl Bridge {
                 self.note_progress(named || !self.syncing);
             }
             0x04 if !self.awaiting_self => self.finish_sync(),
-            0x10 if n >= 17 => {
-                if kind == 0 {
-                    self.deliver(&text(&bytes[16..]), &hex(&bytes[4..10]));
-                }
-                self.sync_next();
-            }
-            0x07 if n >= 14 => {
-                if kind == 0 {
-                    self.deliver(&text(&bytes[13..]), &hex(&bytes[1..7]));
+            // Un mensaje vacío no se entrega, pero detrás puede haber otros.
+            0x07 | 0x10 => {
+                let (key, start) = if bytes[0] == 0x07 { (1, 13) } else { (4, 16) };
+                if kind == 0 && n > start {
+                    self.deliver(&text(&bytes[start..]), &hex(&bytes[key..key + 6]));
                 }
                 self.sync_next();
             }
@@ -695,7 +716,7 @@ impl Bridge {
             let (token, bytes) = (line.token, line.bytes.clone());
             self.waiting = Some(Waiting { line, armed: false, round: 0, parts: BTreeMap::new(), count: 0 });
             if self.writes.len() >= QUEUE {
-                self.line_failed(token, "La cola de escrituras Bluetooth está llena.");
+                self.line_failed(token, FULL);
                 continue;
             }
             self.writes.push_back(Write { bytes, after: After::Nothing, asked: None, line: Some(token) });
@@ -984,6 +1005,97 @@ mod tests {
         rig.ask(json!({ "op": "ble_pick_cancel" }));
         assert!(rig.answers[&again].is_err());
         assert_eq!(rig.status()["picking"], false);
+    }
+
+    #[test]
+    fn una_lista_larga_no_corta_el_enlace_mientras_llegan_contactos() {
+        let (mut rig, _) = Rig::picked(Wire::Nus);
+        rig.frame(&[0x05, 1, 2, 3]);
+        for first in 0..3 {
+            rig.frame(&contact(0x03, first, 1, "Vecino"));
+            rig.expire(30_000);
+            assert_eq!(rig.status()["connected"], true);
+        }
+        rig.expire(30_000);
+        assert_eq!(rig.status()["connected"], false, "sin contactos nuevos, el plazo vence");
+    }
+
+    #[test]
+    fn actualizar_los_contactos_no_saca_de_la_sala() {
+        let mut rig = Rig::linked();
+        rig.ask(json!({ "op": "ble_radio", "connectionId": 1, "frame": [26, 1, 2] }));
+        let mut message = vec![0x07, 0x11, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0, 2, 0, 0, 0, 0, 9, 9, 9, 9];
+        message.extend(b"hola");
+        rig.frame(&message);
+        rig.ask(json!({ "op": "ble_refresh_contacts" }));
+        rig.frame(&message);
+        rig.frame(&[0x04, 0, 0, 0, 0]);
+        rig.frame(&message);
+        let read = rig.ask(json!({ "op": "ble_radio", "connectionId": 1 }));
+        assert_eq!(rig.answers[&read].as_ref().unwrap()["frames"].as_array().unwrap().len(), 3);
+    }
+
+    /// Hace la petición sin que la radio confirme la escritura, y devuelve cuál es.
+    fn unwritten(rig: &mut Rig, request: Value) -> (u64, u64) {
+        rig.asked += 1;
+        rig.bridge.handle(rig.asked, &request, 1_000);
+        let mut write = None;
+        for out in std::mem::take(&mut rig.bridge.out) {
+            match out {
+                Out::Write(_, token, _) => write = Some(token),
+                Out::Timer(token, ms) => rig.timers.push((token, ms)),
+                _ => {}
+            }
+        }
+        (rig.asked, write.expect("una escritura"))
+    }
+
+    #[test]
+    fn si_falla_la_peticion_de_contactos_el_enlace_cae_y_lo_dice() {
+        let mut rig = Rig::linked();
+        let (asked, write) = unwritten(&mut rig, json!({ "op": "ble_refresh_contacts" }));
+        rig.hear(Radio::Written(write, Err("no salió".into())));
+        assert_eq!(rig.answers[&asked], Err("no salió".into()));
+        assert_eq!(rig.status()["syncingContacts"], false);
+        assert_eq!(rig.status()["connected"], false);
+    }
+
+    #[test]
+    fn con_la_cola_llena_no_se_empieza_a_actualizar_los_contactos() {
+        let mut rig = Rig::linked();
+        for _ in 0..=QUEUE {
+            rig.bridge.handle(0, &json!({ "op": "ble_send_advert" }), 1_000);
+        }
+        rig.bridge.out.clear();
+        rig.bridge.handle(900, &json!({ "op": "ble_refresh_contacts" }), 1_000);
+        assert!(rig.bridge.out.contains(&Out::Fail(900, FULL.into())));
+        assert!(!rig.bridge.syncing && !rig.bridge.contacts.is_empty());
+    }
+
+    #[test]
+    fn una_escritura_que_no_acaba_tira_el_enlace() {
+        let mut rig = Rig::linked();
+        let line = json!({ "op": "ble_send_and_wait", "line": "@B1:A:1", "seq": 1, "timeoutMs": 60_000 });
+        let (asked, _) = unwritten(&mut rig, line);
+        rig.expire(8_000);
+        assert_eq!(rig.answers[&asked], Err("La escritura Bluetooth no terminó a tiempo.".into()));
+        assert_eq!(rig.status()["connected"], false);
+        // Una escritura confirmada no deja un plazo que corte el enlace después.
+        let mut rig = Rig::linked();
+        rig.line("@B1:A:1", 1);
+        rig.expire(8_000);
+        assert_eq!(rig.status()["connected"], true);
+    }
+
+    #[test]
+    fn un_mensaje_vacio_no_para_la_descarga_de_los_siguientes() {
+        for (code, length) in [(0x07, 13), (0x10, 16)] {
+            let mut rig = Rig::linked();
+            let mut empty = vec![0; length];
+            empty[0] = code;
+            rig.frame(&empty);
+            assert_eq!(rig.written, [vec![0x0a]]);
+        }
     }
 
     #[test]
