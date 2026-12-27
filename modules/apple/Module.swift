@@ -93,6 +93,9 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     /// callback from an earlier link cannot answer a newer connect.
     private var handshake: Int?
     private var syncToken: UUID?
+    /// The first pairing happens inside the handshake and includes typing the
+    /// PIN in the system's prompt, so nothing before `connected` is hurried.
+    private static let pairingPatience = 60.0
     private var contacts: [String: String] = [:]
     private var radioNodes: [String: String] = [:]
     private var radioFrames: [String] = []
@@ -247,18 +250,18 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             guard UIApplication.shared.applicationState == .active else {
                 fail("Abre la aplicación para elegir un Companion por Bluetooth."); return
             }
-            if connected { send(snapshot()); return }
             let patience = 45.0
             #else
-            // "Change or reconnect" lets the current link go and chooses again.
-            if connected { down("Se cerró la conexión Bluetooth para cambiar de Companion.") }
             let patience = 90.0
             #endif
+            // "Change or reconnect" lets the current link go and chooses again.
+            let replacing = connected
+            if replacing { down("Se cerró la conexión Bluetooth para cambiar de Companion.") }
             #if os(macOS)
             // Letting go ends while the person chooses; `connect(to:)` checks it.
             let free = attempt == nil
             #else
-            let free = attempt == nil && retiring == nil
+            let free = attempt == nil && (replacing || retiring == nil)
             #endif
             guard free else {
                 fail("Espera a que termine la operación Bluetooth anterior."); return
@@ -292,7 +295,8 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             if busy { down("Se cerró la conexión Bluetooth.") }
             send(snapshot())
         case "ble_select_contact":
-            guard connected else { fail(disconnected); return }
+            // The app awaits this without a catch: with no link it is a read, as on the other hosts.
+            guard connected else { send(snapshot()); return }
             guard let raw = request["pkHex"] as? String, let key = contactKey(raw) else {
                 fail("Elige un contacto BBS válido."); return
             }
@@ -440,13 +444,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         name = candidate.label
         peripheral.delegate = self
         central.connect(peripheral)
-        #if os(macOS)
-        // The first pairing includes typing the PIN in the system's prompt.
-        let patience = 60.0
-        #else
-        let patience = 20.0
-        #endif
-        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pairingPatience) { [weak self] in
             guard let self, self.attempt == id, !self.connected else { return }
             self.down("No se pudo conectar con el Companion a tiempo.")
         }
@@ -528,6 +526,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             self.handshake = nil
             self.connectReply = nil
             self.connected = true
+            if self.syncing { self.awaitContacts() }
             self.signal()
             reply.0(self.snapshot())
         }
@@ -544,13 +543,17 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         syncing = true
         contacts.removeAll()
         radioNodes.removeAll()
-        radioFrames.removeAll()
-        radioActive = false
         progressFloor = 0
+        awaitContacts()
+        signal()
+    }
+
+    /// The limit is on silence, not on the whole list: each contact that
+    /// arrives starts it again, so a long list on a slow link still finishes.
+    private func awaitContacts() {
         let id = UUID()
         syncToken = id
-        signal()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (connected ? 30 : Self.pairingPatience)) { [weak self] in
             guard let self, self.syncToken == id else { return }
             self.down("El Companion no terminó de sincronizar los contactos a tiempo.")
         }
@@ -600,7 +603,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             writing = write
             peer.writeValue(write.bytes, for: rx, type: .withResponse)
             let id = write.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (connected ? 8 : Self.pairingPatience)) { [weak self] in
                 guard let self, self.writing?.id == id else { return }
                 self.down("La escritura Bluetooth no terminó a tiempo.")
             }
@@ -719,7 +722,10 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
                 offset = end
             }
             contacts.merge(page) { _, latest in latest }
+            awaitContacts()
             if bytes[1] != 0 { finishSync() } else { noteProgress(page) }
+        case 0x82 where bytes.count >= 2 && bytes[1] != 0:
+            refuse(bytes[1])
         case 0x83 where bytes.count >= 13 && 13 + Int(bytes[12]) <= bytes.count:
             deliver(text(bytes[13..<(13 + Int(bytes[12]))]), from: hex(bytes[1..<7]))
         default: break
@@ -736,6 +742,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         switch bytes[0] {
         case 0x05 where awaitingSelf:
             awaitingSelf = false
+            if syncing { awaitContacts() }
             enqueue(Write(bytes: Data([0x04])))
         case 0x8a where !syncing && bytes.count >= 132 && (1...3).contains(bytes[33]):
             let end = bytes[100..<132].firstIndex(of: 0) ?? 132
@@ -748,14 +755,15 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             let end = bytes[100..<132].firstIndex(of: 0) ?? 132
             let label = text(bytes[100..<end])
             contacts[key] = label.isEmpty ? key : label
-            if !syncing { changed("ble") } else { noteProgress([key: label]) }
+            if !syncing { changed("ble") } else { awaitContacts(); noteProgress([key: label]) }
         case 0x04 where !awaitingSelf:
             finishSync()
-        case 0x10 where bytes.count >= 17:
-            if kind == 0 { deliver(text(bytes[16...]), from: hex(bytes[4..<10])) }
+        // An empty message still leaves others waiting behind it.
+        case 0x10:
+            if kind == 0, bytes.count >= 17 { deliver(text(bytes[16...]), from: hex(bytes[4..<10])) }
             if !syncing { syncNext() }
-        case 0x07 where bytes.count >= 14:
-            if kind == 0 { deliver(text(bytes[13...]), from: hex(bytes[1..<7])) }
+        case 0x07:
+            if kind == 0, bytes.count >= 14 { deliver(text(bytes[13...]), from: hex(bytes[1..<7])) }
             if !syncing { syncNext() }
         case 0x83, 0x08, 0x11:
             if !syncing { syncNext() }
@@ -929,6 +937,19 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         lineInFlight = nil
         awaitingSeq = nil
         waiter.send(reply.count > 1 ? ["ok": true, "line": reply[0], "lines": reply] : ["ok": true, "line": reply[0]])
+        pumpLine()
+    }
+
+    /// The modem said it will not send the request in flight, so no reply is coming.
+    private func refuse(_ status: UInt8) {
+        guard let current = lineInFlight, awaitingSeq == current.seq else { return }
+        lineInFlight = nil
+        awaitingSeq = nil
+        switch status {
+        case 1: current.fail("El Companion no tiene ese contacto BBS. Actualiza los contactos y vuelve a elegirlo.")
+        case 2: current.fail("El Companion no pudo enviar el mensaje por LoRa.")
+        default: current.fail("El Companion no aceptó el mensaje BBS.")
+        }
         pumpLine()
     }
 

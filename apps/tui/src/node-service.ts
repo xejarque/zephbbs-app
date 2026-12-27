@@ -70,6 +70,7 @@ export class NodeService {
     private readonly options: NodeOptions = {},
   ) {
     this.samples = readJson<Sample[]>(options.historyPath) ?? [];
+    if (!Array.isArray(this.samples)) this.samples = [];
   }
 
   get repeater(): ModemContact | null {
@@ -117,28 +118,32 @@ export class NodeService {
   async refresh(onStep: OnPage = () => true): Promise<NodeData> {
     const client = await this.session();
     await this.readStats();
+    // Choosing another repeater replaces `data`; late answers stay with this one.
+    const { data } = this;
     const extras = [
-      async () => void (this.data.owner = await client.ownerInfo()),
-      async () => void (this.data.sensors = await client.sensors()),
-      async () => void (this.data.neighbours = await client.neighbours()),
+      async () => void (data.owner = await client.ownerInfo()),
+      async () => void (data.sensors = await client.sensors()),
+      async () => void (data.neighbours = await client.neighbours()),
     ];
     for (const [i, read] of extras.entries()) {
       if (!onStep(i + 2, extras.length + 1)) break;
       // The status already proved the node answers; older firmware may lack some of these.
       await read().catch(() => undefined);
     }
-    return this.data;
+    return data;
   }
 
   async readStats(): Promise<RepeaterStats> {
-    const stats = await (await this.session()).status();
+    const client = await this.session();
+    const stats = this.current(client, await client.status());
     this.data.stats = stats;
     this.record(stats);
     return stats;
   }
 
   async readNeighbours(): Promise<Neighbour[]> {
-    this.data.neighbours = await (await this.session()).neighbours();
+    const client = await this.session();
+    this.data.neighbours = this.current(client, await client.neighbours());
     return this.data.neighbours;
   }
 
@@ -148,25 +153,29 @@ export class NodeService {
   }
 
   async loginAdmin(password: string): Promise<boolean> {
-    this.access = await this.requireClient().login(password);
+    const client = this.requireClient();
+    this.access = this.current(client, await client.login(password));
     return this.isAdmin;
   }
 
   /** A command typed in the terminal. */
   async run(command: string): Promise<string> {
-    const reply = await this.admin().run(command);
+    const client = this.admin();
+    const reply = this.current(client, await client.run(command));
     this.console.push({ command, reply });
     return reply;
   }
 
   async readSetting(name: string): Promise<string> {
-    const value = (await this.admin().run(`get ${name}`)).replace(/^>\s*/, '');
+    const client = this.admin();
+    const value = this.current(client, await client.run(`get ${name}`)).replace(/^>\s*/, '');
     this.settings.set(name, value);
     return value;
   }
 
   async changeSetting(name: string, value: string): Promise<string> {
-    const reply = await this.admin().run(`set ${name} ${value}`);
+    const client = this.admin();
+    const reply = this.current(client, await client.run(`set ${name} ${value}`));
     if (!/^(err|\?\?)/i.test(reply)) this.settings.set(name, value);
     return reply;
   }
@@ -206,8 +215,17 @@ export class NodeService {
   /** Logs in as guest the first time something is asked. */
   private async session(): Promise<RepeaterClient> {
     const client = this.requireClient();
-    this.access ??= await client.login();
+    if (!this.access) {
+      const access = this.current(client, await client.login());
+      this.access ??= access;
+    }
     return client;
+  }
+
+  /** An answer that arrives after the user left that repeater belongs to nobody. */
+  private current<T>(client: RepeaterClient, answer: T): T {
+    if (client !== this.client) throw new Error(t('cancelled'));
+    return answer;
   }
 
   private record(stats: RepeaterStats): void {

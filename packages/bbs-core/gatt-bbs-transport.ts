@@ -11,6 +11,7 @@ import {
   MODEM_CMD_SELF_INFO,
   MODEM_CONTACTS_FULL,
   MODEM_FRAME_MAX_BYTES,
+  assertLineFits,
   PACKET_CHANNEL_MSG_V2,
   PACKET_CHANNEL_MSG_V3,
   PACKET_CONTACT,
@@ -45,17 +46,19 @@ import {
   decodeChannelMessage,
   encodeChannelText,
 } from './companion-channels.ts';
-import { RepeaterClient, RepeaterError, TXT_TYPE_CLI } from './repeater.ts';
+import { FRAME, RepeaterClient, RepeaterError, TXT_TYPE_CLI, type FrameLink } from './repeater.ts';
 import {
   CMD_GET_COMPANION_STATS, COMPANION_STATS_SIZE, PACKET_COMPANION_STATS, type CompanionTelemetry,
   decodeCompanionIdentity, decodeCompanionStats, decodeObservedRx,
 } from './companion-telemetry.ts';
-import type { BbsTransport, BbsTransportStatus } from './transport.ts';
+import { BbsSendRefusedError, type BbsTransport, type BbsTransportStatus } from './transport.ts';
 
 export type GattWriter = (bytes: Uint8Array) => Promise<void>;
 export type GattBleMode = 'ble-modem' | 'ble-nus';
 
 const CHANNEL_REPLY_MS = 3000;
+/** Silence after which a contact dump that never said it ended stops holding back messages. */
+const CONTACT_SYNC_IDLE_MS = 10000;
 const CLIENT_PROTOCOL_VERSION = 3;
 type WriteQueue = ReturnType<typeof serializeWrites>;
 
@@ -67,7 +70,7 @@ type WriteQueue = ReturnType<typeof serializeWrites>;
  * `handleModemPacket` / `handleNusPacket` and start the session with
  * `startModemSession` / `startNusSession`, which is everything protocol-related.
  */
-export abstract class GattBbsTransport implements BbsTransport {
+export abstract class GattBbsTransport implements BbsTransport, FrameLink {
   mode: GattBleMode = 'ble-modem';
   status: BbsTransportStatus = 'disconnected';
   deviceName = '';
@@ -80,13 +83,16 @@ export abstract class GattBbsTransport implements BbsTransport {
   private modemCarriesCompanionFrames = false;
   requestSession = {};
   private targetPkHex = '';
-  private autoTarget = true;
   private lastTimestamp = 0;
   private lineListeners = new Set<(line: string) => void>();
   private contactListeners = new Set<(contacts: ModemContact[]) => void>();
   private frameListeners = new Set<(frame: Uint8Array) => void>();
   private channelListeners = new Set<(message: CompanionChannelMessage) => void>();
   private disconnectListeners = new Set<() => void>();
+  private refusalListeners = new Set<(line: string, error: BbsSendRefusedError) => void>();
+  /** Lines the modem has yet to accept or refuse, in the order it got them. */
+  private unacknowledged: string[] = [];
+  private contactSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private nusWrites: WriteQueue | null = null;
   private consumeNusReply?: (frame: Uint8Array) => boolean;
   private cancelNusReply?: () => void;
@@ -126,7 +132,6 @@ export abstract class GattBbsTransport implements BbsTransport {
 
   setTargetContact(pkHex: string): void {
     this.requestSession = {};
-    this.autoTarget = false;
     this.targetPkHex = pkHex;
   }
 
@@ -156,6 +161,11 @@ export abstract class GattBbsTransport implements BbsTransport {
     return () => this.disconnectListeners.delete(cb);
   }
 
+  onSendRefused(cb: (line: string, error: BbsSendRefusedError) => void): () => void {
+    this.refusalListeners.add(cb);
+    return () => this.refusalListeners.delete(cb);
+  }
+
   async listChannels(): Promise<CompanionChannel[]> {
     const queue = this.channelQueue();
     const info = await this.channelCommand(queue, (write) => this.nusReply(write,
@@ -177,10 +187,7 @@ export abstract class GattBbsTransport implements BbsTransport {
     const queue = this.channelQueue();
     const frame = encodeChannelText(channel, 0, text);
     return this.channelCommand(queue, async (write) => {
-      // Earlier writes may also produce an untagged OK/ERROR. A typed, ordered
-      // response puts those behind us, and the write queue holds other callers.
-      await this.nusReply(write, Uint8Array.of(CMD_GET_DEVICE_TIME),
-        (reply) => reply[0] === PACKET_DEVICE_TIME && reply.length >= 5);
+      await this.settleEarlierWrites(write);
       const timestamp = this.nextTimestamp();
       new DataView(frame.buffer).setUint32(3, timestamp, true);
       const reply = await this.nusReply(write, frame,
@@ -188,6 +195,28 @@ export abstract class GattBbsTransport implements BbsTransport {
         'unconfirmed');
       if (reply[0] === PACKET_ERROR) throw new CompanionChannelError('refused');
       return timestamp;
+    });
+  }
+
+  /**
+   * Earlier writes may also produce an untagged OK/SENT/ERROR. A typed, ordered
+   * response puts those behind us, and the write queue holds other callers.
+   */
+  private async settleEarlierWrites(write: GattWriter): Promise<void> {
+    await this.nusReply(write, Uint8Array.of(CMD_GET_DEVICE_TIME),
+      (reply) => reply[0] === PACKET_DEVICE_TIME && reply.length >= 5);
+  }
+
+  /** Only the main link mixes the answers of every command; the modem has the repeater's to itself. */
+  get sendRequest(): FrameLink['sendRequest'] {
+    if (this.mode !== 'ble-nus' || this.status !== 'connected') return undefined;
+    return (frame) => this.channelCommand(this.channelQueue(), async (write) => {
+      await this.settleEarlierWrites(write);
+      return this.nusReply(write, frame,
+        (reply) => (reply[0] === FRAME.SENT && reply.length >= 10) || reply[0] === FRAME.ERR);
+    }).catch((error: unknown) => {
+      if (error instanceof CompanionChannelError && error.reason === 'timeout') throw new RepeaterError('timeout');
+      throw error;
     });
   }
 
@@ -268,8 +297,16 @@ export abstract class GattBbsTransport implements BbsTransport {
     if (!this.targetPkHex) {
       throw new Error('Select a target Repeater BBS contact first.');
     }
+    assertLineFits(line);
     if (this.mode === 'ble-modem') {
-      await this.writer(encodeModemSendDm(this.targetPkHex, line));
+      this.unacknowledged.push(line);
+      try {
+        await this.writer(encodeModemSendDm(this.targetPkHex, line));
+      } catch (error) {
+        const at = this.unacknowledged.indexOf(line);
+        if (at >= 0) this.unacknowledged.splice(at, 1);
+        throw error;
+      }
       return;
     }
     await this.writer(this.encodeNusTextMessage(line));
@@ -322,13 +359,14 @@ export abstract class GattBbsTransport implements BbsTransport {
     await this.sendFrame(this.encodeNusTextMessage(text, key));
   }
 
+  /** The chosen contact stays: whoever links another Companion clears it with setTargetContact(''). */
   protected resetSession(): void {
+    clearTimeout(this.contactSyncTimer);
+    this.unacknowledged = [];
     this.room = undefined;
     this.companion = { observedRx: 0 };
     this.contacts = [];
     this.requestSession = {};
-    this.targetPkHex = '';
-    this.autoTarget = true;
     this.contactsSynced = false;
     this.syncingContacts = false;
     this.messageWaiting = false;
@@ -341,6 +379,9 @@ export abstract class GattBbsTransport implements BbsTransport {
     this.writer = null;
     this.nusWrites = null;
     this.status = 'disconnected';
+    this.requestSession = {};
+    this.unacknowledged = [];
+    clearTimeout(this.contactSyncTimer);
     this.cancelNusReply?.();
     if (wasOpen) for (const listener of this.disconnectListeners) listener();
   }
@@ -371,7 +412,16 @@ export abstract class GattBbsTransport implements BbsTransport {
     } else if (ev.type === 'contacts') {
       for (const c of ev.contacts) this.addOrUpdateContact(c);
       this.contactsSynced ||= ev.done;
+    } else if (ev.type === 'sendAck') {
+      const line = this.unacknowledged.shift();
+      if (line !== undefined && ev.status !== 0) {
+        const error = new BbsSendRefusedError(ev.status);
+        for (const listener of [...this.refusalListeners]) listener(line, error);
+      }
     } else if (ev.type === 'rxDm') {
+      // An answered line was accepted, even if that notice got lost.
+      const answered = this.unacknowledged.findIndex((line) => line.split(':')[2] === ev.text.split(':')[2]);
+      if (ev.text.startsWith('@B1:') && answered >= 0) this.unacknowledged.splice(0, answered + 1);
       this.emitLine(ev.text, ev.fromPkHex);
     }
   }
@@ -399,7 +449,8 @@ export abstract class GattBbsTransport implements BbsTransport {
     if (code === PACKET_SELF_INFO) {
       Object.assign(this.companion, decodeCompanionIdentity(u8));
       this.syncingContacts = true;
-      void this.writer?.(new Uint8Array([CMD_GET_CONTACTS]));
+      this.awaitContacts();
+      void this.writer?.(new Uint8Array([CMD_GET_CONTACTS])).catch(() => this.endContactSync());
     } else if (code === PUSH_NEW_ADVERT && u8.length >= 132 && !this.syncingContacts) {
       // NEW_ADVERT can describe a contact rejected by the Companion's auto-add policy.
       const c = this.decodeNusContact(u8);
@@ -407,12 +458,11 @@ export abstract class GattBbsTransport implements BbsTransport {
         void this.sendFrame(Uint8Array.of(CMD_GET_CONTACT_BY_KEY, ...u8.subarray(1, 33))).catch(() => {});
       }
     } else if (code === PACKET_CONTACT && u8.length >= 132) {
+      if (this.syncingContacts) this.awaitContacts();
       this.addOrUpdateContact(this.decodeNusContact(u8));
     } else if (code === PACKET_CONTACT_END) {
-      const initialSync = !this.contactsSynced;
-      this.syncingContacts = false;
+      this.endContactSync();
       this.contactsSynced = true;
-      if ((initialSync && this.channelListeners.size > 0) || this.messageWaiting) this.drainNextMessage();
     } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
       const message = decodeChannelMessage(u8);
       if (message) for (const listener of [...this.channelListeners]) listener(message);
@@ -435,6 +485,18 @@ export abstract class GattBbsTransport implements BbsTransport {
       }
       this.drainNextMessage();
     }
+  }
+
+  private awaitContacts(): void {
+    clearTimeout(this.contactSyncTimer);
+    this.contactSyncTimer = setTimeout(() => this.endContactSync(), CONTACT_SYNC_IDLE_MS);
+  }
+
+  private endContactSync(): void {
+    clearTimeout(this.contactSyncTimer);
+    this.syncingContacts = false;
+    const backlogUnread = !this.contactsSynced && this.channelListeners.size > 0;
+    if (backlogUnread || this.messageWaiting) this.drainNextMessage();
   }
 
   private drainNextMessage(): void {
@@ -501,7 +563,6 @@ export abstract class GattBbsTransport implements BbsTransport {
     const idx = this.contacts.findIndex((x) => x.pkHex === c.pkHex);
     if (idx >= 0) this.contacts[idx] = c;
     else this.contacts.push(c);
-    if (this.autoTarget && !this.targetPkHex) this.targetPkHex = c.pkHex;
     for (const cb of this.contactListeners) cb(this.getContacts());
   }
 }

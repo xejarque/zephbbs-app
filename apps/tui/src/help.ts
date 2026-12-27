@@ -23,6 +23,7 @@ export function helpDetail(): Detail {
       t('PROMPTS'),
       t('  :name           switch view (see below)'),
       t('  /text           filter rows, Esc clears it'),
+      t('  Tab             complete (Enter sends what you typed)'),
       t('  :q  or  q       quit'),
       '',
       t('VIEWS'),

@@ -101,6 +101,53 @@ export function formatMediaChunkArgs(slot: number, chunk: number, data: Uint8Arr
   return `${slot}:${chunk}:${base64Encode(data)}`;
 }
 
+/** Longest direct message MeshCore carries (`MAX_TEXT_LEN`), `@B1:` header included. */
+export const WIRE_LINE_MAX_BYTES = 160;
+/** The Companion's BBS modem rewrites every sequence as "M" and eight hex digits before sending. */
+const WIRE_SEQUENCE_BYTES = 9;
+/** `POST_TEXT_MAX` in the firmware: a longer post or mail would be stored cut. */
+const STORED_TEXT_MAX = 128;
+
+const utf8Length = (text: string): number => utf8Encode(text).length;
+
+/** Bytes a line takes on air, counting the sequence at its widest. */
+export function wireLineBytes(line: string): number {
+  const seq = /^@B1:[^:]*:([^:]*)/.exec(line)?.[1];
+  return utf8Length(line) + (seq === undefined ? 0 : Math.max(0, WIRE_SEQUENCE_BYTES - utf8Length(seq)));
+}
+
+/** Bytes left for the text that follows `args` in a command. */
+const wireTextMax = (cmd: string, args = ''): number =>
+  Math.max(0, WIRE_LINE_MAX_BYTES - wireLineBytes(`@B1:${cmd}:0:${args}`));
+
+/** Longest board post, in UTF-8 bytes. */
+export const postTextMax = (boardId: number): number => Math.min(STORED_TEXT_MAX, wireTextMax('POST', `${boardId}:`));
+
+/** Longest mail body, in UTF-8 bytes: the recipient's name shares the message with it. */
+export const mailTextMax = (recipient: string): number =>
+  Math.min(STORED_TEXT_MAX, wireTextMax('MAIL_SEND', `${recipient}:`));
+
+/** Longest message for the node's room, in UTF-8 bytes. */
+export const ROOM_TEXT_MAX = wireTextMax('ROOM_POST');
+
+export class BbsTextTooLongError extends RangeError {
+  constructor(readonly bytes: number, readonly max: number) {
+    super(`El mensaje ocupa ${bytes} bytes y el máximo es ${max}. Las tildes y la ñ ocupan dos.`);
+    this.name = 'BbsTextTooLongError';
+  }
+}
+
+export function assertTextFits(text: string, max: number): void {
+  const bytes = utf8Length(text);
+  if (bytes > max) throw new BbsTextTooLongError(bytes, max);
+}
+
+/** Refuses a line the radio would cut or drop. */
+export function assertLineFits(line: string): void {
+  const bytes = wireLineBytes(line);
+  if (bytes > WIRE_LINE_MAX_BYTES) throw new BbsTextTooLongError(bytes, WIRE_LINE_MAX_BYTES);
+}
+
 export interface B1Response {
   ok: boolean;
   status: 'OK' | 'ERR';
@@ -191,14 +238,23 @@ export function parseB1Response(line: string): B1Response | null {
   };
 }
 
-export function parseKv(payload: string): Record<string, string> {
+/**
+ * Reads `k=v;` pairs; the first of a repeated key wins. `freeText` names a last field the
+ * firmware doesn't escape (the MOTD): it takes the rest of the payload, separators included.
+ */
+export function parseKv(payload: string, freeText?: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!payload) return out;
-  for (const part of payload.split(';')) {
+  const parts = payload.split(';');
+  for (const [i, part] of parts.entries()) {
     const eq = part.indexOf('=');
-    if (eq > 0) {
-      out[part.slice(0, eq)] = part.slice(eq + 1);
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq);
+    if (key === freeText) {
+      out[key] = parts.slice(i).join(';').slice(eq + 1);
+      break;
     }
+    if (!Object.hasOwn(out, key)) out[key] = part.slice(eq + 1);
   }
   return out;
 }
@@ -223,12 +279,13 @@ export function hexToBytes(hex: string): Uint8Array {
 export function encodeModemSendDm(pkHex: string, text: string): Uint8Array {
   const pk = hexToBytes(pkHex);
   const txtBytes = utf8Encode(text);
-  const tlen = Math.min(255, txtBytes.length);
+  const tlen = txtBytes.length;
+  if (tlen > MODEM_LINE_MAX_BYTES) throw new BbsTextTooLongError(tlen, MODEM_LINE_MAX_BYTES);
   const frame = new Uint8Array(8 + tlen);
   frame[0] = MODEM_CMD_SEND_DM;
   frame.set(pk.subarray(0, 6), 1);
   frame[7] = tlen;
-  frame.set(txtBytes.subarray(0, tlen), 8);
+  frame.set(txtBytes, 8);
   return frame;
 }
 

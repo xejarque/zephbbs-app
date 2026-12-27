@@ -21,7 +21,7 @@ En Linux y Windows, empareja antes el Companion en los ajustes de Bluetooth del 
 ## Estado de desarrollo
 
 La app usa las BBS anunciadas como `ZBBS` o con el sufijo `BBS`, incluido el acceso privado.
-En web, Android e iOS, conecta el Companion y elige una BBS aunque solo haya
+En todas las plataformas, conecta el Companion y elige una BBS aunque solo haya
 una. La lista de contactos puede guardarse en caché, la elección no se restaura.
 Usa «Cambiar BBS» en la cabecera o `:bbs` en la terminal. Con NUS, cuando
 llega un anuncio nuevo, el cliente consulta la clave al Companion y solo muestra
@@ -33,7 +33,7 @@ En un tablón local puedes pedir que se elimine una publicación tuya. La BBS co
 En tablones compartidos retira tus publicaciones desde la BBS en la que las escribiste.
 La retirada se propaga al sincronizar con pares actualizados. La moderación de SysOp sigue siendo local.
 La [terminal](apps/tui/README.md) permite consultar vecinos MeshCore y Meshtastic por separado y entrar en salas por NUS con `zbbs --salas` sin pasar por una BBS.
-En web, iOS y Android conecta por NUS y abre **Enlace → Salas y vecinos**. Elige un repetidor para ver
+En la app, conecta por NUS y abre **Enlace → Salas y vecinos**. Elige un repetidor para ver
 MeshCore o para consultar Meshtastic con contraseña de administrador. Para chatear, elige una sala,
 pulsa **Entrar en la sala** y usa **Actualizar mensajes** para leer las novedades. No hace falta
 seleccionar una BBS primero. La escritura depende del permiso de la sala. El módem BBS no ofrece estas vistas.
@@ -225,7 +225,7 @@ bun run start:mock
 
 No está afiliado a MeshCore ni a Meshtastic®, marca registrada de Meshtastic LLC. Licencia [MIT](LICENSE).
 
-## Qué falta para la beta
+## Qué falta para la versión estable
 
 El enlace inicial en **Arc en macOS** se observó con un T1K en modo BLE NUS y una respuesta real `@B1:OK`. Los tests web automatizados corren en demo; no prueban escritura, reconexión ni permisos en hardware.
 
@@ -233,4 +233,6 @@ El enlace inicial en **Arc en macOS** se observó con un T1K en modo BLE NUS y u
 - [ ] Verificar recarga, navegación directa, accesibilidad y flujos BBS habilitados en cada navegador y sistema que se anuncie. La interfaz propia de la app debe quedar en español aunque el sistema esté en otro idioma.
 - [ ] Para anunciar Android o iOS, compilar cada app y verificar Bluetooth en un teléfono físico. Un APK compilado o un simulador no confirman que el enlace funcione.
 
-No publicar una beta ni anunciar una plataforma hasta cerrar los bloqueantes de ese alcance.
+- [ ] Para dar por probadas las apps de macOS, Linux y Windows, conectar cada una a una radio real.
+
+La `v0.2.0-beta.1` está publicada como preliminar con estos puntos abiertos, y sus notas lo dicen. No publicar una versión estable ni dar por probada una plataforma hasta cerrar los suyos.

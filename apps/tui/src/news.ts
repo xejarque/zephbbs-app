@@ -1,5 +1,6 @@
 /** The latest messages of every board, in one list and in a panel on the home screen. */
 import type { BbsBoardSummary, BbsClient, BbsPostItem } from 'bbs-core';
+import { explain } from './errors.ts';
 import type { Line } from './full-screen.ts';
 import { ago } from './gauges.ts';
 import { t } from './i18n.ts';
@@ -17,18 +18,18 @@ export interface NewsItem {
 const NEWS_KEY = 'news';
 
 /** One short request per board with messages: the radio only lets us ask a few things at a time. */
-async function readNews(client: BbsClient, onPage: OnPage): Promise<{ items: NewsItem[]; failure?: string }> {
+async function readNews(client: BbsClient, onPage: OnPage): Promise<{ items: NewsItem[]; partial?: boolean; failure?: string }> {
   const boards: BbsBoardSummary[] = (await client.listBoards()).filter((b) => b.postCount > 0);
   const items: NewsItem[] = [];
   for (const [i, board] of boards.entries()) {
-    if (!onPage(i + 1, boards.length)) break;
+    if (!onPage(i + 1, boards.length)) return { items, partial: true };
     try {
       const { entries } = await client.readBoardPage(board.id, 1, undefined, { preview: true });
       const newestFirst = [...entries].sort((a, b) => b.seq - a.seq);
       items.push(...newestFirst.map((post) => ({ boardId: board.id, board: board.name, post })));
     } catch (err) {
       if (items.length === 0) throw err;
-      return { items, failure: err instanceof Error ? err.message : String(err) };
+      return { items, partial: true, failure: explain(err) };
     }
   }
   return { items };
@@ -51,8 +52,9 @@ export const newsView: ResourceView = {
     { title: 'MESSAGE', width: 0 },
   ],
   async load(client, onPage = () => true) {
-    const { items, failure } = await readNews(client, onPage);
-    readingCache()?.save(NEWS_KEY, items);
+    const { items, partial, failure } = await readNews(client, onPage);
+    if (partial) readingCache()?.savePartial(NEWS_KEY, items, (saved: NewsItem[]) => saved.length);
+    else readingCache()?.save(NEWS_KEY, items);
     return { entries: items.map(newsRow), failure };
   },
 };

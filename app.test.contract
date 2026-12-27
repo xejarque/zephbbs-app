@@ -1020,3 +1020,67 @@ test "el detalle de publicación oculta el borrado para lectores"
   back
   clock settle
   expect text "board-title" == "#general"
+
+test "cambiar de BBS no deja a la vista la partida de Wordle de la anterior"
+  clock data
+  tap "tab-games"
+  clock settle
+  tap "door-wordle"
+  clock settle
+  tap "wordle-start"
+  clock settle
+  clock data
+  expect state wordleGame.status == "playing"
+  back
+  clock settle
+  tap "tab-boards"
+  clock settle
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock settle
+  clock data
+  expect state status.loginGate == true
+  expect state wordleGame.status == "idle"
+
+test "un envío lento no cierra otro mensaje que se está escribiendo"
+  clock data
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock settle
+  clock data
+  tap "link-close"
+  clock settle
+  tap "open-login"
+  clock settle
+  type "login-password" "radio-73"
+  tap "login-submit"
+  clock data
+  clock settle
+  clock data
+  tap "board-1"
+  clock settle
+  clock data
+  tap "open-compose"
+  clock settle
+  type "compose-input" "primero"
+  tap "compose-send"
+  tap "compose-cancel"
+  tap "open-compose"
+  type "compose-input" "borrador nuevo"
+  clock data
+  clock settle
+  expect tree has "compose-input"
+  expect state draftMessage == "borrador nuevo"
+
+test "el límite del correo descuenta los destinatarios largos"
+  clock data
+  tap "tab-mail"
+  clock settle
+  tap "open-mail-compose"
+  clock settle
+  type "mail-to-input" "EA3ZEP"
+  expect text "byte-count" == "Bytes: 0 de 128"
+  type "mail-to-input" "EA3ZEP-PORTATIL1"
+  expect text "byte-count" == "Bytes: 0 de 119"

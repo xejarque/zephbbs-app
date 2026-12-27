@@ -46,6 +46,14 @@ let connectionId = 0;
 let lastNusTimestamp = 0;
 let connectAttempt = 0;
 
+// As on the native bridges. The first pairing happens inside the handshake and includes
+// typing the PIN, so a write waits longer until it is over.
+const WRITE_MS = 8000;
+const PAIRING_MS = 60000;
+const SYNC_MS = 40000;
+let handshaking = false;
+let syncTimer;
+
 const linkLost = () => new Error('Se perdió la conexión Bluetooth con el Companion.');
 
 const bleState = {
@@ -137,10 +145,52 @@ function writeGatt(bytes, checkLink) {
   if (!char) return Promise.reject(new Error('La característica Bluetooth requerida no está disponible.'));
   const next = gattWriteChain.then(() => {
     checkLink?.();
-    if (connection === connectionId) return char.writeValue(bytes);
+    if (connection === connectionId) return settleWrite(char.writeValue(bytes), connection);
   });
   gattWriteChain = next.catch(() => {});
   return next;
+}
+
+// A write that never settles would hold every later one, so the link ends instead.
+function settleWrite(write, connection) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('La escritura Bluetooth no terminó a tiempo.'));
+      closeLink(connection);
+    }, handshaking ? PAIRING_MS : WRITE_MS);
+    write.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+// Asks for the next queued message; if it fails, the Companion's next notice asks again.
+function syncNext() {
+  void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG])).catch(() => {});
+}
+
+// Ends the given link, unless another one has already taken its place.
+function closeLink(connection) {
+  if (connection !== connectionId) return;
+  const gatt = bleState.device?.gatt;
+  if (gatt?.connected) gatt.disconnect();
+  // The disconnection event may have cleaned up already.
+  if (connection === connectionId) cleanupDisconnect();
+}
+
+// The limit is on silence, not on the whole list: each contact that arrives starts it
+// again, so a long list on a slow link still finishes.
+function awaitContacts() {
+  clearTimeout(syncTimer);
+  const connection = connectionId;
+  syncTimer = setTimeout(() => closeLink(connection), handshaking ? PAIRING_MS : SYNC_MS);
+}
+
+function requestContacts(frame) {
+  const connection = connectionId;
+  awaitContacts();
+  return writeGatt(frame).catch((err) => {
+    closeLink(connection);
+    throw err;
+  });
 }
 
 function bytesToHex(u8) {
@@ -167,13 +217,14 @@ function upsertContact(contact) {
 }
 
 function finishContactSync() {
+  clearTimeout(syncTimer);
   bleState.syncingContacts = false;
   bleState.incrementalSync = false;
   notifyChanged('ble');
   notifyChanged('ble-ready');
   bleState.msgWaitingPending = false;
   if (bleState.mode === 'ble-nus' && bleState.connected && bleState.rxChar) {
-    void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    syncNext();
   }
 }
 
@@ -224,6 +275,7 @@ function deliverLine(rawText, sender) {
   if (idx < 0) return;
   const text = idx === 0 ? rawText : rawText.slice(idx);
   const parts = text.split(':');
+  if (parts.length < 4 || !['OK', 'ERR', 'PART'].includes(parts[1])) return;
   const seqKey = String(parts[2] ?? '');
   const waiter = bleState.pendingSeq.get(seqKey);
   if (waiter?.armed && waiter.contactPk === sender && !waiter.replyFrom) {
@@ -232,6 +284,20 @@ function deliverLine(rawText, sender) {
     bleState.pendingSeq.delete(seqKey);
     clearTimeout(waiter.timer);
     waiter.resolve(lines);
+  }
+}
+
+// The modem said it will not send the request in flight, so no reply is coming.
+function refuseLine(status) {
+  for (const [seqKey, waiter] of bleState.pendingSeq) {
+    if (!waiter.armed) continue;
+    bleState.pendingSeq.delete(seqKey);
+    clearTimeout(waiter.timer);
+    waiter.reject(new Error(
+      status === 1 ? 'El Companion no tiene ese contacto BBS. Actualiza los contactos y vuelve a elegirlo.'
+        : status === 2 ? 'El Companion no pudo enviar el mensaje por LoRa.'
+          : 'El Companion no aceptó el mensaje BBS.',
+    ));
   }
 }
 
@@ -267,6 +333,7 @@ function handleModemPacket(u8) {
       upsertContact({ pkHex, type, name, publicKey: bytesToHex(u8.subarray(1, 33)) });
     }
     if (done) finishContactSync();
+    else if (bleState.syncingContacts) awaitContacts();
   } else if (op === MODEM_EVT_RX_DM && u8.length >= 13) {
     const tlen = u8[12];
     const bytes = u8.subarray(13, Math.min(u8.length, 13 + tlen));
@@ -275,6 +342,7 @@ function handleModemPacket(u8) {
     deliverLine(text, bytesToHex(u8.subarray(1, 7)));
   } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 2) {
     pushTrace(`RX ACK st=${u8[1]}`);
+    if (u8[1] !== 0) refuseLine(u8[1]);
   }
 }
 
@@ -303,7 +371,7 @@ function handleNusPacket(u8) {
     if (bleState.lastMod > 0 && bleState.contacts.length > 0) {
       bleState.incrementalSync = true;
       const lm = bleState.lastMod >>> 0;
-      void writeGatt(
+      void requestContacts(
         new Uint8Array([
           CMD_GET_CONTACTS,
           lm & 0xff,
@@ -311,11 +379,11 @@ function handleNusPacket(u8) {
           (lm >> 16) & 0xff,
           (lm >> 24) & 0xff,
         ]),
-      );
+      ).catch(() => {});
       pushTrace(`TX GET_CONTACTS since=${lm}`);
     } else {
       bleState.incrementalSync = false;
-      void writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
+      void requestContacts(new Uint8Array([CMD_GET_CONTACTS])).catch(() => {});
     }
     notifyChanged('ble');
   } else if (code === PACKET_CONTACT_START && u8.length >= 5) {
@@ -335,6 +403,7 @@ function handleNusPacket(u8) {
     const name = decoder.decode(u8.subarray(100, end)) || pkHex;
     upsertContact({ pkHex, type, name, publicKey: bytesToHex(u8.subarray(1, 33)) });
     bleState.syncReceived++;
+    if (bleState.syncingContacts) awaitContacts();
     if (type === 2 || type === 3 || isBbsContact({ type, name }) || bleState.syncReceived % 40 === 0) {
       notifyChanged('ble');
     }
@@ -355,26 +424,27 @@ function handleNusPacket(u8) {
       bleState.msgWaitingPending = true;
     } else {
       pushTrace('TX SYNC_NEXT');
-      void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+      syncNext();
     }
-  } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 17) {
+  } else if (code === PACKET_CONTACT_MSG_V3) {
+    // An empty message still leaves others waiting behind it.
     const bytes = u8.subarray(16);
     const text = decoder.decode(bytes);
     traceReceived('V3', bytes.length, text);
     if (!kind) deliverLine(text, bytesToHex(u8.subarray(4, 10)));
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
-    else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
-  } else if (code === PACKET_CONTACT_MSG_V2 && u8.length >= 14) {
+    else syncNext();
+  } else if (code === PACKET_CONTACT_MSG_V2) {
     const bytes = u8.subarray(13);
     const text = decoder.decode(bytes);
     traceReceived('V2', bytes.length, text);
     if (!kind) deliverLine(text, bytesToHex(u8.subarray(1, 7)));
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
-    else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    else syncNext();
   } else if (code === PACKET_CHANNEL_MSG_V3 || code === PACKET_CHANNEL_MSG_V2) {
     pushTrace(`RX CH 0x${code.toString(16)}`);
     if (bleState.syncingContacts) bleState.msgWaitingPending = true;
-    else void writeGatt(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    else syncNext();
   } else if (code === PACKET_NO_MORE_MSGS) {
     pushTrace('RX NO_MORE');
   } else {
@@ -410,6 +480,8 @@ function snapshotStatus() {
 }
 
 function cleanupDisconnect() {
+  clearTimeout(syncTimer);
+  handshaking = false;
   radioActive = false;
   radioFrames.length = 0;
   connectionId++;
@@ -508,6 +580,22 @@ async function connectBle() {
   });
 
   try {
+    handshaking = true;
+    await openProfile(server, connection, checkLink);
+    checkLink();
+  } catch (err) {
+    // A link left open would keep the Companion busy for everyone else.
+    closeLink(connection);
+    throw err;
+  }
+  handshaking = false;
+  if (bleState.syncingContacts) awaitContacts();
+  notifyChanged('ble');
+  return snapshotStatus();
+}
+
+async function openProfile(server, connection, checkLink) {
+  try {
     const svc = await server.getPrimaryService(BBS_SVC_UUID);
     const rx = await svc.getCharacteristic(BBS_RX_UUID);
     const tx = await svc.getCharacteristic(BBS_TX_UUID);
@@ -542,10 +630,6 @@ async function connectBle() {
     bleState.connected = true;
     await writeGatt(new Uint8Array([CMD_APP_START, 3, 0, 0, 0, 0, 0, 0x5a]), checkLink);
   }
-
-  checkLink();
-  notifyChanged('ble');
-  return snapshotStatus();
 }
 
 function checkContact(contactPk) {
@@ -596,7 +680,10 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
   try {
     const pk = hexToBytes(contactPk);
     const txtBytes = encoder.encode(line);
-    const tlen = bleState.mode === 'ble-modem' ? Math.min(255, txtBytes.length) : txtBytes.length;
+    const tlen = txtBytes.length;
+    if (bleState.mode === 'ble-modem' && tlen > 255) throw new Error('La trama BBS es demasiado larga.');
+    // The reply's limit also holds while its write is still pending.
+    const send = (frame) => Promise.race([writeGatt(frame, beforeWrite), replyPromise]);
     const beforeWrite = () => {
       checkLink();
       checkContact(contactPk);
@@ -611,8 +698,8 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
       frame[0] = MODEM_CMD_SEND_DM;
       frame.set(pk.subarray(0, 6), 1);
       frame[7] = tlen;
-      frame.set(txtBytes.subarray(0, tlen), 8);
-      await writeGatt(frame, beforeWrite);
+      frame.set(txtBytes, 8);
+      await send(frame);
     } else {
       const frame = new Uint8Array(13 + txtBytes.length);
       const ts = Math.max(lastNusTimestamp + 1, Math.floor(Date.now() / 1000));
@@ -626,7 +713,7 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
       frame[6] = (ts >> 24) & 0xff;
       frame.set(pk.subarray(0, 6), 7);
       frame.set(txtBytes, 13);
-      await writeGatt(frame, beforeWrite);
+      await send(frame);
     }
   } catch (err) {
     const pending = connection === connectionId && bleState.pendingSeq.get(seqKey);
@@ -797,9 +884,9 @@ export async function later(request) {
         saveCompanionCache();
         notifyChanged('ble');
         if (bleState.mode === 'ble-modem') {
-          await writeGatt(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+          await requestContacts(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
         } else {
-          await writeGatt(new Uint8Array([CMD_GET_CONTACTS]));
+          await requestContacts(new Uint8Array([CMD_GET_CONTACTS]));
         }
       }
       return snapshotStatus();

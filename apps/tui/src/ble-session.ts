@@ -1,6 +1,7 @@
 import { BbsClient } from 'bbs-core';
 import { selectBbs } from './bbs-flow.ts';
 import { type ConnectUi, ConnectView } from './connect-screen.ts';
+import { explain } from './errors.ts';
 import type { FullScreen } from './full-screen.ts';
 import { t } from './i18n.ts';
 import { type DiscoveredDevice, NobleBleTransport } from './noble-ble-transport.ts';
@@ -44,7 +45,7 @@ export async function connectBle(options: BleOptions, screen: FullScreen): Promi
   } catch (err) {
     radio.stop();
     await transport.disconnect().catch(() => undefined);
-    await view.fail(err instanceof Error ? err.message : String(err));
+    await view.fail(explain(err));
     throw err;
   }
 }

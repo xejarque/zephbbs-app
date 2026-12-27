@@ -5,13 +5,15 @@ import { App } from './app.ts';
 import { playBoot } from './boot-screen.ts';
 import { type BbsSession, connectBle } from './ble-session.ts';
 import { showCrtEffect } from './crt.ts';
-import { FullScreen } from './full-screen.ts';
+import { explain } from './errors.ts';
+import { FullScreen, onCtrlC } from './full-screen.ts';
 import { type Locale, getLocale, macSystemLanguage } from './i18n.ts';
 import { type Mesh, useMesh } from './node-service.ts';
 import { ReadingCache, useReadingCache } from './reading-cache.ts';
 import { demoRadio } from './radio.ts';
 import { crtEnabled, defaultConfigPath, initSettings } from './settings.ts';
 import { enableSound } from './sound.ts';
+import { plain } from './text.ts';
 
 const USAGE: Record<Locale, string> = {
   en: `zbbs [--mock] [--salas] [--device <name>] [--bbs <contact name>] [--lang es|en] [--mute]
@@ -61,8 +63,7 @@ async function createSession(args: string[], renderer: CliRenderer): Promise<Bbs
   } catch (err) {
     screen.close();
     renderer.destroy();
-    console.error(err instanceof Error ? err.message : err);
-    process.exit(1);
+    fail(err);
   }
 }
 
@@ -91,7 +92,12 @@ async function main(args = Bun.argv.slice(2)): Promise<void> {
   }
 
   enableSound(!args.includes('--mute'));
-  const renderer = await createCliRenderer({ exitOnCtrlC: true });
+  const renderer = await createCliRenderer({ exitOnCtrlC: false });
+  let quit = (): void => {
+    renderer.destroy();
+    process.exit(0);
+  };
+  onCtrlC(renderer, () => quit());
   showCrtEffect(renderer, crtEnabled());
   await boot(renderer);
   const { client, radio } = await createSession(args, renderer);
@@ -110,12 +116,12 @@ async function main(args = Bun.argv.slice(2)): Promise<void> {
     const next = args.filter((arg, i) => !['--device', '--bbs', '--salas'].includes(arg) && !['--device', '--bbs'].includes(args[i - 1] ?? ''));
     await main(next);
   };
-  const quit = (): void => {
+  quit = (): void => {
     app.stop();
     renderer.destroy();
     void client.disconnect().finally(() => process.exit(0));
   };
-  const app = new App(renderer, client, quit, {
+  const app = new App(renderer, client, () => quit(), {
     radio, startView: rooms ? 'rooms' : 'boards', watchMs: rooms ? undefined : NEWS_CHECK_MS,
     changeBbs: mock ? undefined : () => void changeBbs().catch(fail),
   });
@@ -123,7 +129,8 @@ async function main(args = Bun.argv.slice(2)): Promise<void> {
 }
 
 function fail(err: unknown): never {
-  console.error(err instanceof Error ? err.message : err);
+  // It may quote a device name, which comes from the air.
+  console.error(plain(explain(err)));
   process.exit(1);
 }
 

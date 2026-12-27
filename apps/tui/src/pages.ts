@@ -1,4 +1,6 @@
 /** The BBS answers a couple of entries at a time (a LoRa packet is tiny), so lists come in pages. */
+import { explain } from './errors.ts';
+
 export interface Page<T> {
   totalPages: number;
   entries: T[];
@@ -41,7 +43,7 @@ export async function readPages<T>(
     } catch (err) {
       // With nothing on screen yet this is a plain failure; later on, keep what was read.
       if (page === 1) throw err;
-      return { entries, more: resumeAt(page), failure: err instanceof Error ? err.message : String(err) };
+      return { entries, more: resumeAt(page), failure: explain(err) };
     }
   }
   return page <= totalPages ? { entries, more: resumeAt(page) } : { entries };

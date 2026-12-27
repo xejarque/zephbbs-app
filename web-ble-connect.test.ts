@@ -241,3 +241,185 @@ test('joins the PART frames of a long reply, in any order and only from the BBS'
     if (before) Object.defineProperty(globalThis, 'navigator', before);
   }
 });
+
+const BBS_KEY = '123456789abc';
+const BBS_BYTES = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc];
+
+/** A Companion with one profile whose writes the test answers. */
+function fakeCompanion(profile: 'modem' | 'nus' | 'none', onWrite: (packet: Uint8Array) => unknown = () => {}) {
+  let notify: (event: { target: { value: DataView } }) => void = () => {};
+  const writes: number[][] = [];
+  const rx = { async writeValue(packet: Uint8Array) { writes.push([...packet]); await onWrite(packet); } };
+  const tx = {
+    async startNotifications() {},
+    addEventListener(_name: string, callback: typeof notify) { notify = callback; },
+  };
+  const gatt = {
+    connected: false,
+    disconnects: 0,
+    async connect() {
+      this.connected = true;
+      return {
+        async getPrimaryService(uuid: string) {
+          if (profile === 'none' || uuid.startsWith('7a657068') !== (profile === 'modem')) throw new Error('No such service.');
+          return { async getCharacteristic(id: string) { return /^(7a657068-6262-5301|6e400002)/.test(id) ? rx : tx; } };
+        },
+      };
+    },
+    disconnect() { this.disconnects++; this.connected = false; },
+  };
+  const emit = (...bytes: number[]) => notify({ target: { value: new DataView(Uint8Array.from(bytes).buffer) } });
+  const emitDm = (text: string) => {
+    const payload = [...new TextEncoder().encode(text)];
+    emit(0x83, ...BBS_BYTES, 0, 0, 0, 0, 0, payload.length, ...payload);
+  };
+  return { dev: { gatt, name: 't1k', addEventListener() {} }, gatt, writes, emit, emitDm };
+}
+
+/** Holds the timers of exactly `delay` ms, so a test decides when they run. */
+function holdTimers(delay: number) {
+  const { setTimeout: set, clearTimeout: clear } = globalThis;
+  const held = new Map<number, () => void>();
+  let last = 0;
+  globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+    if (ms !== delay) return set(callback, ms);
+    held.set(--last, callback);
+    return last;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: number) => { if (!held.delete(id)) clear(id); }) as typeof clearTimeout;
+  return {
+    ids: () => [...held.keys()],
+    fire() { const due = [...held.values()]; held.clear(); for (const run of due) run(); },
+    restore() { globalThis.setTimeout = set; globalThis.clearTimeout = clear; },
+  };
+}
+
+async function readyModem(companion: ReturnType<typeof fakeCompanion>) {
+  const mod = await loadBridge(companion.dev, [companion.dev]);
+  await mod.later({ op: 'ble_connect' });
+  companion.emit(0x81, 1, 1, ...BBS_BYTES, 1, 3, 0x42, 0x42, 0x53);
+  await mod.later({ op: 'ble_select_contact', pkHex: BBS_KEY });
+  return mod;
+}
+
+for (const [name, profile, failing] of [
+  ['no profile is compatible', 'none', -1],
+  ['the first modem write fails', 'modem', 0x03],
+  ['the first NUS write fails', 'nus', 0x01],
+] as const) {
+  test(`releases the Companion when ${name}`, async () => {
+    const companion = fakeCompanion(profile, (packet) => { if (packet[0] === failing) throw new Error('GATT write failed.'); });
+    const { later } = await loadBridge(companion.dev, [companion.dev]);
+    await expect(later({ op: 'ble_connect' })).rejects.toThrow();
+    expect(companion.gatt.disconnects).toBe(1);
+    expect(await later({ op: 'ble_status' })).toMatchObject({ connected: false, syncingContacts: false });
+  });
+}
+
+test('each contact restarts the sync limit and only silence ends the link', async () => {
+  const timers = holdTimers(40000);
+  const companion = fakeCompanion('modem');
+  const { later } = await loadBridge(companion.dev, [companion.dev]);
+  try {
+    await later({ op: 'ble_connect' });
+    const first = timers.ids();
+    expect(first).toHaveLength(1);
+    companion.emit(0x81, 0, 1, ...BBS_BYTES, 1, 3, 0x42, 0x42, 0x53);
+    const second = timers.ids();
+    expect(second).toHaveLength(1);
+    expect(second).not.toEqual(first);
+    companion.emit(0x81, 1, 0);
+    expect(timers.ids()).toEqual([]);
+    expect((await later({ op: 'ble_status' })).syncingContacts).toBe(false);
+
+    await later({ op: 'ble_refresh_contacts' });
+    timers.fire();
+    expect(await later({ op: 'ble_status' })).toMatchObject({ connected: false, syncingContacts: false });
+    expect(companion.gatt.disconnects).toBe(1);
+  } finally {
+    await later({ op: 'ble_disconnect' });
+    timers.restore();
+  }
+});
+
+test('a contact request that cannot be written ends the link instead of syncing for ever', async () => {
+  const companion = fakeCompanion('nus', (packet) => { if (packet[0] === 0x04) throw new Error('GATT write failed.'); });
+  const { later } = await loadBridge(companion.dev, [companion.dev]);
+  try {
+    await later({ op: 'ble_connect' });
+    companion.emit(0x05);
+    await Bun.sleep(0);
+    expect(await later({ op: 'ble_status' })).toMatchObject({ connected: false, syncingContacts: false });
+    expect(companion.gatt.connected).toBe(false);
+  } finally { await later({ op: 'ble_disconnect' }); }
+});
+
+test('a write that never settles neither holds the reply limit nor the link', async () => {
+  const timers = holdTimers(8000);
+  const companion = fakeCompanion('modem', (packet) => packet[0] === 0x02 ? new Promise(() => {}) : undefined);
+  const { later } = await readyModem(companion);
+  try {
+    const sent = later({ op: 'ble_send_and_wait', line: '@B1:HELLO:5:', seq: 5, timeoutMs: 30 })
+      .catch((error: Error) => error.message);
+    expect(await Promise.race([sent, Bun.sleep(1000).then(() => 'still waiting')]))
+      .toBe('El Companion no respondió a tiempo (secuencia 5).');
+    timers.fire();
+    expect((await later({ op: 'ble_status' })).connected).toBe(false);
+    expect(companion.gatt.disconnects).toBe(1);
+  } finally {
+    await later({ op: 'ble_disconnect' });
+    timers.restore();
+  }
+});
+
+test('a refusal from the modem fails its request at once and lets the next one go', async () => {
+  const statuses = [1, 2, 3, 0];
+  const companion = fakeCompanion('modem', (packet) => {
+    if (packet[0] !== 0x02) return;
+    const status = statuses.shift()!;
+    companion.emit(0x82, status, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (status === 0) companion.emitDm('@B1:OK:9:1/1:hola');
+  });
+  const { later } = await readyModem(companion);
+  const send = (seq: number) => later({ op: 'ble_send_and_wait', line: `@B1:HELLO:${seq}:`, seq, timeoutMs: 500 })
+    .catch((error: Error) => error.message);
+  try {
+    expect(await Promise.all([send(6), send(7), send(8), send(9)])).toEqual([
+      'El Companion no tiene ese contacto BBS. Actualiza los contactos y vuelve a elegirlo.',
+      'El Companion no pudo enviar el mensaje por LoRa.',
+      'El Companion no aceptó el mensaje BBS.',
+      { ok: true, line: '@B1:OK:9:1/1:hola' },
+    ]);
+  } finally { await later({ op: 'ble_disconnect' }); }
+});
+
+test('a malformed reply does not answer the request', async () => {
+  const companion = fakeCompanion('modem', (packet) => {
+    if (packet[0] !== 0x02) return;
+    for (const text of ['@B1:HOLA:5:1/1:x', '@B1:OK:5', '@B1:OK:5:1/1:bien']) companion.emitDm(text);
+  });
+  const { later } = await readyModem(companion);
+  try {
+    expect(await later({ op: 'ble_send_and_wait', line: '@B1:HELLO:5:', seq: 5, timeoutMs: 500 }))
+      .toEqual({ ok: true, line: '@B1:OK:5:1/1:bien' });
+  } finally { await later({ op: 'ble_disconnect' }); }
+});
+
+test('an empty direct message does not stop the message drain', async () => {
+  const companion = fakeCompanion('nus');
+  const { later } = await loadBridge(companion.dev, [companion.dev]);
+  const asked = () => companion.writes.filter(([code]) => code === 0x0a).length;
+  try {
+    await later({ op: 'ble_connect' });
+    companion.emit(0x05);
+    companion.emit(0x04);
+    await Bun.sleep(0);
+    expect(asked()).toBe(1);
+    companion.emit(0x10, 0, 0, 0, ...BBS_BYTES, 0, 0, 0, 0, 0, 0);
+    await Bun.sleep(0);
+    expect(asked()).toBe(2);
+    companion.emit(0x07, ...BBS_BYTES, 0, 0, 0, 0, 0, 0);
+    await Bun.sleep(0);
+    expect(asked()).toBe(3);
+  } finally { await later({ op: 'ble_disconnect' }); }
+});

@@ -1,4 +1,5 @@
-import { type BbsClient, type BbsPostItem, utf8Decode } from 'bbs-core';
+import { type BbsClient, type BbsPostItem, mailTextMax, postTextMax, utf8Decode } from 'bbs-core';
+import { explain } from './errors.ts';
 import type { Line } from './full-screen.ts';
 import { type Locale, getLocale, t } from './i18n.ts';
 import { type Batch, type OnPage, mapBatch, readPages } from './pages.ts';
@@ -86,7 +87,12 @@ export interface ViewAction {
   prompts: string[];
   /** The first answer is a password. */
   secret?: boolean;
-  inputMaxBytes?: number;
+  /** Longest answer to the prompt being shown, which may depend on the previous ones. */
+  inputMaxBytes?: number | ((row: Row | undefined, answers: string[]) => number | undefined);
+  /** Names what is being written: if sending fails, the answers are offered again. */
+  draft?: (row: Row | undefined) => string;
+  /** Board the action posts to. */
+  postsTo?: (row: Row | undefined) => number;
   /** The action updates the current view itself. */
   keepView?: boolean;
   /** Text the first prompt starts with. */
@@ -176,6 +182,9 @@ const boards: ResourceView = {
       label: 'post',
       needsRow: true,
       prompts: ['Your message'],
+      inputMaxBytes: (row) => postTextMax(Number(row!.id)),
+      draft: (row) => `post:${row!.id}`,
+      postsTo: (row) => Number(row!.id),
       async run(client, row, [message]) {
         if (!message?.trim()) return null;
         const seq = await client.postBoard(Number(row!.id), message.trim());
@@ -230,6 +239,8 @@ const mail: ResourceView = {
       label: 'new',
       needsRow: false,
       prompts: ['To (user)', 'Message'],
+      inputMaxBytes: (_row, [target]) => target === undefined ? undefined : mailTextMax(target.trim()),
+      draft: () => 'mail',
       suggestions: [async (client) => (await readPages((page) => client.listUsersPage(page))).entries.map((u) => u.handle)],
       async run(client, _row, [target, message]) {
         if (!target?.trim() || !message?.trim()) return null;
@@ -394,7 +405,7 @@ function selectLanguage(choice: LanguageChoice): string {
   try {
     chooseLanguage(choice);
   } catch (err) {
-    return t('could not save settings: {message}', { message: err instanceof Error ? err.message : String(err) });
+    return t('could not save settings: {message}', { message: explain(err) });
   }
   const message = t('language set to {language}', { language: LANGUAGE_NAMES[getLocale()] });
   return isLanguageOverridden() ? `${message} · ${t('--lang / ZEPHBBS_LANG still override it on startup')}` : message;
@@ -405,7 +416,7 @@ function applying(change: () => void, done: string): string {
   try {
     change();
   } catch (err) {
-    return t('could not save settings: {message}', { message: err instanceof Error ? err.message : String(err) });
+    return t('could not save settings: {message}', { message: explain(err) });
   }
   return done;
 }

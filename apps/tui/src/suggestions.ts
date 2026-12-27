@@ -2,6 +2,7 @@
 export interface Suggestions {
   /** null while they are still on their way from the BBS. */
   options: string[] | null;
+  /** -1 until the user picks one with the arrows. */
   highlighted: number;
   offset?: number;
 }
@@ -15,12 +16,17 @@ export function matching(options: string[], typed: string): string[] {
 
 export function moveHighlight(suggestions: Suggestions, typed: string, delta: number): void {
   const count = matching(suggestions.options ?? [], typed).length;
-  suggestions.highlighted = Math.max(0, Math.min(count - 1, suggestions.highlighted + delta));
+  suggestions.highlighted = Math.max(-1, Math.min(count - 1, suggestions.highlighted + delta));
 }
 
-/** What enter or tab should take: an exact name as typed, else the highlighted match, else the text itself. */
+/** What enter takes: the match chosen with the arrows, else exactly what was typed. */
+export function accepted(suggestions: Suggestions | undefined, typed: string): string {
+  return matching(suggestions?.options ?? [], typed)[suggestions?.highlighted ?? -1] ?? typed;
+}
+
+/** What tab writes: the match chosen with the arrows, else the same name in its own case, else the first one. */
 export function completion(suggestions: Suggestions | undefined, typed: string): string {
   const matches = matching(suggestions?.options ?? [], typed);
-  const exact = matches.find((m) => m.toLowerCase() === typed.trim().toLowerCase());
-  return exact ?? matches[suggestions?.highlighted ?? 0] ?? typed;
+  const chosen = matches[suggestions?.highlighted ?? -1];
+  return chosen ?? matches.find((m) => m.toLowerCase() === typed.trim().toLowerCase()) ?? matches[0] ?? typed;
 }

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -68,16 +68,27 @@ export function playerCommand(platform: NodeJS.Platform, path: string, which = B
 
 let enabled = false;
 const files = new Map<Cue, string>();
+let folder: string | undefined;
 
 /** Sounds are off until the real app turns them on, so tests stay silent. */
 export function enableSound(on: boolean): void {
   enabled = on;
 }
 
-function fileFor(cue: Cue): string {
+/** Private to this run: in a shared temp folder, a known name could be someone else's link. */
+function soundFolder(): string {
+  if (!folder) {
+    const created = mkdtempSync(join(tmpdir(), 'zephbbs-'));
+    process.once('exit', () => rmSync(created, { recursive: true, force: true }));
+    folder = created;
+  }
+  return folder;
+}
+
+export function fileFor(cue: Cue): string {
   let path = files.get(cue);
   if (!path) {
-    path = join(tmpdir(), `zephbbs-${cue}.wav`);
+    path = join(soundFolder(), `${cue}.wav`);
     writeFileSync(path, toWav(CUES[cue]));
     files.set(cue, path);
   }

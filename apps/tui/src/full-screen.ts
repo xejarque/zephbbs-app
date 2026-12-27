@@ -60,6 +60,13 @@ export function toStyled(lines: Line[]): StyledText {
   return new StyledText(parts.map(([text, color, background]) => (background ? bg(background)(fg(color)(text)) : fg(color)(text))));
 }
 
+/** Raw mode turns ctrl+c into a key: `quit` hangs up before leaving, on every screen. */
+export function onCtrlC(renderer: CliRenderer, quit: () => void): void {
+  renderer.keyInput.on('keypress', (key: KeyEvent) => {
+    if (key.ctrl && key.name === 'c') quit();
+  });
+}
+
 /** Owns the terminal until the main app starts: shows one animated view at a time. */
 export class FullScreen {
   private readonly box: BoxRenderable;

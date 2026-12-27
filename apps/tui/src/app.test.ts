@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestRenderer } from '@opentui/core/testing';
-import { BbsClient, GattBbsTransport, CompanionChannelError, type CompanionChannelMessage, MockTransport } from 'bbs-core';
+import { BbsClient, GattBbsTransport, CompanionChannelError, type CompanionChannelMessage, MockTransport, mailTextMax, postTextMax } from 'bbs-core';
 import { App } from './app.ts';
 import { RadioSession } from './radio.ts';
 import { initSettings } from './settings.ts';
@@ -552,6 +552,22 @@ describe('loading over a slow radio', () => {
     expect(frame).not.toContain('Welcome to ZephCore');
   });
 
+  test('going back to a view left while loading reads it again', async () => {
+    const t = await boots({ transport: slow(), startView: 'menu' });
+    await t.type('1');
+    await t.frame();
+    await t.type(':mail');
+    t.mockInput.pressEnter();
+    await answer();
+    await answer();
+    t.mockInput.pressEscape();
+    await t.frame();
+    await answer();
+    const frame = await t.frame();
+    expect(frame).toContain('general');
+    expect(frame).not.toContain('Waiting for radio');
+  });
+
   test('a filter without matches says so', async () => {
     const t = await boots();
     await t.type('/zzzz');
@@ -600,7 +616,7 @@ describe('boards that span several pages', () => {
 });
 
 describe('writing mail', () => {
-  test('suggests users and enter takes the highlighted one', async () => {
+  test('suggests users and enter takes the one chosen with the arrows', async () => {
     const t = await boots({ startView: 'mail' });
     await t.frame();
     await t.type('n');
@@ -608,12 +624,95 @@ describe('writing mail', () => {
     expect(open).toContain('SysOp');
     expect(open).toContain('tab complete');
     await t.type('ea3');
+    expect(await t.frame()).toContain('EA3ZEP');
+    t.mockInput.pressArrow('down');
     expect(await t.frame()).toContain('▸ EA3ZEP');
     t.mockInput.pressEnter();
     await t.frame();
     await t.type('hi');
     t.mockInput.pressEnter();
     expect(await t.frame()).toContain('sent to EA3ZEP');
+  });
+});
+
+describe('what is typed is what is sent', () => {
+  /** Refuses to send while `down`, and keeps every line. */
+  class Recorder extends MockTransport {
+    down = false;
+    readonly lines: string[] = [];
+    override async sendLine(line: string): Promise<void> {
+      this.lines.push(line);
+      if (this.down) throw new Error('radio down');
+      await super.sendLine(line);
+    }
+  }
+  const sent = (transport: Recorder, command: string) => transport.lines.filter((line) => line.startsWith(`@B1:${command}:`));
+
+  test('mail goes to the typed name, not to a longer one that matches', async () => {
+    const transport = new Recorder();
+    const t = await boots({ startView: 'mail', transport });
+    await t.frame();
+    await t.type('n');
+    await t.frame();
+    await t.type('EA3');
+    t.mockInput.pressEnter();
+    await t.type('private');
+    t.mockInput.pressEnter();
+    await t.frame();
+    expect(sent(transport, 'MAIL_SEND')[0]).toEndWith(':EA3:private');
+  });
+
+  test('a post that could not be sent is offered again, until it goes out', async () => {
+    const transport = new Recorder();
+    const t = await boots({ transport });
+    await t.frame();
+    transport.down = true;
+    await t.type('plong text');
+    t.mockInput.pressEnter();
+    expect(await t.frame()).toContain('radio down');
+    t.mockInput.pressEscape();
+    await t.frame();
+    transport.down = false;
+    await t.type('p');
+    expect(await t.frame()).toContain('long text');
+    t.mockInput.pressEnter();
+    expect(await t.frame()).toContain('posted #3');
+    t.mockInput.pressEscape();
+    await t.frame();
+    await t.type('p');
+    expect(await t.frame()).not.toContain('long text');
+  });
+
+  test('posts and mail count bytes and refuse to go over the limit', async () => {
+    const transport = new Recorder();
+    const t = await boots({ transport });
+    await t.frame();
+    await t.type('p');
+    const max = postTextMax(1);
+    t.renderer.keyInput.processPaste(new TextEncoder().encode('ñ'.repeat(max)));
+    expect(await t.frame()).toContain(`${2 * max}/${max} bytes`);
+    t.mockInput.pressEnter();
+    await t.frame();
+    expect(sent(transport, 'POST')).toEqual([]);
+    t.mockInput.pressEscape();
+    await t.frame();
+    await t.type(':mail');
+    t.mockInput.pressEnter();
+    await t.frame();
+    await t.type('n');
+    expect(await t.frame()).not.toContain(' bytes');
+    await t.type('SysOp');
+    t.mockInput.pressEnter();
+    expect(await t.frame()).toContain(`0/${mailTextMax('SysOp')} bytes`);
+  });
+
+  test('every prompt takes pasted text, without its final line break', async () => {
+    const t = await boots();
+    await t.frame();
+    await t.type(':');
+    t.renderer.keyInput.processPaste(new TextEncoder().encode('mail\r\n'));
+    t.mockInput.pressEnter();
+    expect(await t.frame()).toContain('mail · 2');
   });
 });
 
@@ -786,12 +885,15 @@ describe('message headers', () => {
     const t = await boots();
     await t.frame();
     await t.type('p');
-    await t.type(Array.from({ length: 40 }, (_, i) => `palabra${i}`).join(' '));
+    // As long as a post can be.
+    await t.type(Array.from({ length: 13 }, (_, i) => `palabra${i}`).join(' '));
     t.mockInput.pressEnter();
-    await t.frame();
+    expect(await t.frame()).toContain('posted #3');
     t.mockInput.pressEnter(); // closes the notice
     t.mockInput.pressEnter();
-    const lines = (await t.frame()).split('\n');
+    const frame = await t.frame();
+    expect(frame).not.toContain('Your message');
+    const lines = frame.split('\n');
     const wrapped = lines.filter((l) => l.includes('│ palabra') || l.includes('│ ') && /palabra\d+/.test(l));
     expect(wrapped.length).toBeGreaterThan(1);
   });

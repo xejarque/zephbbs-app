@@ -47,6 +47,9 @@ private const val contactChanged = "El contacto del repetidor BBS cambió antes 
 // the link asks for a payload that carries both and falls back to 23 B when nothing answers.
 private const val mtuRequest = 517
 private const val mtuFallbackMs = 3_000L
+// The first pairing happens inside the handshake and includes typing the PIN, so nothing
+// before the link is open is hurried.
+private const val pairingMs = 60_000L
 private const val hexDigits = "0123456789abcdef"
 private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
 private fun ByteArray.u(i: Int) = this[i].toInt() and 255
@@ -363,7 +366,7 @@ class Module : ExactModule() {
 
     private fun openGatt(l: Link, device: BluetoothDevice) {
         l.name = device.name ?: "Companion"
-        stage(l, 30_000, "No se pudo iniciar la conexión Bluetooth a tiempo.")
+        stage(l, pairingMs, "No se pudo iniciar la conexión Bluetooth a tiempo.")
         l.gatt = device.connectGatt(context.application, false, callbacks(l), BluetoothDevice.TRANSPORT_LE)
         if (l.gatt == null) down(l, lost)
     }
@@ -489,6 +492,7 @@ class Module : ExactModule() {
         val opened = {
             cancel(l.stageTimer)
             l.connected = true
+            if (l.syncing) awaitContacts(l)
             changed()
             l.opening?.also { l.opening = null }?.send(snapshot())
             Unit
@@ -544,15 +548,10 @@ class Module : ExactModule() {
             }
         } catch (_: RuntimeException) { false }
         if (!accepted) down(l, "No se pudo enviar el mensaje Bluetooth.")
-        else if (type == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
-            // A write without response reports nothing on some stacks; the queue continues here.
-            l.writing = null
+        else {
+            // Both write types report onCharacteristicWrite, and the stack is busy until then.
             w.started?.invoke()
-            w.done?.invoke()
-            pump(l)
-        } else {
-            w.started?.invoke()
-            l.writeTimer = timer(8_000) { down(l, "La escritura Bluetooth no terminó a tiempo.") }
+            l.writeTimer = timer(if (l.connected) 8_000 else pairingMs) { down(l, "La escritura Bluetooth no terminó a tiempo.") }
         }
     }
 
@@ -568,9 +567,16 @@ class Module : ExactModule() {
         l.radioNodes.clear()
         l.numReceived = 0
         l.numExpected = 0
-        cancel(l.syncTimer)
-        l.syncTimer = timer(40_000) { down(l, "No se completó la sincronización de contactos a tiempo.") }
+        awaitContacts(l)
         changed()
+    }
+    // The limit is on silence, not on the whole list: each contact that arrives starts it
+    // again, so a long list on a slow link still finishes.
+    private fun awaitContacts(l: Link) {
+        cancel(l.syncTimer)
+        l.syncTimer = timer(if (l.connected) 40_000 else pairingMs) {
+            down(l, "No se completó la sincronización de contactos a tiempo.")
+        }
     }
     private fun finishSync(l: Link) {
         if (!l.syncing || l.awaitSelf) return
@@ -600,8 +606,10 @@ class Module : ExactModule() {
                 }
                 batch.forEach { (pk, name) -> l.contacts[pk] = name }
                 l.numReceived += batch.size
+                awaitContacts(l)
                 if (data.u(1) != 0) finishSync(l) else changed()
             }
+            0x82 -> if (data.size >= 2 && data.u(1) != 0) refuse(l, data.u(1))
             0x83 -> if (data.size >= 13 && 13 + data.u(12) <= data.size) deliver(l, data.text(13, 13 + data.u(12)), data.hex(1, 7))
         } else {
             val kind = when (data.u(0)) {
@@ -614,7 +622,7 @@ class Module : ExactModule() {
                 l.radioFrames.addLast(data.hex(0, data.size))
             }
             when (data.u(0)) {
-                5 -> if (l.awaitSelf) { l.awaitSelf = false; write(l, Write(bytes(4))) }
+                5 -> if (l.awaitSelf) { l.awaitSelf = false; awaitContacts(l); write(l, Write(bytes(4))) }
                 2 -> if (l.syncing && !l.awaitSelf && data.size >= 5) {
                     l.numExpected = (1..4).sumOf { data.u(it).toLong() shl ((it - 1) * 8) }
                     changed()
@@ -629,7 +637,7 @@ class Module : ExactModule() {
                     else l.radioNodes.remove(pk)
                     val end = (100 until 132).firstOrNull { data[it] == 0.toByte() } ?: 132
                     l.contacts[pk] = data.text(100, end).ifEmpty { pk }
-                    if (l.syncing) l.numReceived++
+                    if (l.syncing) { l.numReceived++; awaitContacts(l) }
                     if (!l.syncing || l.numReceived % 40 == 0 || bbsName.containsMatchIn(l.contacts.getValue(pk))) changed()
                 }
                 4 -> finishSync(l)
@@ -710,6 +718,18 @@ class Module : ExactModule() {
         if (link !== l || l.sending !== s) return
         l.sending = null
         s.reply.fail("El Companion no respondió a tiempo (secuencia ${s.seq}).")
+        sendNext(l)
+    }
+    // The modem said it will not send the request in flight, so no reply is coming.
+    private fun refuse(l: Link, status: Int) {
+        val s = l.sending?.takeIf { it.armed && it.response == null } ?: return
+        cancel(s.timer)
+        l.sending = null
+        s.reply.fail(when (status) {
+            1 -> "El Companion no tiene ese contacto BBS. Actualiza los contactos y vuelve a elegirlo."
+            2 -> "El Companion no pudo enviar el mensaje por LoRa."
+            else -> "El Companion no aceptó el mensaje BBS."
+        })
         sendNext(l)
     }
     private fun deliver(l: Link, text: String, sender: String) {

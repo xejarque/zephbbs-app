@@ -447,7 +447,7 @@ const rooms: ResourceView = {
           return await link.enterRoom(key, password ?? '') ? t('Joined room') : t('Read-only room');
         },
       }, {
-        key: 'n', label: t('Post to room'), needsRow: false, prompts: ['Message'], inputMaxBytes: 140,
+        key: 'n', label: t('Post to room'), needsRow: false, prompts: ['Message'], inputMaxBytes: 140, draft: () => `room:${key}`,
         async run(_client, _row, [text]) {
           if (!text?.trim()) return null;
           await link.postRoom(key, text);
