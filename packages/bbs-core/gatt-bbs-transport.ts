@@ -195,6 +195,10 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     return () => this.refusalListeners.delete(cb);
   }
 
+  get retransmits(): boolean {
+    return this.mode === 'ble-nus';
+  }
+
   onStillSending(cb: (line: string, atLeastMs: number) => void): () => void {
     this.stillSendingListeners.add(cb);
     return () => this.stillSendingListeners.delete(cb);
@@ -371,8 +375,8 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     return new Promise((written, failed) => {
       this.channelCommand(this.channelQueue(), async (write) => {
         const current = () => this.inFlight.get(sent.line) === sent;
-        // A retransmission nobody waits for any more stays off the air.
-        if (sent.attempt > 0 && !current()) return;
+        // A retransmission nobody waits for any more, or already confirmed, stays off the air.
+        if (sent.attempt > 0 && (sent.confirmed || !current())) return;
         const frame = sent.frame.slice();
         frame[2] = sent.attempt;
         let writing: Promise<void> | undefined;
@@ -400,11 +404,13 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     if (response[0] !== FRAME.SENT || this.inFlight.get(sent.line) !== sent) return;
     const view = new DataView(response.buffer, response.byteOffset);
     sent.acks.add(view.getUint32(2, true));
-    if (sent.confirmed || sent.attempt + 1 >= MAX_SENDS) return;
+    if (sent.confirmed) return;
     const wait = Math.min(RETRY_MAX_MS, Math.max(RETRY_MIN_MS, view.getUint32(6, true)));
+    // The last send also gets the whole estimate before anyone gives up.
+    this.keepWaiting(sent, wait + RETRY_MARGIN_MS);
+    if (sent.attempt + 1 >= MAX_SENDS) return;
     clearTimeout(sent.timer);
     sent.timer = setTimeout(() => this.retransmit(sent), wait);
-    this.keepWaiting(sent, wait + RETRY_MARGIN_MS);
   }
 
   /** Same timestamp, so the BBS only acknowledges it again if it already ran the command. */

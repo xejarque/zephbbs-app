@@ -525,6 +525,8 @@ impl Bridge {
                 let Some(waiting) = self.waiting.as_mut().filter(|w| w.line.token == token) else { continue };
                 // Una retransmisión que dejó de hacer falta mientras esperaba se descarta sin fallar.
                 if waiting.sends > 1 && (waiting.done || waiting.line.contact != self.selected) {
+                    // No llegó a escribirse: el siguiente SENT o ERR no es de la consulta.
+                    waiting.awaiting_sent = false;
                     continue;
                 }
                 if waiting.line.contact != self.selected {
@@ -549,8 +551,11 @@ impl Bridge {
         let Some((_, write)) = self.writing.take() else { return };
         if let Err(why) = result {
             // Una retransmisión que no sale no anula la espera de los envíos anteriores.
-            if write.line.is_some() && self.waiting.as_ref().is_some_and(|w| w.sends > 1) {
-                return self.pump();
+            if write.line.is_some() {
+                if let Some(waiting) = self.waiting.as_mut().filter(|w| w.sends > 1) {
+                    waiting.awaiting_sent = false;
+                    return self.pump();
+                }
             }
             match (write.line, write.asked) {
                 (Some(line), _) => self.line_failed(line, &why),
@@ -794,13 +799,16 @@ impl Bridge {
         waiting.awaiting_sent = false;
         let [0x06, _, a, b, c, d, e, f, g, h, ..] = *bytes else { return };
         waiting.acks.push([a, b, c, d]);
-        if waiting.done || waiting.sends >= MAX_SENDS {
+        if waiting.done {
             return;
         }
-        let token = waiting.line.token;
+        let (token, last) = (waiting.line.token, waiting.sends >= MAX_SENDS);
         let wait = u64::from(u32::from_le_bytes([e, f, g, h])).clamp(RETRY_MIN_MS, RETRY_MAX_MS);
+        // El último envío también espera todo lo estimado antes de darse por perdido.
         self.expect_reply(wait + RETRY_MARGIN_MS);
-        self.after(wait, Due::Retry(token));
+        if !last {
+            self.after(wait, Due::Retry(token));
+        }
     }
 
     /// Con la misma hora: la BBS confirma un reintento sin volver a ejecutarlo.
@@ -1098,12 +1106,31 @@ mod tests {
         rig.sent(2, 100);
         rig.expire(4_000);
         rig.sent(3, 90_000);
+        // El último envío no programa otro, pero sí espera todo lo estimado.
         assert!(rig.timers.iter().all(|t| t.1 != RETRY_MAX_MS));
         let sends = rig.sends();
         assert_eq!(sends.iter().map(|w| w[2]).collect::<Vec<_>>(), [0, 1, 2]);
         assert!(sends.iter().all(|w| w[3..] == sends[0][3..]));
-        rig.expire(15_000);
+        rig.expire(RETRY_MAX_MS + RETRY_MARGIN_MS);
         assert!(rig.answers[&asked].is_err());
+    }
+
+    #[test]
+    fn una_retransmision_descartada_en_la_cola_no_se_queda_con_la_respuesta_siguiente() {
+        let mut rig = Rig::linked();
+        rig.post();
+        rig.sent(1, 6_000);
+        let (login, write) = unwritten(&mut rig, json!({ "op": "ble_radio", "connectionId": 1, "frame": [26, 1] }));
+        // La retransmisión espera detrás de esa escritura y allí se confirma la entrega.
+        rig.expire(6_000);
+        rig.frame(&[0x82, 1, 0, 0, 0, 1, 0, 0, 0]);
+        rig.hear(Radio::Written(write, Ok(())));
+        assert!(rig.answers[&login].is_ok());
+        rig.sent(7, 4_000);
+        assert_eq!(rig.sends().len(), 1);
+        let read = rig.ask(json!({ "op": "ble_radio", "connectionId": 1 }));
+        let frames = rig.answers[&read].as_ref().unwrap()["frames"].as_array().unwrap().clone();
+        assert!(frames.iter().any(|f| f.as_str().unwrap().starts_with("0600")), "{frames:?}");
     }
 
     #[test]

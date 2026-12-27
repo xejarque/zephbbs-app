@@ -547,7 +547,11 @@ class Module : ExactModule() {
         val s = w.send
         if (s != null) {
             // A retransmission that stopped mattering while it waited here is dropped, not failed.
-            if (l.sending !== s || (s.sends > 1 && (s.done || !s.matchesContact(l.selected)))) { pump(l); return }
+            if (l.sending !== s || (s.sends > 1 && (s.done || !s.matchesContact(l.selected)))) {
+                s.awaitingSent = false // Never written: the next SENT or ERR is not this line's.
+                pump(l)
+                return
+            }
             // A send may wait here behind a refresh, advert or other GATT write.
             if (!s.matchesContact(l.selected)) {
                 cancel(s.timer)
@@ -755,9 +759,11 @@ class Module : ExactModule() {
         s.awaitingSent = false
         if (data.u(0) != 6 || data.size < 10) return
         s.acks.add(data.u32(2))
-        if (s.done || s.sends >= maxSends) return
+        if (s.done) return
         val wait = data.u32(6).coerceIn(retryMinMs, retryMaxMs)
+        // The last send also gets the whole estimate before anyone gives up.
         awaitReply(l, s, wait + retryMarginMs)
+        if (s.sends >= maxSends) return
         cancel(s.retry)
         s.retry = timer(wait) { resend(l, s) }
     }

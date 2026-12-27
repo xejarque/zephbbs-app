@@ -285,9 +285,11 @@ function lineSent(waiter, u8) {
   pushTrace(`RX 0x${u8[0].toString(16).padStart(2, '0')} (${u8.length}B)`);
   if (u8[0] !== PACKET_SENT || u8.length < 10) return;
   waiter.acks.add(readLe32(u8, 2));
-  if (waiter.done || waiter.sends >= MAX_SENDS) return;
+  if (waiter.done) return;
   const wait = Math.min(RETRY_MAX_MS, Math.max(RETRY_MIN_MS, readLe32(u8, 6)));
+  // The last send also gets the whole estimate before anyone gives up.
   waiter.restart(wait + RETRY_MARGIN_MS);
+  if (waiter.sends >= MAX_SENDS) return;
   clearTimeout(waiter.retryTimer);
   waiter.retryTimer = setTimeout(waiter.resend, wait);
 }
@@ -790,7 +792,8 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
         if (current.done || connection !== connectionId || bleState.pendingSeq.get(seqKey) !== current) return;
         current.sends++;
         current.restart();
-        void transmit((bytes) => writeGatt(bytes, beforeWrite)).catch(() => {});
+        // Dropped before it was written: the next SENT or ERR is not this line's.
+        void transmit((bytes) => writeGatt(bytes, beforeWrite)).catch(() => { current.awaitingSent = false; });
       };
       await transmit(send);
     }

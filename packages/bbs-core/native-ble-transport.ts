@@ -13,13 +13,16 @@ export class NativeBleTransport implements BbsTransport {
   /** True for a bridge that hands over one frame per request: whole texts would lose the rest. */
   singleReplyOnly = true;
   status: BbsTransportStatus = 'disconnected';
+  /** Whether the bridge's link retransmits by itself: over NUS it does. */
+  readonly retransmits: boolean;
   private listeners = new Set<(line: string) => void>();
   private invoker: NativeBleInvoker | null = null;
   /** How long the bridge waits for each reply. */
   readonly timeoutMs: number;
 
-  constructor(options: { timeoutMs?: number } = {}) {
+  constructor(options: { timeoutMs?: number; retransmits?: boolean } = {}) {
     this.timeoutMs = options.timeoutMs ?? 12000;
+    this.retransmits = options.retransmits ?? false;
   }
 
   setInvoker(invoker: NativeBleInvoker | null): void {

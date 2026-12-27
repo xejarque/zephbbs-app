@@ -56,6 +56,8 @@ export interface BbsTransport {
   /** Changes on disconnect or target selection, even if the same BBS is reselected. */
   readonly requestSession?: object;
   readonly singleReplyOnly?: boolean;
+  /** The link sends an unconfirmed line again itself, so the client does not ask a second time. */
+  readonly retransmits?: boolean;
   readonly mode: string;
   readonly status: BbsTransportStatus;
   connect(): Promise<void>;

@@ -371,10 +371,56 @@ describe('retransmitting over NUS', () => {
     for (const ack of [1, 2, 3]) {
       await sent(ack);
       expect(failed).toBeUndefined();
-      await pass(ack < 3 ? 6000 : 1000);
+      if (ack < 3) await pass(6000);
     }
+    // The last send also has the estimate and its margin before the client gives up.
+    await pass(10_999);
+    expect(failed).toBeUndefined();
+    await pass(1);
     expect(sends()).toHaveLength(3);
     expect(failed).toBeInstanceOf(Error);
+  });
+
+  test('an unanswered read is not asked again: the link already sent it three times', async () => {
+    const { client, sends, sent } = await nus({ timeoutMs: 1000 });
+    const hello = outcome(client.hello());
+    for (const ack of [1, 2, 3]) {
+      await sent(ack);
+      await pass(ack < 3 ? 6000 : 11_000);
+    }
+    await pass(60_000);
+    expect(await hello).toBeInstanceOf(Error);
+    expect(sends()).toHaveLength(3);
+    expect(new Set(sends().map((frame) => utf8Decode(frame.subarray(13)))).size).toBe(1);
+  });
+
+  test('a line confirmed while its retransmission waits for the link is not sent again', async () => {
+    const { link, client, sends, sent, delivered } = await nus();
+    void outcome(client.postBoard(1, 'hola'));
+    await sent(1);
+    const channels = outcome(link.listChannels());
+    await pass(6000);
+    expect(sends()).toHaveLength(1);
+    await delivered(1);
+    await pass(3000);
+    await channels;
+    await pass(1000);
+    expect(sends()).toHaveLength(1);
+  });
+
+  test('a SysOp command waits its turn before its time counts', async () => {
+    const { client, sends, sent, reply } = await nus({ timeoutMs: 20_000 });
+    void outcome(client.postBoard(1, 'hola'));
+    await sent(1);
+    const poll = outcome(client.isSysOp());
+    await pass(15_000);
+    expect(sends().map((frame) => utf8Decode(frame.subarray(13)))).not.toContain('/sys poll');
+    await reply('@B1:OK:1:1/1:seq=7');
+    await pass(3000);
+    expect(utf8Decode(sends().at(-1)!.subarray(13))).toBe('/sys poll');
+    await pass(10_000);
+    await reply('Invalid poll or option.');
+    expect(await poll).toBe('ok');
   });
 
   test('a reply stops it, also the first part of a long one', async () => {

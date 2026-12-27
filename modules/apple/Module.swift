@@ -935,10 +935,12 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         guard bytes[0] == 0x06, bytes.count >= 10, var line = lineInFlight else { return }
         line.acks.insert(number(bytes, at: 2))
         lineInFlight = line
-        guard !line.done, line.sends < Self.maxSends else { return }
+        guard !line.done else { return }
         let estimate = Double(number(bytes, at: 6)) / 1_000
         let wait = min(Self.retryWait.upperBound, max(Self.retryWait.lowerBound, estimate))
+        // The last send also gets the whole estimate before anyone gives up.
         expire(line, atLeast: wait + Self.retryMargin)
+        guard line.sends < Self.maxSends else { return }
         let token = line.token
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.resend(token) }
     }
@@ -956,7 +958,11 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         enqueue(Write(bytes: Data(frame), fail: { _ in }, prepare: { [weak self] in
             // Dropped if it stopped mattering while it waited here.
             guard let self, let current = self.lineInFlight, current.token == token, !current.done,
-                  current.expectedContactPk == self.selected else { return "" }
+                  current.expectedContactPk == self.selected else {
+                // Never written: the next SENT or ERR is not this line's.
+                if self?.lineInFlight?.token == token { self?.lineInFlight?.awaitingSent = false }
+                return ""
+            }
             return nil
         }))
     }

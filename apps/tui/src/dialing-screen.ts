@@ -82,7 +82,7 @@ function outcomeLines(model: DialModel, frame: number): Line[] {
     ];
   }
   return [
-    [[`${spinner(frame)}  ${t('CALLING…')}  ${Math.min(Math.floor(model.elapsedSecs), model.timeoutSecs)}s / ${model.timeoutSecs}s`, theme.amber]],
+    [[`${spinner(frame)}  ${t('CALLING…')}  ${Math.floor(model.elapsedSecs)}s / ${model.timeoutSecs}s`, theme.amber]],
     timeBar(model),
     [],
     [[t('esc cancel'), theme.dim]],

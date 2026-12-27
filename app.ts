@@ -154,12 +154,13 @@ function replaceLink(next: typeof link): void {
 }
 
 function createLiveLink(native: NonNullable<NativeBridgeArg>, connectionId: number | undefined, multipart: boolean,
-  replyMs: number): LiveLink {
-  const transport = new NativeBleTransport({ timeoutMs: replyMs });
+  { timeoutMs, retransmits }: { timeoutMs: number; retransmits: boolean }): LiveLink {
+  const transport = new NativeBleTransport({ timeoutMs, retransmits });
   transport.singleReplyOnly = !multipart;
   const lifetime = new AbortController();
-  // The bridge retransmits and times each request out itself; this is only a net under it.
-  const client = new BbsClient(transport, { timeoutMs: 120000, nextSequence: () => nextLiveSequence++ });
+  // The bridge retransmits and times each request out itself; this is only a net under it. One request
+  // at a time, so the net never counts the wait behind others and then reports a line still to be sent.
+  const client = new BbsClient(transport, { timeoutMs: 120000, serialize: true, nextSequence: () => nextLiveSequence++ });
   transport.setConnected(true);
   transport.setInvoker(async (request) => {
     // Only connectBleLink may open the picker, even if BbsClient tries to reconnect.
@@ -546,7 +547,8 @@ const sources: Sources = {
       if (intent !== linkIntent) return { ok: false, error: liveLinkError };
       const connected = Boolean(res?.connected);
       // The BBS modem retransmits by itself, so its replies get longer.
-      if (connected) replaceLink(createLiveLink(native, res.connectionId, res.multipart === true, res.mode === 'ble-modem' ? 45000 : 15000));
+      if (connected) replaceLink(createLiveLink(native, res.connectionId, res.multipart === true,
+        { timeoutMs: res.mode === 'ble-modem' ? 45000 : 15000, retransmits: res.mode === 'ble-nus' }));
       else if (link !== null) replaceLink('disconnected');
       return { ok: connected, error: '' };
     } catch (err) {
@@ -594,7 +596,7 @@ const sources: Sources = {
       try {
         await native.later({ op: 'ble_select_contact', pkHex });
         if (current && current !== 'disconnected' && link === current && contactSelection === selection) {
-          replaceLink(createLiveLink(native, current.connectionId, !current.transport.singleReplyOnly, current.transport.timeoutMs));
+          replaceLink(createLiveLink(native, current.connectionId, !current.transport.singleReplyOnly, current.transport));
         }
       } catch (err) {
         lastLinkError = explainBbsError(err, 'No se pudo elegir ese contacto.');

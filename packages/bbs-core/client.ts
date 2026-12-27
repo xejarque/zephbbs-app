@@ -399,11 +399,16 @@ export class BbsClient {
    * request sent before the first answer arrives is lost or delays both.
    */
   sendCommand(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
-    if (!this.serialize) return this.dispatch(cmd, args, sendLine);
+    return this.inTurn(() => this.dispatch(cmd, args, sendLine));
+  }
+
+  /** A queued request's timer only starts once it is handed to the link. */
+  private inTurn<T>(request: () => Promise<T>): Promise<T> {
+    if (!this.serialize) return request();
     const { generation } = this;
     const run = this.queue.then(() => {
       this.assertSameLink(generation);
-      return this.dispatch(cmd, args, sendLine);
+      return request();
     });
     this.queue = run.catch(() => undefined);
     return run;
@@ -421,7 +426,7 @@ export class BbsClient {
       return await this.attempt(cmd, args, sendLine);
     } catch (error) {
       // A fresh sequence isolates partial or late fragments from the first request.
-      if (!(error instanceof BbsReplyTimeout) || !session || session !== transport.requestSession ||
+      if (!(error instanceof BbsReplyTimeout) || transport.retransmits || !session || session !== transport.requestSession ||
           transport !== this.transport || transport.status !== 'connected' || !this.unsub ||
           !['HELLO', 'NODE', 'LIST', 'READ'].includes(cmd)) throw error;
       return this.attempt(cmd, args, sendLine);
@@ -690,56 +695,60 @@ export class BbsClient {
   private async requestSysOp(command: string, sendLine?: BbsTransport['sendLine']): Promise<string> {
     if (this.sysOpRequestPending) throw new Error('Ya hay una consulta SysOp en curso.');
     this.sysOpRequestPending = true;
-    const probe = command === SYSOP_ROLE_PROBE;
     try {
-      if (this.transport.status !== 'connected') {
-        if (!probe) throw new Error('Cambió la conexión con la BBS.');
-        await this.connect();
-      }
-      const transport = this.transport;
-      return await new Promise<string>((resolve, reject) => {
-        let settled = false;
-        const finish = () => {
-          settled = true;
-          clearTimeout(timer);
-          transport.cancelLine?.(command);
-          off();
-          offRefused?.();
-          offStillSending?.();
-          this.abortSysOp = null;
-        };
-        const failed = () => {
-          if (settled) return;
-          finish();
-          if (!probe) this.deleteReplyUncertain = true;
-          reject(new Error(probe
-            ? 'La BBS no respondió a la consulta SysOp.'
-            : 'La BBS no confirmó el borrado. Actualiza el tablón para comprobarlo.'));
-        };
-        const off = transport.onLine((line) => {
-          if (!isSysOpReply(line, probe)) return;
-          finish();
-          resolve(line.trim());
-        });
-        const offRefused = transport.onSendRefused?.((line, error) => {
-          if (line !== command || settled) return;
-          if (probe) return failed();
-          // Refused by the Companion: nothing went on air, so no deletion is in doubt.
-          finish();
-          reject(error);
-        });
-        this.abortSysOp = failed;
-        let timer = setTimeout(failed, this.timeoutMs);
-        const offStillSending = transport.onStillSending?.((line, atLeastMs) => {
-          if (line !== command || settled) return;
-          clearTimeout(timer);
-          timer = setTimeout(failed, Math.max(this.timeoutMs, atLeastMs));
-        });
-        Promise.resolve().then(() => sendLine ? sendLine(command) : transport.sendLine(command)).catch(failed);
-      });
+      return await this.inTurn(() => this.askSysOp(command, sendLine));
     } finally {
       this.sysOpRequestPending = false;
     }
+  }
+
+  private async askSysOp(command: string, sendLine?: BbsTransport['sendLine']): Promise<string> {
+    const probe = command === SYSOP_ROLE_PROBE;
+    if (this.transport.status !== 'connected') {
+      if (!probe) throw new Error('Cambió la conexión con la BBS.');
+      await this.connect();
+    }
+    const transport = this.transport;
+    return await new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const finish = () => {
+        settled = true;
+        clearTimeout(timer);
+        transport.cancelLine?.(command);
+        off();
+        offRefused?.();
+        offStillSending?.();
+        this.abortSysOp = null;
+      };
+      const failed = () => {
+        if (settled) return;
+        finish();
+        if (!probe) this.deleteReplyUncertain = true;
+        reject(new Error(probe
+          ? 'La BBS no respondió a la consulta SysOp.'
+          : 'La BBS no confirmó el borrado. Actualiza el tablón para comprobarlo.'));
+      };
+      const off = transport.onLine((line) => {
+        if (!isSysOpReply(line, probe)) return;
+        finish();
+        resolve(line.trim());
+      });
+      const offRefused = transport.onSendRefused?.((line, error) => {
+        if (line !== command || settled) return;
+        if (probe) return failed();
+        // Refused by the Companion: nothing went on air, so no deletion is in doubt.
+        finish();
+        reject(error);
+      });
+      this.abortSysOp = failed;
+      let timer = setTimeout(failed, this.timeoutMs);
+      const offStillSending = transport.onStillSending?.((line, atLeastMs) => {
+        if (line !== command || settled) return;
+        clearTimeout(timer);
+        timer = setTimeout(failed, Math.max(this.timeoutMs, atLeastMs));
+      });
+      Promise.resolve().then(() => sendLine ? sendLine(command) : transport.sendLine(command)).catch(failed);
+    });
   }
 
   async deleteBoardPost(

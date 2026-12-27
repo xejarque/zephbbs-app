@@ -408,8 +408,8 @@ test('a malformed reply does not answer the request', async () => {
 const u32 = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
 
 /** A NUS link with the BBS chosen and fake timers; `answer` is the Companion taking the last line. */
-async function readyNus() {
-  const companion = fakeCompanion('nus');
+async function readyNus(write?: (packet: Uint8Array) => Promise<void> | void) {
+  const companion = fakeCompanion('nus', write);
   const mod = await loadBridge(companion.dev, [companion.dev]);
   await mod.later({ op: 'ble_connect' });
   companion.emit(0x05);
@@ -454,8 +454,9 @@ test('over NUS an unconfirmed line goes again with the next attempt, three times
     await nus.pass(1);
     await nus.answer(2, 100);
     await nus.pass(4000);
-    await nus.answer(3);
-    await nus.pass(14999);
+    // The last send also gets the whole estimate, longer than the reply limit.
+    await nus.answer(3, 20000);
+    await nus.pass(24999);
     const [first, second, third] = nus.sends();
     expect(nus.sends()).toHaveLength(3);
     expect([first![2], second![2], third![2]]).toEqual([0, 1, 2]);
@@ -503,6 +504,28 @@ for (const how of ['reply', 'part of a reply', 'refusal', 'contact change'] as c
     } finally { await nus.end(); }
   });
 }
+
+test('a retransmission dropped while it waits does not swallow the next answer', async () => {
+  let release = () => {};
+  const nus = await readyNus((packet) => packet[0] === 26 ? new Promise<void>((done) => { release = done; }) : undefined);
+  try {
+    nus.post();
+    await nus.answer(1);
+    const { connectionId } = await nus.mod.later({ op: 'ble_status' });
+    const radio = { op: 'ble_radio', connectionId };
+    const login = nus.mod.later({ ...radio, frame: [26, 1] });
+    // The retransmission queues behind the write in flight, and is confirmed there.
+    await nus.pass(6000);
+    nus.companion.emit(0x82, ...u32(1), ...u32(900));
+    release();
+    await login;
+    await nus.settle();
+    nus.companion.emit(0x09, 0, 0, 0, 0);
+    nus.companion.emit(0x06, 0, ...u32(7), ...u32(4000));
+    expect(nus.sends()).toHaveLength(1);
+    expect((await nus.mod.later(radio)).frames).toEqual(['0600' + '07000000' + 'a00f0000']);
+  } finally { await nus.end(); }
+});
 
 test('through the BBS modem a line is never sent again', async () => {
   const companion = fakeCompanion('modem');
