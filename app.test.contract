@@ -1112,14 +1112,19 @@ test "un correo que falla al salir de la pantalla se conserva y se avisa"
   tap "mail-compose-cancel"
   clock data
   clock settle
-  expect tree has "mail-lost"
-  tap "mail-lost-take"
+  expect tree has "mail-lost-0"
+  tap "open-mail-compose"
+  clock settle
+  expect state mailBody == ""
+  tap "mail-compose-cancel"
+  clock settle
+  tap "mail-lost-take-0"
   clock settle
   expect state mailTo == "NADIE"
   expect state mailBody == "se pierde"
-  expect tree missing "mail-compose-lost"
+  expect tree missing "mail-compose-lost-0"
 
-test "un correo que falla con otro a medio escribir no lo pisa"
+test "dos correos que fallan se conservan y no pisan lo que se escribe"
   clock data
   tap "open-link"
   clock settle
@@ -1144,12 +1149,22 @@ test "un correo que falla con otro a medio escribir no lo pisa"
   type "mail-body-input" "se pierde"
   tap "mail-compose-send"
   tap "mail-compose-cancel"
+  clock data
+  clock settle
+  tap "open-mail-compose"
+  clock settle
+  type "mail-to-input" "NADIE2"
+  type "mail-body-input" "tambien se pierde"
+  tap "mail-compose-send"
+  tap "mail-compose-cancel"
   tap "open-mail-compose"
   type "mail-body-input" "otro texto"
   clock data
   clock settle
   expect state mailBody == "otro texto"
-  expect tree has "mail-compose-lost"
-  tap "mail-compose-lost-take"
+  expect tree has "mail-compose-lost-0"
+  expect tree has "mail-compose-lost-1"
+  tap "mail-compose-lost-take-0"
   clock settle
   expect state mailBody == "se pierde"
+  expect tree has "mail-compose-lost-1"
