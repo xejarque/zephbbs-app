@@ -55,6 +55,8 @@ enum Due {
     Sync(u64),
     Write(u64),
     Reply(u64),
+    /// Volver a enviar la consulta, por su número, si no consta que llegó.
+    Retry(u64),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,6 +92,15 @@ struct Waiting {
     round: u64,
     parts: BTreeMap<usize, String>,
     count: usize,
+    // Solo en NUS: los intentos de la consulta y sus acuses.
+    sends: u8,
+    acks: Vec<[u8; 4]>,
+    confirmed: bool,
+    /// Ya no se retransmite.
+    done: bool,
+    /// Llegó la hora pedida justo antes: lo que venga responde a la consulta.
+    fenced: bool,
+    awaiting_sent: bool,
 }
 
 const NO_LINK: &str = "El Companion no está conectado por Bluetooth.";
@@ -102,6 +113,13 @@ const SYNC_MS: u64 = 30_000;
 const WRITE_MS: u64 = 8_000;
 /// Las primeras escrituras esperan a que se teclee el PIN del emparejamiento.
 const PAIRING_MS: u64 = 60_000;
+/// Por NUS una consulta sale tres veces como mucho, esperando lo que estime el Companion.
+const MAX_SENDS: u8 = 3;
+const RETRY_MIN_MS: u64 = 4_000;
+const RETRY_MAX_MS: u64 = 20_000;
+const RETRY_MARGIN_MS: u64 = 5_000;
+/// Una consulta entregada: la BBS aún puede tener que repetir una respuesta perdida.
+const CONFIRMED_WAIT_MS: u64 = 30_000;
 
 const SYSOP: [&str; 13] = [
     "SysOp OK.",
@@ -255,6 +273,9 @@ impl Bridge {
             _ if !self.connected && request["op"] != "ble_refresh_contacts" => self.fail(asked, NO_LINK),
             "ble_select_contact" => match request["pkHex"].as_str().and_then(contact_key) {
                 Some(key) => {
+                    if let Some(waiting) = self.waiting.as_mut() {
+                        waiting.done |= waiting.line.contact != key;
+                    }
                     self.selected = key;
                     self.signal();
                     self.out.push(Out::Reply(asked, self.snapshot()));
@@ -421,6 +442,7 @@ impl Bridge {
                 }
                 self.pump_line();
             }
+            Some(Due::Retry(token)) => self.resend(token),
             _ => {}
         }
     }
@@ -501,12 +523,18 @@ impl Bridge {
             if let Some(token) = write.line {
                 // La consulta empieza a esperar cuando sale de verdad, y solo si la BBS elegida es la misma.
                 let Some(waiting) = self.waiting.as_mut().filter(|w| w.line.token == token) else { continue };
+                // Una retransmisión que dejó de hacer falta mientras esperaba se descarta sin fallar.
+                if waiting.sends > 1 && (waiting.done || waiting.line.contact != self.selected) {
+                    // No llegó a escribirse: el siguiente SENT o ERR no es de la consulta.
+                    waiting.awaiting_sent = false;
+                    continue;
+                }
                 if waiting.line.contact != self.selected {
                     self.line_failed(token, MOVED);
                     continue;
                 }
                 waiting.armed = true;
-                self.expect_reply();
+                self.expect_reply(0);
             }
             let token = self.token();
             let attempt = self.attempt.unwrap_or(0);
@@ -522,6 +550,13 @@ impl Bridge {
         }
         let Some((_, write)) = self.writing.take() else { return };
         if let Err(why) = result {
+            // Una retransmisión que no sale no anula la espera de los envíos anteriores.
+            if write.line.is_some() {
+                if let Some(waiting) = self.waiting.as_mut().filter(|w| w.sends > 1) {
+                    waiting.awaiting_sent = false;
+                    return self.pump();
+                }
+            }
             match (write.line, write.asked) {
                 (Some(line), _) => self.line_failed(line, &why),
                 (None, Some(asked)) => {
@@ -615,6 +650,19 @@ impl Bridge {
             16 if n > 11 => bytes[11],
             _ => 0,
         };
+        // La hora va delante de cada consulta: lo que responde a una escritura anterior llega antes que ella.
+        if bytes[0] == 0x09 {
+            if let Some(waiting) = self.waiting.as_mut() {
+                waiting.fenced = true;
+            }
+            return;
+        }
+        if matches!(bytes[0], 0x01 | 0x06) && self.waiting.as_ref().is_some_and(|w| w.fenced && w.awaiting_sent) {
+            return self.line_sent(bytes);
+        }
+        if bytes[0] == 0x82 && n >= 5 {
+            self.confirm(&bytes[1..5]);
+        }
         if self.radio_on && (matches!(bytes[0], 1 | 6 | 0x85 | 0x86 | 0x8c) || matches!(kind, 1 | 2)) {
             if self.frames.len() >= 100 {
                 self.frames.pop_front();
@@ -721,14 +769,68 @@ impl Bridge {
         while self.waiting.is_none() {
             let Some(line) = self.lines.pop_front() else { return };
             let (token, bytes) = (line.token, line.bytes.clone());
-            self.waiting = Some(Waiting { line, armed: false, round: 0, parts: BTreeMap::new(), count: 0 });
+            self.waiting = Some(Waiting {
+                line, armed: false, round: 0, parts: BTreeMap::new(), count: 0,
+                sends: 1, acks: Vec::new(), confirmed: false, done: false, fenced: false, awaiting_sent: false,
+            });
             if self.writes.len() >= QUEUE {
                 self.line_failed(token, FULL);
                 continue;
             }
-            self.writes.push_back(Write { bytes, after: After::Nothing, asked: None, line: Some(token) });
-            self.pump();
+            self.push_line(token, bytes);
         }
+    }
+
+    fn push_line(&mut self, token: u64, bytes: Vec<u8>) {
+        if self.wire == Some(Wire::Nus) {
+            if let Some(waiting) = self.waiting.as_mut() {
+                waiting.fenced = false;
+                waiting.awaiting_sent = true;
+            }
+            self.writes.push_back(Write { bytes: vec![0x05], after: After::Nothing, asked: None, line: None });
+        }
+        self.writes.push_back(Write { bytes, after: After::Nothing, asked: None, line: Some(token) });
+        self.pump();
+    }
+
+    /// La respuesta del Companion a la consulta: qué acuse esperar y cuánto.
+    fn line_sent(&mut self, bytes: &[u8]) {
+        let Some(waiting) = self.waiting.as_mut() else { return };
+        waiting.awaiting_sent = false;
+        let [0x06, _, a, b, c, d, e, f, g, h, ..] = *bytes else { return };
+        waiting.acks.push([a, b, c, d]);
+        if waiting.done {
+            return;
+        }
+        let (token, last) = (waiting.line.token, waiting.sends >= MAX_SENDS);
+        let wait = u64::from(u32::from_le_bytes([e, f, g, h])).clamp(RETRY_MIN_MS, RETRY_MAX_MS);
+        // El último envío también espera todo lo estimado antes de darse por perdido.
+        self.expect_reply(wait + RETRY_MARGIN_MS);
+        if !last {
+            self.after(wait, Due::Retry(token));
+        }
+    }
+
+    /// Con la misma hora: la BBS confirma un reintento sin volver a ejecutarlo.
+    fn resend(&mut self, token: u64) {
+        let Some(waiting) = self.waiting.as_mut().filter(|w| w.line.token == token && !w.done) else { return };
+        if waiting.line.contact != self.selected {
+            return;
+        }
+        waiting.sends += 1;
+        let mut bytes = waiting.line.bytes.clone();
+        bytes[2] = waiting.sends - 1;
+        self.push_line(token, bytes);
+    }
+
+    fn confirm(&mut self, ack: &[u8]) {
+        let Some(waiting) = self.waiting.as_mut().filter(|w| !w.confirmed && w.acks.iter().any(|a| a[..] == *ack)) else {
+            return;
+        };
+        waiting.confirmed = true;
+        waiting.done = true;
+        waiting.line.timeout = waiting.line.timeout.max(CONFIRMED_WAIT_MS);
+        self.expect_reply(0);
     }
 
     fn line_failed(&mut self, token: u64, why: &str) {
@@ -741,11 +843,11 @@ impl Bridge {
     }
 
     /// Empieza la espera de la respuesta, o la empieza otra vez con cada parte que llega.
-    fn expect_reply(&mut self) {
+    fn expect_reply(&mut self, at_least: u64) {
         let round = self.token();
         if let Some(waiting) = self.waiting.as_mut() {
             waiting.round = round;
-            let ms = waiting.line.timeout;
+            let ms = waiting.line.timeout.max(at_least);
             self.after(ms, Due::Reply(round));
         }
     }
@@ -767,6 +869,7 @@ impl Bridge {
             if !matches {
                 return;
             }
+            waiting.done = true;
             vec![reply.to_string()]
         } else {
             let Some(at) = message.find("@B1:") else { return };
@@ -775,6 +878,7 @@ impl Bridge {
             if fields.len() < 4 || !matches!(fields[1], "OK" | "ERR" | "PART") || fields[2] != seq.to_string() {
                 return;
             }
+            waiting.done = true;
             if fields[1] == "PART" {
                 // "@B1:PART:<seq>:<i>/<n>:<trozo>", en cualquier orden: la respuesta son todas.
                 let place = fields[3].split_once('/').and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)));
@@ -788,7 +892,7 @@ impl Bridge {
                 }
                 waiting.parts.insert(index, line.to_string());
                 if waiting.parts.len() < count {
-                    return self.expect_reply();
+                    return self.expect_reply(0);
                 }
                 waiting.parts.values().cloned().collect()
             } else {
@@ -963,8 +1067,9 @@ mod tests {
         let mut rig = Rig::linked();
         let one = rig.line("@B1:HELLO:1", 1);
         let two = rig.line("@B1:BOARDS:2", 2);
-        assert_eq!(rig.written.len(), 1);
-        assert_eq!(rig.written[0][..13], [0x02, 0, 0, 0xe8, 0x03, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        assert_eq!(rig.written.len(), 2);
+        assert_eq!(rig.written[0], [0x05]);
+        assert_eq!(rig.written[1][..13], [0x02, 0, 0, 0xe8, 0x03, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         rig.message("@B1:OK:9:1/1:otra");
         assert!(!rig.answers.contains_key(&one));
         rig.message("@B1:OK:1:1/1:a");
@@ -974,6 +1079,117 @@ mod tests {
         rig.expire(5000);
         assert!(rig.answers[&two].as_ref().unwrap_err().contains("secuencia 2"));
         assert!(rig.status()["connected"] == true, "un plazo vencido no tira el enlace");
+    }
+
+    impl Rig {
+        /// El Companion contesta a la hora pedida y a la consulta, con su acuse y lo que calcula que tardará.
+        fn sent(&mut self, ack: u8, estimate: u32) {
+            self.frame(&[0x09, 0, 0, 0, 0]);
+            let mut frame = vec![0x06, 0, ack, 0, 0, 0];
+            frame.extend(estimate.to_le_bytes());
+            self.frame(&frame);
+        }
+        fn sends(&self) -> Vec<Vec<u8>> {
+            self.written.iter().filter(|w| w[0] == 2).cloned().collect()
+        }
+        fn post(&mut self) -> u64 {
+            self.ask(json!({ "op": "ble_send_and_wait", "line": "@B1:POST:5:1:hola", "seq": 5, "timeoutMs": 15_000 }))
+        }
+    }
+
+    #[test]
+    fn sin_acuse_se_repite_con_la_misma_hora_hasta_tres_envios() {
+        let mut rig = Rig::linked();
+        let asked = rig.post();
+        rig.sent(1, 6_000);
+        rig.expire(6_000);
+        rig.sent(2, 100);
+        rig.expire(4_000);
+        rig.sent(3, 90_000);
+        // El último envío no programa otro, pero sí espera todo lo estimado.
+        assert!(rig.timers.iter().all(|t| t.1 != RETRY_MAX_MS));
+        let sends = rig.sends();
+        assert_eq!(sends.iter().map(|w| w[2]).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(sends.iter().all(|w| w[3..] == sends[0][3..]));
+        rig.expire(RETRY_MAX_MS + RETRY_MARGIN_MS);
+        assert!(rig.answers[&asked].is_err());
+    }
+
+    #[test]
+    fn una_retransmision_descartada_en_la_cola_no_se_queda_con_la_respuesta_siguiente() {
+        let mut rig = Rig::linked();
+        rig.post();
+        rig.sent(1, 6_000);
+        let (login, write) = unwritten(&mut rig, json!({ "op": "ble_radio", "connectionId": 1, "frame": [26, 1] }));
+        // La retransmisión espera detrás de esa escritura y allí se confirma la entrega.
+        rig.expire(6_000);
+        rig.frame(&[0x82, 1, 0, 0, 0, 1, 0, 0, 0]);
+        rig.hear(Radio::Written(write, Ok(())));
+        assert!(rig.answers[&login].is_ok());
+        rig.sent(7, 4_000);
+        assert_eq!(rig.sends().len(), 1);
+        let read = rig.ask(json!({ "op": "ble_radio", "connectionId": 1 }));
+        let frames = rig.answers[&read].as_ref().unwrap()["frames"].as_array().unwrap().clone();
+        assert!(frames.iter().any(|f| f.as_str().unwrap().starts_with("0600")), "{frames:?}");
+    }
+
+    #[test]
+    fn el_acuse_de_cualquier_intento_para_los_reintentos_y_alarga_la_espera() {
+        let mut rig = Rig::linked();
+        let asked = rig.post();
+        rig.sent(1, 6_000);
+        rig.expire(6_000);
+        rig.sent(2, 6_000);
+        let armed = rig.timers.len();
+        rig.frame(&[0x82, 9, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(rig.timers.len(), armed, "un acuse ajeno no cambia la espera");
+        rig.frame(&[0x82, 1, 0, 0, 0, 1, 0, 0, 0]);
+        rig.expire(6_000);
+        assert_eq!(rig.sends().len(), 2);
+        rig.expire(CONFIRMED_WAIT_MS);
+        assert!(rig.answers[&asked].is_err());
+    }
+
+    #[test]
+    fn una_respuesta_un_rechazo_o_cambiar_de_bbs_dejan_un_solo_envio() {
+        for how in ["respuesta", "parte", "rechazo", "contacto"] {
+            let mut rig = Rig::linked();
+            rig.post();
+            // Lo que contesta a una escritura anterior llega antes que la hora y no es de la consulta.
+            rig.frame(&[0x06, 0, 9, 0, 0, 0, 0xa0, 0x0f, 0, 0]);
+            assert!(rig.timers.iter().all(|t| t.1 != 4_000));
+            if how == "rechazo" {
+                rig.frame(&[0x09, 0, 0, 0, 0]);
+                rig.frame(&[0x01, 2]);
+                assert!(rig.timers.iter().all(|t| t.1 != 6_000));
+            } else {
+                rig.sent(1, 6_000);
+                match how {
+                    "respuesta" => rig.message("@B1:OK:5:1/1:seq=7"),
+                    "parte" => rig.message("@B1:PART:5:1/2:se"),
+                    _ => {
+                        rig.ask(json!({ "op": "ble_select_contact", "pkHex": "11bbccddeeff" }));
+                    }
+                }
+                rig.expire(6_000);
+            }
+            assert_eq!(rig.sends().len(), 1, "{how}");
+        }
+    }
+
+    #[test]
+    fn por_el_modem_no_se_repite_nada() {
+        let (mut rig, _) = Rig::picked(Wire::Modem);
+        let mut page = vec![0x81, 1, 1, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 1, 4];
+        page.extend(b"ZBBS");
+        rig.frame(&page);
+        rig.ask(json!({ "op": "ble_select_contact", "pkHex": BBS }));
+        rig.written.clear();
+        rig.post();
+        rig.frame(&[0x82, 0]);
+        assert_eq!(rig.written.len(), 1);
+        rig.expire(15_000);
+        assert_eq!(rig.written.len(), 1);
     }
 
     #[test]

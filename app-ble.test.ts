@@ -564,6 +564,44 @@ test('reports a failed live greeting without dropping BLE and clears the notice 
   } finally { await call('useDemoLink'); }
 });
 
+test('the live link hands the bridge one request at a time, so no timer counts the queue', async () => {
+  const live = { connected: true, mode: 'ble-nus', connectionId: 1, selectedContactPk: 'aabbccddeeff' };
+  const replies: (() => void)[] = [];
+  const { call } = fakeBle(({ op, seq }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_disconnect') return { connected: false };
+    return new Promise((resolve) => replies.push(() => resolve({ line: `@B1:OK:${seq}:1/1:seq=1` })));
+  });
+  const settle = () => Bun.sleep(0);
+  try {
+    await call('connectBleLink');
+    const posts = [call('postToBoard', ['1', 'uno']), call('postToBoard', ['1', 'dos'])];
+    await settle();
+    expect(replies).toHaveLength(1);
+    replies[0]!();
+    await settle();
+    expect(replies).toHaveLength(2);
+    replies[1]!();
+    expect(await Promise.all(posts)).toEqual([{ ok: true, error: '' }, { ok: true, error: '' }]);
+  } finally { await call('useDemoLink'); }
+});
+
+test.each([['ble-nus', 1], ['ble-modem', 2]] as const)('an unanswered greeting over %s is asked %p time(s)', async (mode, times) => {
+  const live = { connected: true, mode, connectionId: 1, selectedContactPk: 'aabbccddeeff', contacts: [] };
+  let greetings = 0;
+  const { call } = fakeBle(({ op, line, seq }) => {
+    if (op === 'ble_connect' || op === 'ble_status') return live;
+    if (op === 'ble_disconnect') return { connected: false };
+    if (line?.startsWith('@B1:HELLO:')) greetings++;
+    throw new Error(`El Companion no respondió a tiempo (secuencia ${seq}).`);
+  });
+  try {
+    await call('connectBleLink');
+    await call('bbsStatus');
+    expect(greetings).toBe(times);
+  } finally { await call('useDemoLink'); }
+});
+
 test('post deletion checks effective SysOp permission and pins both commands to the BBS', async () => {
   const live = { connected: true, connectionId: 1, selectedContactPk: 'aabbccddeeff' };
   const sent: { line: string; seq: number; expectedContactPk?: string }[] = [];

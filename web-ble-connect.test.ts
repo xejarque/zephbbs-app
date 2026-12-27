@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, jest, test } from 'bun:test';
 
 // A minimal Web Bluetooth stand-in: one peripheral with a single GATT link.
 class FakeGatt {
@@ -403,6 +403,145 @@ test('a malformed reply does not answer the request', async () => {
     expect(await later({ op: 'ble_send_and_wait', line: '@B1:HELLO:5:', seq: 5, timeoutMs: 500 }))
       .toEqual({ ok: true, line: '@B1:OK:5:1/1:bien' });
   } finally { await later({ op: 'ble_disconnect' }); }
+});
+
+const u32 = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+
+/** A NUS link with the BBS chosen and fake timers; `answer` is the Companion taking the last line. */
+async function readyNus(write?: (packet: Uint8Array) => Promise<void> | void) {
+  const companion = fakeCompanion('nus', write);
+  const mod = await loadBridge(companion.dev, [companion.dev]);
+  await mod.later({ op: 'ble_connect' });
+  companion.emit(0x05);
+  const contact = new Uint8Array(148);
+  contact.set([0x03, ...BBS_BYTES]);
+  contact[33] = 1;
+  contact.set(new TextEncoder().encode('ZBBS'), 100);
+  companion.emit(...contact);
+  companion.emit(0x04);
+  await mod.later({ op: 'ble_select_contact', pkHex: BBS_KEY });
+  jest.useFakeTimers();
+  const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  const pass = async (ms: number) => { jest.advanceTimersByTime(ms); await settle(); };
+  const answer = async (ack: number, estimate = 6000) => {
+    await settle();
+    companion.emit(0x09, 0, 0, 0, 0);
+    companion.emit(0x06, 0, ...u32(ack), ...u32(estimate));
+    await settle();
+  };
+  const sends = () => companion.writes.filter(([code]) => code === 0x02);
+  const reply = (text: string) => companion.emit(0x07, ...BBS_BYTES, 0, 0, 0, 0, 0, 0, ...new TextEncoder().encode(text));
+  let outcome: unknown;
+  const post = () => {
+    void mod.later({ op: 'ble_send_and_wait', line: '@B1:POST:5:1:hola', seq: 5, timeoutMs: 15000 })
+      .then((res: unknown) => { outcome = res; }, (error: Error) => { outcome = error.message; });
+  };
+  const end = async () => { jest.useRealTimers(); await mod.later({ op: 'ble_disconnect' }); };
+  return { mod, companion, settle, pass, answer, sends, reply, post, end, outcome: () => outcome };
+}
+
+const timedOut = 'El Companion no respondió a tiempo (secuencia 5).';
+
+test('over NUS an unconfirmed line goes again with the next attempt, three times at most', async () => {
+  const nus = await readyNus();
+  try {
+    nus.post();
+    await nus.answer(1, 20000);
+    expect(nus.companion.writes.slice(-2).map(([code]) => code)).toEqual([0x05, 0x02]);
+    // The estimate is longer than the reply limit, which waits past the next attempt.
+    await nus.pass(19999);
+    expect(nus.sends()).toHaveLength(1);
+    await nus.pass(1);
+    await nus.answer(2, 100);
+    await nus.pass(4000);
+    // The last send also gets the whole estimate, longer than the reply limit.
+    await nus.answer(3, 20000);
+    await nus.pass(24999);
+    const [first, second, third] = nus.sends();
+    expect(nus.sends()).toHaveLength(3);
+    expect([first![2], second![2], third![2]]).toEqual([0, 1, 2]);
+    expect([second!.slice(3), third!.slice(3)]).toEqual([first!.slice(3), first!.slice(3)]);
+    expect(nus.outcome()).toBeUndefined();
+    await nus.pass(1);
+    expect(nus.outcome()).toBe(timedOut);
+  } finally { await nus.end(); }
+});
+
+test('an acknowledged line is not sent again and its reply gets 30 seconds', async () => {
+  const nus = await readyNus();
+  try {
+    nus.post();
+    await nus.answer(1);
+    await nus.pass(6000);
+    await nus.answer(2);
+    nus.companion.emit(0x82, ...u32(1), ...u32(900));
+    await nus.pass(29999);
+    expect(nus.sends()).toHaveLength(2);
+    expect(nus.outcome()).toBeUndefined();
+    await nus.pass(1);
+    expect(nus.outcome()).toBe(timedOut);
+  } finally { await nus.end(); }
+});
+
+for (const how of ['reply', 'part of a reply', 'refusal', 'contact change'] as const) {
+  test(`a ${how} leaves the line sent once`, async () => {
+    const nus = await readyNus();
+    try {
+      nus.post();
+      await nus.settle();
+      // The answer to an earlier write comes before the time, so it is not the line's.
+      nus.companion.emit(0x06, 0, ...u32(9), ...u32(4000));
+      if (how === 'refusal') {
+        nus.companion.emit(0x09, 0, 0, 0, 0);
+        nus.companion.emit(0x01, 2);
+      } else await nus.answer(1);
+      if (how === 'reply') nus.reply('@B1:OK:5:1/1:seq=7');
+      if (how === 'part of a reply') nus.reply('@B1:PART:5:1/2:se');
+      if (how === 'contact change') await nus.mod.later({ op: 'ble_select_contact', pkHex: '010203040506' });
+      await nus.pass(60000);
+      expect(nus.sends()).toHaveLength(1);
+      expect(nus.outcome()).toEqual(how === 'reply' ? { ok: true, line: '@B1:OK:5:1/1:seq=7' } : timedOut);
+    } finally { await nus.end(); }
+  });
+}
+
+test('a retransmission dropped while it waits does not swallow the next answer', async () => {
+  let release = () => {};
+  const nus = await readyNus((packet) => packet[0] === 26 ? new Promise<void>((done) => { release = done; }) : undefined);
+  try {
+    nus.post();
+    await nus.answer(1);
+    const { connectionId } = await nus.mod.later({ op: 'ble_status' });
+    const radio = { op: 'ble_radio', connectionId };
+    const login = nus.mod.later({ ...radio, frame: [26, 1] });
+    // The retransmission queues behind the write in flight, and is confirmed there.
+    await nus.pass(6000);
+    nus.companion.emit(0x82, ...u32(1), ...u32(900));
+    release();
+    await login;
+    await nus.settle();
+    nus.companion.emit(0x09, 0, 0, 0, 0);
+    nus.companion.emit(0x06, 0, ...u32(7), ...u32(4000));
+    expect(nus.sends()).toHaveLength(1);
+    expect((await nus.mod.later(radio)).frames).toEqual(['0600' + '07000000' + 'a00f0000']);
+  } finally { await nus.end(); }
+});
+
+test('through the BBS modem a line is never sent again', async () => {
+  const companion = fakeCompanion('modem');
+  const { later } = await readyModem(companion);
+  jest.useFakeTimers();
+  try {
+    const sent = later({ op: 'ble_send_and_wait', line: '@B1:HELLO:5:', seq: 5, timeoutMs: 45000 })
+      .catch((error: Error) => error.message);
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+    jest.advanceTimersByTime(45000);
+    expect(await sent).toBe(timedOut);
+    expect(companion.writes.filter(([code]) => code === 0x02)).toHaveLength(1);
+  } finally {
+    jest.useRealTimers();
+    await later({ op: 'ble_disconnect' });
+  }
 });
 
 test('an empty direct message does not stop the message drain', async () => {

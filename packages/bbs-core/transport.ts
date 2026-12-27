@@ -56,6 +56,8 @@ export interface BbsTransport {
   /** Changes on disconnect or target selection, even if the same BBS is reselected. */
   readonly requestSession?: object;
   readonly singleReplyOnly?: boolean;
+  /** The link sends an unconfirmed line again itself, so the client does not ask a second time. */
+  readonly retransmits?: boolean;
   readonly mode: string;
   readonly status: BbsTransportStatus;
   connect(): Promise<void>;
@@ -65,6 +67,10 @@ export interface BbsTransport {
   onDisconnect?(cb: () => void): () => void;
   /** A line already written that the Companion then refused to transmit. */
   onSendRefused?(cb: (line: string, error: BbsSendRefusedError) => void): () => void;
+  /** A line still on its way: whoever awaits its reply waits again, at least `atLeastMs`. */
+  onStillSending?(cb: (line: string, atLeastMs: number) => void): () => void;
+  /** Nobody awaits the reply to this line any more: it is not retransmitted. */
+  cancelLine?(line: string): void;
 }
 
 interface MockPost {

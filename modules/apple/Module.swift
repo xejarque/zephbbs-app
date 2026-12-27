@@ -150,10 +150,25 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         let seq: Int
         let expectedContactPk: String?
         let frame: Data
-        let timeout: Double
+        var timeout: Double
         let send: Send
         let fail: Fail
+        // Only NUS uses these: the line's attempts and their acknowledgements.
+        var sends = 1
+        var acks: Set<UInt32> = []
+        var confirmed = false
+        /// No more retransmissions.
+        var done = false
+        var fenced = false
+        var awaitingSent = false
     }
+
+    // A BBS line over NUS goes on air three times at most, waiting what the Companion estimates.
+    private static let maxSends = 3
+    private static let retryWait = 4.0...20.0
+    private static let retryMargin = 5.0
+    /// A delivered line: the BBS may still have to resend a lost reply.
+    private static let confirmedWait = 30.0
 
     init(changed: @escaping (String) -> Void) {
         self.changed = changed
@@ -301,6 +316,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
                 fail("Elige un contacto BBS válido."); return
             }
             selected = key
+            if lineInFlight?.expectedContactPk != key { lineInFlight?.done = true }
             signal()
             send(snapshot())
         case "ble_refresh_contacts":
@@ -733,6 +749,13 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
     }
 
     private func nus(_ bytes: [UInt8]) {
+        // The time fences each line: what answers an earlier write comes before it, the line's answer after.
+        if bytes[0] == 0x09 { lineInFlight?.fenced = true; return }
+        if bytes[0] == 0x06 || bytes[0] == 0x01, let line = lineInFlight, line.fenced, line.awaitingSent {
+            lineSent(bytes)
+            return
+        }
+        if bytes[0] == 0x82, bytes.count >= 5 { confirmDelivery(number(bytes, at: 1)) }
         let kind: UInt8 = bytes[0] == 7 && bytes.count > 8 ? bytes[8] :
             (bytes[0] == 16 && bytes.count > 11 ? bytes[11] : 0)
         if radioActive && ([1, 6, 0x85, 0x86, 0x8c].contains(bytes[0]) || kind == 1 || kind == 2) {
@@ -884,6 +907,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         } else {
             beginWaiting()
         }
+        if wire == .nus { fence() }
         enqueue(Write(bytes: line.frame, fail: { [weak self] reason in
             guard let self, let current = self.lineInFlight, current.token == token else { return }
             self.lineInFlight = nil
@@ -891,6 +915,65 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
             current.fail(reason)
             self.pumpLine()
         }, prepare: prepare))
+    }
+
+    // MARK: - Retransmission
+
+    private func fence() {
+        lineInFlight?.fenced = false
+        lineInFlight?.awaitingSent = true
+        enqueue(Write(bytes: Data([0x05]), fail: { _ in }))
+    }
+
+    private func number(_ bytes: [UInt8], at start: Int) -> UInt32 {
+        (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[start + $1]) << (8 * $1) }
+    }
+
+    /// The Companion's answer to the line: what to expect as acknowledgement, and for how long.
+    private func lineSent(_ bytes: [UInt8]) {
+        lineInFlight?.awaitingSent = false
+        guard bytes[0] == 0x06, bytes.count >= 10, var line = lineInFlight else { return }
+        line.acks.insert(number(bytes, at: 2))
+        lineInFlight = line
+        guard !line.done else { return }
+        let estimate = Double(number(bytes, at: 6)) / 1_000
+        let wait = min(Self.retryWait.upperBound, max(Self.retryWait.lowerBound, estimate))
+        // The last send also gets the whole estimate before anyone gives up.
+        expire(line, atLeast: wait + Self.retryMargin)
+        guard line.sends < Self.maxSends else { return }
+        let token = line.token
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.resend(token) }
+    }
+
+    /// Every attempt keeps the timestamp: the BBS acknowledges a retry without running it again.
+    private func resend(_ token: UUID) {
+        guard connected, var line = lineInFlight, line.token == token, !line.done,
+              line.expectedContactPk == selected else { return }
+        line.sends += 1
+        lineInFlight = line
+        expire(line)
+        var frame = [UInt8](line.frame)
+        frame[2] = UInt8(line.sends - 1)
+        fence()
+        enqueue(Write(bytes: Data(frame), fail: { _ in }, prepare: { [weak self] in
+            // Dropped if it stopped mattering while it waited here.
+            guard let self, let current = self.lineInFlight, current.token == token, !current.done,
+                  current.expectedContactPk == self.selected else {
+                // Never written: the next SENT or ERR is not this line's.
+                if self?.lineInFlight?.token == token { self?.lineInFlight?.awaitingSent = false }
+                return ""
+            }
+            return nil
+        }))
+    }
+
+    private func confirmDelivery(_ ack: UInt32) {
+        guard var line = lineInFlight, !line.confirmed, line.acks.contains(ack) else { return }
+        line.confirmed = true
+        line.done = true
+        line.timeout = max(line.timeout, Self.confirmedWait)
+        lineInFlight = line
+        expire(line)
     }
 
     private func deliver(_ message: String, from sender: String) {
@@ -922,6 +1005,7 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
         guard fields.count >= 4, ["OK", "ERR", "PART"].contains(fields[1]),
               let seq = Int(fields[2]), seq == awaitingSeq,
               let waiter = lineInFlight, waiter.seq == seq, sender == waiter.expectedContactPk else { return }
+        lineInFlight?.done = true
         var reply = [line]
         if fields[1] == "PART" {
             // "@B1:PART:<seq>:<i>/<n>:<chunk>", in any order: the reply is all of them.
@@ -955,10 +1039,10 @@ private final class ZephBLELink: NSObject, CBCentralManagerDelegate, CBPeriphera
 
     /// Only this request times out; the link itself is CoreBluetooth's to report.
     /// A part of a long reply starts the wait again.
-    private func expire(_ line: Line) {
+    private func expire(_ line: Line, atLeast: Double = 0) {
         waitRound += 1
         let round = waitRound
-        DispatchQueue.main.asyncAfter(deadline: .now() + line.timeout) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(line.timeout, atLeast)) { [weak self] in
             guard let self, self.waitRound == round,
                   let current = self.lineInFlight, current.token == line.token else { return }
             self.lineInFlight = nil

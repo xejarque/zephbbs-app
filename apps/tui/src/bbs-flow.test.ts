@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createTestRenderer } from '@opentui/core/testing';
-import { CMD_SEND_SELF_ADVERT, CMD_SEND_TXT_MSG, GattBbsTransport, MODEM_CMD_SEND_DM, MODEM_EVT_CONTACTS, PACKET_CONTACT, PACKET_CONTACT_END, PACKET_CONTACT_MSG_V2 } from 'bbs-core';
+import { CMD_GET_DEVICE_TIME, CMD_SEND_SELF_ADVERT, CMD_SEND_TXT_MSG, PACKET_DEVICE_TIME, GattBbsTransport, MODEM_CMD_SEND_DM, MODEM_EVT_CONTACTS, PACKET_CONTACT, PACKET_CONTACT_END, PACKET_CONTACT_MSG_V2 } from 'bbs-core';
 import { type SelectOptions, selectBbs } from './bbs-flow.ts';
 import { FullScreen } from './full-screen.ts';
 import { setLocale } from './i18n.ts';
@@ -15,6 +15,8 @@ class FakeCompanion extends GattBbsTransport {
   /** The flood flag of every advert sent. */
   readonly adverts: boolean[] = [];
   readonly timestamps: number[] = [];
+  /** Set, the Companion says it sent each message and how long its delivery may take. */
+  estimate?: number;
 
   async connect(): Promise<void> {}
   async disconnect(): Promise<void> {
@@ -23,6 +25,15 @@ class FakeCompanion extends GattBbsTransport {
 
   start(): Promise<void> {
     return this.startNusSession(async (bytes) => this.receiveCommand(bytes));
+  }
+
+  private acknowledge(command: number, estimate: number): void {
+    if (command === CMD_GET_DEVICE_TIME) queueMicrotask(() => this.handleNusPacket(Uint8Array.of(PACKET_DEVICE_TIME, 0, 0, 0, 0)));
+    if (command !== CMD_SEND_TXT_MSG) return;
+    const sent = new Uint8Array(10);
+    sent[0] = 0x06;
+    new DataView(sent.buffer).setUint32(6, estimate, true);
+    queueMicrotask(() => this.handleNusPacket(sent));
   }
 
   hear(key: number, name: string, hops = 0xff): void {
@@ -41,6 +52,7 @@ class FakeCompanion extends GattBbsTransport {
 
   private receiveCommand(bytes: Uint8Array): void {
     if (bytes[0] === CMD_SEND_SELF_ADVERT) this.adverts.push(bytes[1] === 1);
+    if (this.estimate !== undefined) this.acknowledge(bytes[0]!, this.estimate);
     if (bytes[0] !== CMD_SEND_TXT_MSG) return;
     this.timestamps.push(new DataView(bytes.buffer, bytes.byteOffset).getUint32(3, true));
     const key = bytes[7]!;
@@ -189,6 +201,17 @@ describe('choosing a BBS', () => {
 
     ui.mockInput.pressKey('q');
     expect(await ui.chosen).toBeNull();
+  });
+
+  test('a silent BBS is given up when the countdown ends, however long delivery is estimated to take', async () => {
+    const ui = await open();
+    ui.companion.estimate = 20000;
+    ui.companion.hear(1, 'ZBBS Mute', 0);
+    await ui.frame();
+
+    ui.mockInput.pressEnter();
+    expect(await ui.frame()).toContain('NO CARRIER');
+    expect(ui.companion.timestamps).toHaveLength(1);
   });
 
   test('esc cancels a call in progress', async () => {

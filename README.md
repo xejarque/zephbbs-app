@@ -64,11 +64,13 @@ La letra se genera a partir de `unscii-8` (dominio público) y de los iconos de 
 
 ## Recuperación de rutas
 
-En BLE, si vence la espera de respuesta, el cliente repite una sola vez
-`HELLO`, `NODE`, `LIST` o `READ` con una secuencia nueva. Un cambio de contacto,
-una desconexión, un error de escritura BLE o un rechazo de la BBS cancelan
-la recuperación. En la terminal los dos intentos de saludo comparten la cuenta
-atrás. Los fragmentos tardíos de la primera secuencia no completan la segunda.
+Por el módem BBS, si vence la espera de respuesta, el cliente repite una sola
+vez `HELLO`, `NODE`, `LIST` o `READ` con una secuencia nueva. Un cambio de
+contacto, una desconexión, un error de escritura BLE o un rechazo de la BBS
+cancelan la recuperación. En la terminal los dos intentos de saludo comparten
+la cuenta atrás. Los fragmentos tardíos de la primera secuencia no completan la
+segunda. Por NUS el cliente no la repite: retransmite el enlace, como se explica
+abajo.
 
 Con el firmware de `dev` en ambos extremos, si falta el ACK de la última
 solicitud directa y vence su plazo de radio, la siguiente petición B1 al
@@ -77,9 +79,16 @@ devuelve la ruta junto al ACK. El cliente no fuerza un flood si llegó el ACK
 y solo se perdió la respuesta. Una ruta válida puede seguir en uso aunque
 haya otra más corta.
 
+Por NUS, si no llega ni la confirmación de entrega ni la respuesta en el plazo
+que calcula el Companion (entre 4 y 20 s), la misma trama se retransmite, tres
+envíos como mucho. Lleva la misma hora, así que la BBS solo la confirma y no
+vuelve a ejecutar la orden. Por el módem BBS el cliente no retransmite la trama;
+espera la respuesta al menos 45 s. La terminal deja de llamar a una BBS que no
+contesta cuando acaba la cuenta atrás.
+
 Las publicaciones, envíos de correo, contraseñas, movimientos y borrados
-no se repiten automáticamente. Si falta la confirmación, comprueba el estado
-del tablón, buzón o partida antes de repetir la operación.
+no se repiten automáticamente como órdenes nuevas. Si falta la respuesta,
+comprueba el estado del tablón, buzón o partida antes de repetir la operación.
 
 ## Arquitectura en dos capas
 

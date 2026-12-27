@@ -3,8 +3,8 @@ import { BbsClient } from './client.ts';
 import { NativeBleTransport } from './native-ble-transport.ts';
 import type { BbsTransport } from './transport.ts';
 
-function bridge(reply?: (seq: number) => string) {
-  const link = new NativeBleTransport();
+function bridge(reply?: (seq: number) => string, retransmits = false) {
+  const link = new NativeBleTransport({ retransmits });
   const client = new BbsClient(link);
   const sent: number[] = [];
   link.setConnected(true);
@@ -33,6 +33,14 @@ test('a silent peer gets one extra read and no replay of mutations or passwords'
     const { client, sent } = bridge();
     await expect(client.sendCommand(cmd)).rejects.toThrow('no respondió');
     expect(sent.length).toBe(['HELLO', 'NODE', 'READ'].includes(cmd) ? 2 : 1);
+  }
+});
+
+test('a link that retransmits by itself is not asked a second time', async () => {
+  for (const cmd of ['HELLO', 'NODE', 'LIST', 'READ']) {
+    const { client, sent } = bridge(undefined, true);
+    await expect(client.sendCommand(cmd)).rejects.toThrow('no respondió');
+    expect(sent.length).toBe(1);
   }
 });
 

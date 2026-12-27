@@ -9,7 +9,10 @@ import { keepPlaying, play } from './sound.ts';
 
 const CONTACTS_WAIT_MS = 20000;
 const POLL_MS = 200;
-const DIAL_TIMEOUT_MS = 30000;
+/** Over NUS the link sends HELLO up to three times, each waiting what the Companion estimates. */
+const DIAL_TIMEOUT_MS = 60000;
+/** The modem retransmits a lost message by itself, which takes longer. */
+const MODEM_DIAL_TIMEOUT_MS = 45000;
 const CONNECTED_PAUSE_MS = 1300;
 const DIAL_TONES_MS = 900;
 const HANDSHAKE_EVERY_MS = 2600;
@@ -44,7 +47,7 @@ async function waitUntilModemCanListen(link: GattBbsTransport): Promise<void> {
 /** Introduces ourselves and asks the BBS for HELLO: only an answer proves it is reachable. */
 function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { result: Promise<DialResult>; cancel: () => void } {
   link.setTargetContact(bbs.pkHex);
-  // Both HELLO attempts share the countdown displayed by the dialer.
+  // Through the modem both HELLO attempts share the countdown displayed by the dialer.
   const probe = new BbsClient(link, { serialize: true, timeoutMs: timeoutMs / 2 });
   let hungUp = false;
   let cancel = (): void => undefined;
@@ -60,7 +63,10 @@ function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { 
     await link.sendSelfAdvert(bbs.pathLen !== 0);
     await sleep(settleMs);
     if (hungUp) return 'cancelled';
-    await probe.hello();
+    // Retransmissions restart the probe's wait; the countdown still ends the call.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const over = new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error()), timeoutMs); });
+    await Promise.race([probe.hello(), over]).finally(() => clearTimeout(deadline));
     return 'answered';
   };
   // setTransport drops the probe's listener without closing the BLE link.
@@ -70,12 +76,13 @@ function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { 
 
 /** Shows the call to one BBS until it answers (true) or the user goes back to the list (false). */
 async function callBbs(screen: FullScreen, link: GattBbsTransport, contact: ModemContact, options: SelectOptions): Promise<boolean> {
-  const { dialTimeoutMs = DIAL_TIMEOUT_MS, connectedPauseMs = CONNECTED_PAUSE_MS } = options;
+  const { dialTimeoutMs = link.mode === 'ble-modem' ? MODEM_DIAL_TIMEOUT_MS : DIAL_TIMEOUT_MS, connectedPauseMs = CONNECTED_PAUSE_MS } = options;
   const direct = contact.pathLen === 0;
   const settleMs = options.advertSettleMs ?? (direct ? ADVERT_SETTLE_MS.direct : ADVERT_SETTLE_MS.routed);
   for (;;) {
     const startedAt = Date.now();
     let outcome: DialOutcome = 'ringing';
+    let gaveUpSecs = 0;
     let onKey = (_key: KeyEvent): void => undefined;
     screen.show({
       lines: (frame, width, height) =>
@@ -86,7 +93,7 @@ async function callBbs(screen: FullScreen, link: GattBbsTransport, contact: Mode
             companion: link.deviceName,
             outcome,
             elapsedSecs: (Date.now() - startedAt) / 1000,
-            timeoutSecs: Math.round((settleMs + dialTimeoutMs) / 1000),
+            timeoutSecs: outcome === 'noCarrier' ? gaveUpSecs : Math.round((settleMs + dialTimeoutMs) / 1000),
           },
           frame,
           width,
@@ -110,6 +117,8 @@ async function callBbs(screen: FullScreen, link: GattBbsTransport, contact: Mode
       return true;
     }
 
+    // The probe may give up before the countdown ends.
+    gaveUpSecs = Math.ceil((Date.now() - startedAt) / 1000);
     outcome = 'noCarrier';
     play('noCarrier');
     const retry = await new Promise<boolean>((resolve) => {
