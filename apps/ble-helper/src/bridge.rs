@@ -100,6 +100,8 @@ const QUEUE: usize = 32;
 /// Lo que puede pasar sin que llegue ningún contacto; una lista larga tarda más en total.
 const SYNC_MS: u64 = 30_000;
 const WRITE_MS: u64 = 8_000;
+/// Las primeras escrituras esperan a que se teclee el PIN del emparejamiento.
+const PAIRING_MS: u64 = 60_000;
 
 const SYSOP: [&str; 13] = [
     "SysOp OK.",
@@ -164,16 +166,9 @@ fn contact_name(bytes: &[u8]) -> String {
     text(&field[..end])
 }
 
-/// «BBS» o «ZBBS» como palabra suelta.
+/// Las BBS de ZephtaCore se llaman «<repetidor> ZBBS», por MeshCore y por Meshtastic «(MT)».
 pub fn is_bbs(name: &str) -> bool {
-    let word = |c: &char| c.is_alphanumeric() || *c == '_';
-    let chars: Vec<char> = name.to_lowercase().chars().collect();
-    (0..chars.len().saturating_sub(2)).any(|i| {
-        let start = if i > 0 && chars[i - 1] == 'z' { i - 1 } else { i };
-        chars[i..i + 3] == ['b', 'b', 's']
-            && (start == 0 || !word(&chars[start - 1]))
-            && !chars.get(i + 3).is_some_and(|c| word(c))
-    })
+    name.to_lowercase().contains("zbbs")
 }
 
 fn contact_key(raw: &str) -> Option<String> {
@@ -409,7 +404,8 @@ impl Bridge {
                 self.down("No se pudo conectar con el Companion a tiempo.");
             }
             Some(Due::Sync(id)) if self.syncing && self.sync == id => {
-                if std::mem::take(&mut self.sync_alive) {
+                // Sin conexión aún manda el plazo de conectar, que incluye teclear el PIN.
+                if std::mem::take(&mut self.sync_alive) || !self.connected {
                     self.after(SYNC_MS, Due::Sync(id));
                 } else {
                     self.down("El Companion no terminó de sincronizar los contactos a tiempo.");
@@ -516,7 +512,7 @@ impl Bridge {
             let attempt = self.attempt.unwrap_or(0);
             self.out.push(Out::Write(attempt, token, write.bytes.clone()));
             self.writing = Some((token, write));
-            self.after(WRITE_MS, Due::Write(token));
+            self.after(if self.connected { WRITE_MS } else { PAIRING_MS }, Due::Write(token));
         }
     }
 
@@ -543,6 +539,8 @@ impl Bridge {
             After::Nothing => {}
             After::Handshake => {
                 self.connected = true;
+                // La sincronización dispone de su plazo entero desde aquí, no desde antes del PIN.
+                self.sync_alive = true;
                 self.signal();
                 if let Some(asked) = self.connect_asked.take() {
                     self.out.push(Out::Reply(asked, self.snapshot()));
@@ -593,6 +591,15 @@ impl Bridge {
                 } else {
                     self.note_progress(named);
                 }
+            }
+            // El Companion no ha transmitido la consulta: se dice ya, sin esperar la respuesta.
+            0x82 if n >= 2 && bytes[1] != 0 => {
+                let Some(token) = self.waiting.as_ref().filter(|w| w.armed).map(|w| w.line.token) else { return };
+                self.line_failed(token, match bytes[1] {
+                    1 => "El Companion no tiene ese contacto BBS. Actualiza los contactos y vuelve a elegirlo.",
+                    2 => "El Companion no pudo enviar el mensaje por LoRa.",
+                    _ => "El Companion no aceptó el mensaje BBS.",
+                });
             }
             0x83 if n >= 13 && 13 + usize::from(bytes[12]) <= n => {
                 self.deliver(&text(&bytes[13..13 + usize::from(bytes[12])]), &hex(&bytes[1..7]));
@@ -931,6 +938,27 @@ mod tests {
     }
 
     #[test]
+    fn una_consulta_que_el_modem_rechaza_falla_al_momento() {
+        let (mut rig, connect) = Rig::picked(Wire::Modem);
+        let mut page = vec![0x81, 1, 1, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 1, 4];
+        page.extend(b"ZBBS");
+        rig.frame(&page);
+        assert!(rig.answers[&connect].is_ok());
+        rig.ask(json!({ "op": "ble_select_contact", "pkHex": BBS }));
+        let asked = rig.line("@B1:HELLO:7", 7);
+        rig.frame(&[0x82, 0]);
+        assert!(!rig.answers.contains_key(&asked));
+        rig.frame(&[0x82, 2]);
+        assert_eq!(rig.answers[&asked], Err("El Companion no pudo enviar el mensaje por LoRa.".into()));
+    }
+
+    #[test]
+    fn el_emparejamiento_tiene_tiempo_para_el_pin() {
+        let (rig, _) = Rig::picked(Wire::Nus);
+        assert!(rig.timers.iter().all(|t| t.1 != WRITE_MS));
+    }
+
+    #[test]
     fn una_consulta_espera_su_respuesta_y_la_siguiente_espera_a_la_primera() {
         let mut rig = Rig::linked();
         let one = rig.line("@B1:HELLO:1", 1);
@@ -1112,11 +1140,11 @@ mod tests {
     }
 
     #[test]
-    fn bbs_es_una_palabra() {
-        for name in ["BBS", "Mi ZBBS", "V43-Repeater-BBS (x)", "bbs norte"] {
+    fn solo_los_nombres_con_zbbs_son_bbs() {
+        for name in ["ZBBS", "Mi ZBBS", "V43-Repeater ZBBS [RO]", "zbbs norte", "Casa ZBBS (MT)"] {
             assert!(is_bbs(name), "{name}");
         }
-        for name in ["BBSX", "ABBS", "bb", "Mi_BBS", "AZBBS"] {
+        for name in ["BBS", "Casa BBS", "V43-Repeater-BBS (x)", "Casa BBS (MT)", "bb"] {
             assert!(!is_bbs(name), "{name}");
         }
     }

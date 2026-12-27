@@ -17,7 +17,7 @@ const NEIGHBOURS: { name: string; key: string; secsAgo: number; snr: number; typ
 
 export function mockContacts(): ModemContact[] {
   const host: ModemContact[] = [
-    { pkHex: 'bb5000000001', publicKey: key('bb5000000001'), type: 1, name: 'V43-Repeater BBS', pathLen: 0, path: [] },
+    { pkHex: 'bb5000000001', publicKey: key('bb5000000001'), type: 1, name: 'V43-Repeater ZBBS', pathLen: 0, path: [] },
     { pkHex: MOCK_REPEATER_KEY.slice(0, 12), publicKey: MOCK_REPEATER_KEY, type: 2, name: 'V43-Repeater', pathLen: 0, path: [] },
   ];
   return host.concat(

@@ -51,7 +51,7 @@ export interface NodeOptions {
 }
 
 export const REPEATER_TYPE = 2;
-const BBS_SUFFIX = /\s*BBS(\s*\[(RO|Priv)\])?\s*$/i;
+const BBS_SUFFIX = /\s*Z?BBS(\s*\[(RO|Priv)\])?(\s*\(MT\))?\s*$/i;
 const MAX_SAMPLES = 500;
 
 /** The repeater the user picked, what it last told us and our session with it. */
@@ -93,7 +93,7 @@ export class NodeService {
       .sort((a, b) => Number(this.seemsHost(b)) - Number(this.seemsHost(a)) || hops(a) - hops(b) || a.name.localeCompare(b.name));
   }
 
-  /** A BBS is advertised as "<repeater name> BBS". */
+  /** A BBS is advertised as "<repeater name> ZBBS". */
   seemsHost(contact: ModemContact): boolean {
     const base = this.mesh.bbsName().replace(BBS_SUFFIX, '').trim().toLowerCase();
     return base !== '' && contact.name.toLowerCase().startsWith(base);

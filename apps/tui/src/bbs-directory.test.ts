@@ -6,14 +6,14 @@ const chat = (name: string, pathLen?: number, lastAdvert?: number) => ({ pkHex: 
 const names = (contacts: ReturnType<typeof rankContacts>) => contacts.map((c) => c.name);
 
 describe('rankContacts', () => {
-  test('firmware BBS adverts and ZBBS labels both qualify', () => {
+  test('only contacts named zbbs qualify', () => {
     const contacts = [chat('2FCG BASE V4 BBS', 0), chat('ZBBS V4.3 BBS'), chat('ZBBS-Hill', 2)];
-    expect(names(rankContacts(contacts))).toEqual(['2FCG BASE V4 BBS', 'ZBBS-Hill', 'ZBBS V4.3 BBS']);
+    expect(names(rankContacts(contacts))).toEqual(['ZBBS-Hill', 'ZBBS V4.3 BBS']);
   });
 
   test('read-only and private BBS adverts are discoverable', () => {
-    const contacts = [chat('Casa BBS [RO]'), chat('Club BBS [Priv]'), chat('notbbs')];
-    expect(names(rankContacts(contacts))).toEqual(['Casa BBS [RO]', 'Club BBS [Priv]']);
+    const contacts = [chat('Casa ZBBS [RO]'), chat('Club ZBBS [Priv]'), chat('notbbs')];
+    expect(names(rankContacts(contacts))).toEqual(['Casa ZBBS [RO]', 'Club ZBBS [Priv]']);
   });
 
   test('the repeater hosting a BBS is not a BBS, even when asked for by name', () => {
@@ -22,10 +22,9 @@ describe('rankContacts', () => {
     expect(names(rankContacts(contacts, 'zbbs v4.3'))).toEqual(['ZBBS V4.3 BBS']);
   });
 
-  test('Meshtastic nodes are left out, even when asked for by name', () => {
-    const contacts = [chat('ZBBS V4.3 get name advert (MT)', 0), chat('ZBBS V4.3', 1)];
-    expect(names(rankContacts(contacts))).toEqual(['ZBBS V4.3']);
-    expect(names(rankContacts(contacts, 'zbbs v4.3'))).toEqual(['ZBBS V4.3']);
+  test('a BBS reached over Meshtastic qualifies, after the MeshCore contact as far away', () => {
+    const contacts = [chat('Hill ZBBS (MT)', undefined, 20), chat('Hill ZBBS', undefined, 10), chat('Node BBS (MT)')];
+    expect(names(rankContacts(contacts))).toEqual(['Hill ZBBS', 'Hill ZBBS (MT)']);
   });
 
   test('direct links come before hops, and unknown routes come last', () => {

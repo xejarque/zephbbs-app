@@ -103,12 +103,12 @@ async function open(options: SelectOptions = {}) {
 const highlighted = (frame: string): string => frame.split('\n').find((line) => line.includes('▸')) ?? '';
 
 describe('choosing a BBS', () => {
-  test('the list fills as contacts arrive and never shows Meshtastic nodes', async () => {
+  test('the list fills as contacts arrive and shows only those named zbbs', async () => {
     const ui = await open();
     expect(await ui.frame()).toContain('Looking for BBSes');
 
     ui.companion.hear(1, 'ZBBS Hill', 2);
-    ui.companion.hear(2, 'ZBBS ghost (MT)', 0);
+    ui.companion.hear(2, 'ghost BBS (MT)', 0);
     ui.companion.hear(3, 'Someone else', 0);
     const loading = await ui.frame();
     expect(loading).toContain('ZBBS Hill');

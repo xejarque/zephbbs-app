@@ -60,6 +60,8 @@ const CHANNEL_REPLY_MS = 3000;
 /** Silence after which a contact dump that never said it ended stops holding back messages. */
 const CONTACT_SYNC_IDLE_MS = 10000;
 const CLIENT_PROTOCOL_VERSION = 3;
+/** How long the modem may take to accept or refuse a line; it is a local Bluetooth round trip. */
+const SEND_ACK_MS = 8000;
 type WriteQueue = ReturnType<typeof serializeWrites>;
 
 /**
@@ -91,7 +93,7 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
   private disconnectListeners = new Set<() => void>();
   private refusalListeners = new Set<(line: string, error: BbsSendRefusedError) => void>();
   /** Lines the modem has yet to accept or refuse, in the order it got them. */
-  private unacknowledged: string[] = [];
+  private unacknowledged: { line: string; at: number }[] = [];
   private contactSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private nusWrites: WriteQueue | null = null;
   private consumeNusReply?: (frame: Uint8Array) => boolean;
@@ -299,11 +301,12 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     }
     assertLineFits(line);
     if (this.mode === 'ble-modem') {
-      this.unacknowledged.push(line);
+      const sent = { line, at: Date.now() };
+      this.unacknowledged.push(sent);
       try {
         await this.writer(encodeModemSendDm(this.targetPkHex, line));
       } catch (error) {
-        const at = this.unacknowledged.indexOf(line);
+        const at = this.unacknowledged.indexOf(sent);
         if (at >= 0) this.unacknowledged.splice(at, 1);
         throw error;
       }
@@ -413,14 +416,16 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
       for (const c of ev.contacts) this.addOrUpdateContact(c);
       this.contactsSynced ||= ev.done;
     } else if (ev.type === 'sendAck') {
-      const line = this.unacknowledged.shift();
+      // The modem answers at once: an older line lost its notice and must not take this one.
+      while (this.unacknowledged.length && Date.now() - this.unacknowledged[0]!.at > SEND_ACK_MS) this.unacknowledged.shift();
+      const line = this.unacknowledged.shift()?.line;
       if (line !== undefined && ev.status !== 0) {
         const error = new BbsSendRefusedError(ev.status);
         for (const listener of [...this.refusalListeners]) listener(line, error);
       }
     } else if (ev.type === 'rxDm') {
       // An answered line was accepted, even if that notice got lost.
-      const answered = this.unacknowledged.findIndex((line) => line.split(':')[2] === ev.text.split(':')[2]);
+      const answered = this.unacknowledged.findIndex(({ line }) => line.split(':')[2] === ev.text.split(':')[2]);
       if (ev.text.startsWith('@B1:') && answered >= 0) this.unacknowledged.splice(0, answered + 1);
       this.emitLine(ev.text, ev.fromPkHex);
     }
@@ -454,7 +459,7 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     } else if (code === PUSH_NEW_ADVERT && u8.length >= 132 && !this.syncingContacts) {
       // NEW_ADVERT can describe a contact rejected by the Companion's auto-add policy.
       const c = this.decodeNusContact(u8);
-      if (c.type === 3 || (c.type === 1 && /\bZ?BBS\b/i.test(c.name))) {
+      if (c.type === 3 || (c.type === 1 && /zbbs/i.test(c.name))) {
         void this.sendFrame(Uint8Array.of(CMD_GET_CONTACT_BY_KEY, ...u8.subarray(1, 33))).catch(() => {});
       }
     } else if (code === PACKET_CONTACT && u8.length >= 132) {

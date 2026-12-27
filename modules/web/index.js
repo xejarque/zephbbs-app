@@ -82,7 +82,7 @@ function readLe32(u8, off) {
 }
 
 function isBbsContact(c) {
-  return c?.type !== 2 && !/\(MT\)\s*$/i.test(c?.name || '') && /\bZ?BBS\b/i.test(c?.name || '');
+  return c?.type !== 2 && /zbbs/i.test(c?.name || '');
 }
 
 function cacheKey(keyHex) {
@@ -456,8 +456,8 @@ function snapshotStatus() {
   const supported =
     !isAgent && typeof navigator !== 'undefined' && Boolean(navigator.bluetooth);
   const sorted = [...bleState.contacts].sort((a, b) => {
-    const aBbs = /\bBBS\b/i.test(a.name || '') ? 0 : 1;
-    const bBbs = /\bBBS\b/i.test(b.name || '') ? 0 : 1;
+    const aBbs = isBbsContact(a) ? 0 : 1;
+    const bBbs = isBbsContact(b) ? 0 : 1;
     if (aBbs !== bBbs) return aBbs - bBbs;
     return (a.name || '').localeCompare(b.name || '');
   });

@@ -411,7 +411,7 @@ test('live NUS adverts only show a room or BBS after the Companion confirms the 
   const link = new FakeGattTransport();
   await link.openNus();
   link.feedNus(Uint8Array.of(PACKET_CONTACT_END));
-  const contact = nusContactPacket([1, 2, 3, 4, 5, 6], 'Test BBS');
+  const contact = nusContactPacket([1, 2, 3, 4, 5, 6], 'Test ZBBS');
   contact[33] = 1;
   contact[0] = 0x8a;
   link.feedNus(contact);
@@ -420,7 +420,7 @@ test('live NUS adverts only show a room or BBS after the Companion confirms the 
   expect(link.getContacts()).toEqual([]);
   contact[0] = PACKET_CONTACT;
   link.feedNus(contact);
-  expect(link.getContacts()[0]?.name).toBe('Test BBS');
+  expect(link.getContacts()[0]?.name).toBe('Test ZBBS');
   const room = nusContactPacket([6, 5, 4, 3, 2, 1], 'Club');
   room[33] = 3;
   room[0] = 0x8a;

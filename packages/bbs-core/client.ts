@@ -716,7 +716,13 @@ export class BbsClient {
           finish();
           resolve(line.trim());
         });
-        const offRefused = transport.onSendRefused?.((line) => { if (line === command) failed(); });
+        const offRefused = transport.onSendRefused?.((line, error) => {
+          if (line !== command || settled) return;
+          if (probe) return failed();
+          // Refused by the Companion: nothing went on air, so no deletion is in doubt.
+          finish();
+          reject(error);
+        });
         this.abortSysOp = failed;
         const timer = setTimeout(failed, this.timeoutMs);
         Promise.resolve().then(() => sendLine ? sendLine(command) : transport.sendLine(command)).catch(failed);

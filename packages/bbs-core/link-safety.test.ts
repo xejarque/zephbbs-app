@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from 'bun:test';
+import { afterEach, describe, expect, jest, test, setSystemTime } from 'bun:test';
 import { PACKET_DEVICE_TIME } from './companion-channels.ts';
 import { BbsClient } from './client.ts';
 import { GattBbsTransport } from './gatt-bbs-transport.ts';
@@ -179,6 +179,23 @@ describe('what fits in a message', () => {
     await flush();
     link.feed([MODEM_EVT_SEND_ACK, 1]);
     expect(await second).toBeInstanceOf(BbsSendRefusedError);
+  });
+
+  test('a line whose notice and answer were both lost does not take a later refusal', async () => {
+    const { link } = await dialled();
+    const refused: string[] = [];
+    link.onSendRefused((line) => refused.push(line));
+    const start = Date.now();
+    try {
+      setSystemTime(new Date(start));
+      await link.sendLine('@B1:PING:1');
+      setSystemTime(new Date(start + 20_000));
+      await link.sendLine('@B1:PING:2');
+      link.feed([MODEM_EVT_SEND_ACK, 1]);
+      expect(refused).toEqual(['@B1:PING:2']);
+    } finally {
+      setSystemTime();
+    }
   });
 });
 

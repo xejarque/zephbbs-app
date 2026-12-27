@@ -34,6 +34,7 @@ describe('explain()', () => {
 
   test('only an answer from the BBS is a refusal', () => {
     expect(isRefusal(new Error('LIST failed: BANNED'))).toBe(true);
+    expect(isRefusal(new Error('LIST failed: RATE_LIMIT'))).toBe(false);
     expect(isRefusal(new Error('Timeout waiting for LIST (seq=3)'))).toBe(false);
   });
 });

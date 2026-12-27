@@ -112,7 +112,7 @@ for (const gate of ['request queue', 'GATT write queue', 'same contact', 'expect
     const pending: Promise<unknown>[] = [];
     try {
       const connected = await later({ op: 'ble_connect' });
-      const name = new TextEncoder().encode('Test BBS');
+      const name = new TextEncoder().encode('Test ZBBS');
       emit(Uint8Array.of(0x81, 1, 1, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 1, name.length, ...name));
       const unselected = await later({ op: 'ble_status' });
       expect(unselected.contacts.length).toBe(1);
@@ -228,7 +228,7 @@ test('joins the PART frames of a long reply, in any order and only from the BBS'
   const { later } = await loadBridge(dev, [dev]);
   try {
     await later({ op: 'ble_connect' });
-    const name = new TextEncoder().encode('Test BBS');
+    const name = new TextEncoder().encode('Test ZBBS');
     emit(Uint8Array.of(0x81, 1, 1, ...bbs, 1, name.length, ...name));
     const status = await later({ op: 'ble_select_contact', pkHex: '123456789abc' });
     expect((await later({ op: 'ble_status' })).multipart).toBe(true);

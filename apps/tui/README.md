@@ -17,7 +17,7 @@ malla [MeshCore](https://meshcore.co.uk), sin Internet.
 │ 1 Tablones                       │                                                         │
   2 Boletines                      │                                                         │ ╭─ Companion · Malla local · RX ────╮
   3 Correo                         │                                                         │ │ Contactos conocidos · 7           │
-  4 Novedades                      │                                                         │ │ V43-Repeater BBS  directo         │
+  4 Novedades                      │                                                         │ │ V43-Repeater ZBBS  directo        │
  Companion                         │                                                         │ │ Canales LoRa  ·  2 nuevos         │
   5 Radio                          │                                                         │ │ #montaña  EA3MNT: Probando la co… │
  Herramientas                      │                                                         │ │ Public  EA3ZEP: 73 desde el repe… │
@@ -85,9 +85,10 @@ mc.bbs.enable on
 advert
 ```
 
-> El selector reconoce tanto `ZBBS` como el sufijo `BBS` del firmware, incluidas las BBS privadas y de solo lectura.
+> El selector muestra los contactos cuyo nombre contiene `ZBBS`, incluidas las BBS privadas y de solo lectura y las
+> alcanzadas por Meshtastic `(MT)`. Un repetidor con firmware anterior (sufijo `BBS`) no aparece hasta actualizarlo.
 
-La BBS aparece como un contacto propio, `<nombre del repetidor> BBS`. Los administradores del repetidor
+La BBS aparece como un contacto propio, `<nombre del repetidor> ZBBS`. Los administradores del repetidor
 son también SysOp de la BBS.
 
 En Malla, `:mc` muestra vecinos MeshCore y `:mt` consulta las páginas de vecinos Meshtastic del repetidor. Para Meshtastic inicia sesión de administrador con `l`. Elige primero tu repetidor en Nodo.
