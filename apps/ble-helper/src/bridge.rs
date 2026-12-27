@@ -539,6 +539,8 @@ impl Bridge {
             After::Nothing => {}
             After::Handshake => {
                 self.connected = true;
+                // La sincronización dispone de su plazo entero desde aquí, no desde antes del PIN.
+                self.sync_alive = true;
                 self.signal();
                 if let Some(asked) = self.connect_asked.take() {
                     self.out.push(Out::Reply(asked, self.snapshot()));
