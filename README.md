@@ -246,4 +246,4 @@ El enlace inicial en **Arc en macOS** se observó con un T1K en modo BLE NUS y u
 
 - [ ] Para dar por probadas las apps de macOS, Linux y Windows, conectar cada una a una radio real.
 
-La `v0.2.0-beta.1` está publicada como preliminar con estos puntos abiertos, y sus notas lo dicen. No publicar una versión estable ni dar por probada una plataforma hasta cerrar los suyos.
+La `v0.2.0-beta.2` está publicada como preliminar con estos puntos abiertos, y sus notas lo dicen. No publicar una versión estable ni dar por probada una plataforma hasta cerrar los suyos.
