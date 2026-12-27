@@ -76,7 +76,7 @@ function meshFor({ transport }: BbsClient): Mesh {
       bbsName: () => transport.getContacts().find((c) => c.pkHex === transport.getTargetContact())?.name ?? '',
     };
   }
-  return { link: new MockRepeaterLink({ latencyMs: 120 }), contacts: mockContacts, bbsName: () => 'V43-Repeater BBS' };
+  return { link: new MockRepeaterLink({ latencyMs: 120 }), contacts: mockContacts, bbsName: () => 'V43-Repeater ZBBS' };
 }
 
 /** Each BBS keeps its own saved copies. */

@@ -339,14 +339,14 @@ const sources: Sources = {
     const selectedContactPk = liveSelected ? String(isBle ? bleSnap.selectedContactPk ?? '' : '') : 'b0b0b0b0b001';
     const selectedContactName = liveSelected
       ? String(isBle ? bleSnap.selectedContactName ?? '' : '')
-      : 'V43-Repeater-BBS (Demo)';
+      : 'V43-Repeater ZBBS (Demo)';
     const inboxSession = mailSessionKey(selectedContactPk);
     const demoMail = !liveSelected && demoMode === 'mail';
     const hasBleTarget = isBle && selectedContactPk.length > 0;
     const syncProgressText = String(bleSnap.syncProgressText ?? '');
     const contacts = isBle
       ? (bleSnap.contacts ?? []).map((c) => ({ pkHex: String(c.pkHex), name: String(c.name) }))
-      : liveDisconnected ? [] : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater-BBS (Demo)' }];
+      : liveDisconnected ? [] : [{ pkHex: 'b0b0b0b0b001', name: 'V43-Repeater ZBBS (Demo)' }];
     const bleLabel = `BLE (${bleSnap.mode || 'modem'})`;
 
     if (liveDisconnected) {

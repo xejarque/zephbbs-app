@@ -82,7 +82,7 @@ function readLe32(u8, off) {
 }
 
 function isBbsContact(c) {
-  return c?.type !== 2 && !/\(MT\)\s*$/i.test(c?.name || '') && /\bZ?BBS\b/i.test(c?.name || '');
+  return c?.type !== 2 && /zbbs/i.test(c?.name || '');
 }
 
 function cacheKey(keyHex) {

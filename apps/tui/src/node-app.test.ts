@@ -12,7 +12,7 @@ import { meshTree } from './node-views.ts';
 import { initSettings } from './settings.ts';
 import { THEME_NAMES, type ThemeName, applyTheme } from './theme.ts';
 
-const mesh = () => ({ link: new MockRepeaterLink(), contacts: mockContacts, bbsName: () => 'V43-Repeater BBS' });
+const mesh = () => ({ link: new MockRepeaterLink(), contacts: mockContacts, bbsName: () => 'V43-Repeater ZBBS' });
 
 interface Viewport {
   width?: number;

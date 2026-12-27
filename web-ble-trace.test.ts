@@ -91,7 +91,7 @@ for (const { event, opcode, header, status, noise } of [
         advert[0] = 0x8a;
         advert.set(fakeKey, 1);
         advert[33] = 1;
-        advert.set(encode('Test BBS'), 100);
+        advert.set(encode('Test ZBBS'), 100);
         emit(advert);
         await Bun.sleep(0);
         expect(writes.some(packet => packet[0] === 0x1e && packet.length === 33)).toBe(true);
@@ -99,7 +99,7 @@ for (const { event, opcode, header, status, noise } of [
         advert[0] = 3;
         emit(advert);
         const discovered = await later({ op: 'ble_status' });
-        expect(discovered.contacts[0].name).toBe('Test BBS');
+        expect(discovered.contacts[0].name).toBe('Test ZBBS');
         expect(discovered.selectedContactPk).toBe('');
         safe.push('RX SELF (1B)', 'RX CONTACTS_END (0)', 'RX 0x83 MSG_WAIT', 'TX SYNC_NEXT');
       }

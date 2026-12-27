@@ -164,16 +164,9 @@ fn contact_name(bytes: &[u8]) -> String {
     text(&field[..end])
 }
 
-/// «BBS» o «ZBBS» como palabra suelta.
+/// Las BBS de ZephtaCore se llaman «<repetidor> ZBBS», por MeshCore y por Meshtastic «(MT)».
 pub fn is_bbs(name: &str) -> bool {
-    let word = |c: &char| c.is_alphanumeric() || *c == '_';
-    let chars: Vec<char> = name.to_lowercase().chars().collect();
-    (0..chars.len().saturating_sub(2)).any(|i| {
-        let start = if i > 0 && chars[i - 1] == 'z' { i - 1 } else { i };
-        chars[i..i + 3] == ['b', 'b', 's']
-            && (start == 0 || !word(&chars[start - 1]))
-            && !chars.get(i + 3).is_some_and(|c| word(c))
-    })
+    name.to_lowercase().contains("zbbs")
 }
 
 fn contact_key(raw: &str) -> Option<String> {
@@ -1112,11 +1105,11 @@ mod tests {
     }
 
     #[test]
-    fn bbs_es_una_palabra() {
-        for name in ["BBS", "Mi ZBBS", "V43-Repeater-BBS (x)", "bbs norte"] {
+    fn solo_los_nombres_con_zbbs_son_bbs() {
+        for name in ["ZBBS", "Mi ZBBS", "V43-Repeater ZBBS [RO]", "zbbs norte", "Casa ZBBS (MT)"] {
             assert!(is_bbs(name), "{name}");
         }
-        for name in ["BBSX", "ABBS", "bb", "Mi_BBS", "AZBBS"] {
+        for name in ["BBS", "Casa BBS", "V43-Repeater-BBS (x)", "Casa BBS (MT)", "bb"] {
             assert!(!is_bbs(name), "{name}");
         }
     }

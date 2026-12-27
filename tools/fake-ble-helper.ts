@@ -5,7 +5,7 @@ import { MockTransport } from '../packages/bbs-core/index.ts';
 
 const bbs = new MockTransport();
 await bbs.connect();
-const contacts = [{ pkHex: 'aabbccddeeff', name: 'BBS de pruebas' }, { pkHex: '112233445566', name: 'Vecino' }];
+const contacts = [{ pkHex: 'aabbccddeeff', name: 'ZBBS de pruebas' }, { pkHex: '112233445566', name: 'Vecino' }];
 let state: 'idle' | 'picking' | 'linked' = 'idle';
 let connecting = 0;
 let selected = '';

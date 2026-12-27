@@ -454,7 +454,7 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     } else if (code === PUSH_NEW_ADVERT && u8.length >= 132 && !this.syncingContacts) {
       // NEW_ADVERT can describe a contact rejected by the Companion's auto-add policy.
       const c = this.decodeNusContact(u8);
-      if (c.type === 3 || (c.type === 1 && /\bZ?BBS\b/i.test(c.name))) {
+      if (c.type === 3 || (c.type === 1 && /zbbs/i.test(c.name))) {
         void this.sendFrame(Uint8Array.of(CMD_GET_CONTACT_BY_KEY, ...u8.subarray(1, 33))).catch(() => {});
       }
     } else if (code === PACKET_CONTACT && u8.length >= 132) {

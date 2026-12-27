@@ -20,7 +20,9 @@ En Linux y Windows, empareja antes el Companion en los ajustes de Bluetooth del 
 
 ## Estado de desarrollo
 
-La app usa las BBS anunciadas como `ZBBS` o con el sufijo `BBS`, incluido el acceso privado.
+La app usa los contactos cuyo nombre contiene `ZBBS`, el sufijo que ZephtaCore pone a sus BBS, incluido el acceso privado.
+También la BBS alcanzada por Meshtastic, que un Companion ZephtaCore muestra con `(MT)`. Un repetidor con firmware
+anterior (sufijo `BBS`) deja de aparecer hasta que se actualice.
 En todas las plataformas, conecta el Companion y elige una BBS aunque solo haya
 una. La lista de contactos puede guardarse en caché, la elección no se restaura.
 Usa «Cambiar BBS» en la cabecera o `:bbs` en la terminal. Con NUS, cuando
