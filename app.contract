@@ -561,6 +561,14 @@ shape BbsStatus
   loginGate: bool
   loginAuthenticated: bool
 
+shape LostSend
+  id: string
+  bbs: string
+  mail: bool
+  target: string
+  body: string
+  error: string
+
 shape OpReply
   ok: bool
   error: string
@@ -979,6 +987,15 @@ component App
   state mailPageRevision = 0
   state draftMessage = ""
   state postError = ""
+  // What was sent, and what failed after its screen was left: kept until it is taken back.
+  state sentTarget = ""
+  state sentText = ""
+  state sentBbs = ""
+  state sentMailTo = ""
+  state sentMailBody = ""
+  state sentMailBbs = ""
+  state lostSends = []
+  state lostCount = 0
 
   state mailTo = ""
   state mailBody = ""
@@ -1073,6 +1090,9 @@ component App
   derive doorErrMsg = match doorPlayed { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive deletedMailOk = match deletedMail { case some(r) => r.ok, case none => false }
   derive deletedMediaOk = match deletedMedia { case some(r) => r.ok, case none => false }
+  // A text kept from a failed send is only offered in the BBS it was written for.
+  derive lostPosts = lostSends.filter(s => s.bbs == status.selectedContactPk and not s.mail)
+  derive lostMails = lostSends.filter(s => s.bbs == status.selectedContactPk and s.mail)
   derive postErrMsg = match sentPost { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive mailErrMsg = match sentMail { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive moveErrMsg = match moveSent { case some(r) => r.ok ? "" : r.error, case none => "" }
@@ -1411,23 +1431,36 @@ component App
     postRoute = ""
     nav = push(nav, path("compose", boardId))
 
+  action recoverPost(id: string, boardId: string, value: string, error: string)
+    draftMessage = value
+    postError = error
+    lostSends = lostSends.filter(s => s.id != id)
+    if top(nav).name != "compose"
+      postRoute = ""
+      nav = push(nav, path("compose", boardId))
+
   action editMessage(v: string)
     draftMessage = v
 
   action submitPost(boardId: string)
     if draftMessage.trim() != "" and not pending(sentPost)
       postRoute = `${top(nav).id}`
+      sentText = draftMessage.trim()
+      sentTarget = boardId
+      sentBbs = status.selectedContactPk
       send sentPost = postToBoard(boardId, draftMessage.trim())
 
   action afterPost
     // Another compose opened since leaves postRoute empty: its draft is not this result's.
-    if postRoute != ""
+    if postRoute != "" and `${top(nav).id}` == postRoute
       postError = postErrMsg
       if postErrMsg == ""
-        if `${top(nav).id}` == postRoute
-          nav = back(nav)
-        else
-          draftMessage = ""
+        nav = back(nav)
+    else if postErrMsg != ""
+      lostSends = lostSends.concat([LostSend(id=`${lostCount}`, bbs=sentBbs, mail=false, target=sentTarget, body=sentText, error=postErrMsg)])
+      lostCount = lostCount + 1
+    else if postRoute != ""
+      draftMessage = ""
 
   action pageMail(page: number)
     if top(nav).name == "mail" and not pending(mailList) and not pending(status) and page >= 1 and page <= mailList.totalPages
@@ -1449,6 +1482,15 @@ component App
     mailRoute = ""
     nav = push(nav, "/mail-compose")
 
+  action recoverMail(id: string, to: string, value: string, error: string)
+    mailTo = to
+    mailBody = value
+    mailError = error
+    lostSends = lostSends.filter(s => s.id != id)
+    if top(nav).name != "mailCompose"
+      mailRoute = ""
+      nav = push(nav, "/mail-compose")
+
   action pickMailRecipient(handle: string)
     mailTo = handle
     mailError = ""
@@ -1462,16 +1504,21 @@ component App
   action submitMail
     if mailTo.trim() != "" and mailBody.trim() != "" and utf8Bytes(mailBody.trim()) <= mailLimit(mailTo) and not pending(sentMail)
       mailRoute = `${top(nav).id}`
+      sentMailTo = mailTo.trim()
+      sentMailBody = mailBody.trim()
+      sentMailBbs = status.selectedContactPk
       send sentMail = sendMailMsg(mailTo.trim(), mailBody.trim())
 
   action afterMailSend
-    if mailRoute != ""
+    if mailRoute != "" and `${top(nav).id}` == mailRoute
       mailError = mailErrMsg
       if mailErrMsg == ""
-        if `${top(nav).id}` == mailRoute
-          nav = back(nav)
-        else
-          mailBody = ""
+        nav = back(nav)
+    else if mailErrMsg != ""
+      lostSends = lostSends.concat([LostSend(id=`${lostCount}`, bbs=sentMailBbs, mail=true, target=sentMailTo, body=sentMailBody, error=mailErrMsg)])
+      lostCount = lostCount + 1
+    else if mailRoute != ""
+      mailBody = ""
 
   action removeMail(id: string)
     confirmKey = ""
@@ -2125,6 +2172,10 @@ component App
                     column class=Body
                       if postDeleteNotice != ""
                         text postDeleteNotice role="status" color="bbs.ok" testId="post-delete-success"
+                      for s in lostPosts.filter(x => x.target == e.params.id) key=s.id
+                        text `No se confirmó tu mensaje «${s.body}». ${s.error}` role="alert" color="bbs.err" testId=`post-lost-${s.id}`
+                        button appearance="none" press=recoverPost(s.id, s.target, s.body, s.error) class=Btn testId=`post-lost-take-${s.id}`
+                          text "Recuperar el texto"
                       if pending(posts)
                         Busy(label="Cargando los mensajes del tablón por LoRa…")
                       else if e.params.id != posts.boardId or posts.entries.length == 0
@@ -2195,6 +2246,10 @@ component App
                         column gap="12px" padding="4px 10px 10px 10px"
                           textarea appearance="none" value=draftMessage input=editMessage placeholder="Escribe para el tablón…" aria-label="Mensaje" rows=5 autofocus=true class=Field testId="compose-input"
                           ByteCount(used=utf8Bytes(draftMessage.trim()), limit=128)
+                          for s in lostPosts.filter(x => x.target == e.params.id) key=s.id
+                            text `No se confirmó tu mensaje anterior: «${s.body}». ${s.error}` role="alert" color="bbs.err" testId=`compose-lost-${s.id}`
+                            button appearance="none" press=recoverPost(s.id, s.target, s.body, s.error) disabled=pending(sentPost) class=Btn testId=`compose-lost-take-${s.id}`
+                              text "Recuperar el texto"
                           if postError != ""
                             text postError role="alert" color="bbs.err" testId="compose-error"
                           if pending(sentPost)
@@ -2227,6 +2282,10 @@ component App
                   else
                     scroll id=`scroll-${e.id}` class=Scroll
                       column class=Body
+                        for s in lostMails key=s.id
+                          text `No se confirmó tu mensaje para ${s.target}. ${s.error}` role="alert" color="bbs.err" testId=`mail-lost-${s.id}`
+                          button appearance="none" press=recoverMail(s.id, s.target, s.body, s.error) class=Btn testId=`mail-lost-take-${s.id}`
+                            text "Recuperar el texto"
                         if pending(mailList) or pending(status) or pending(contactPicked) or pending(linkChanged)
                           Busy(label="Sincronizando el correo privado por LoRa…")
                         else if mailList.entries.length == 0
@@ -2299,6 +2358,10 @@ component App
                         column gap="12px" padding="4px 10px 10px 10px"
                           textarea appearance="none" value=mailBody input=editMailBody placeholder="Escribe tu mensaje privado…" aria-label="Texto del mensaje" rows=5 class=Field testId="mail-body-input"
                           ByteCount(used=utf8Bytes(mailBody.trim()), limit=mailLimit(mailTo))
+                          for s in lostMails key=s.id
+                            text `No se confirmó tu mensaje anterior para ${s.target}: «${s.body}». ${s.error}` role="alert" color="bbs.err" testId=`mail-compose-lost-${s.id}`
+                            button appearance="none" press=recoverMail(s.id, s.target, s.body, s.error) disabled=pending(sentMail) class=Btn testId=`mail-compose-lost-take-${s.id}`
+                              text "Recuperar el texto"
                           if mailError != ""
                             text mailError role="alert" color="bbs.err" testId="mail-compose-error"
                           if pending(sentMail)
