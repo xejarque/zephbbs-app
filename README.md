@@ -77,9 +77,15 @@ devuelve la ruta junto al ACK. El cliente no fuerza un flood si llegó el ACK
 y solo se perdió la respuesta. Una ruta válida puede seguir en uso aunque
 haya otra más corta.
 
+Por NUS, si no llega ni la confirmación de entrega ni la respuesta en el plazo
+que calcula el Companion (entre 4 y 20 s), la misma trama se retransmite, tres
+envíos como mucho. Lleva la misma hora, así que la BBS solo la confirma y no
+vuelve a ejecutar la orden. Por el módem BBS el cliente no retransmite; solo
+espera la respuesta al menos 45 s.
+
 Las publicaciones, envíos de correo, contraseñas, movimientos y borrados
-no se repiten automáticamente. Si falta la confirmación, comprueba el estado
-del tablón, buzón o partida antes de repetir la operación.
+no se repiten automáticamente como órdenes nuevas. Si falta la respuesta,
+comprueba el estado del tablón, buzón o partida antes de repetir la operación.
 
 ## Arquitectura en dos capas
 

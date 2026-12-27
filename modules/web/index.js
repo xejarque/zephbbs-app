@@ -22,12 +22,17 @@ const MODEM_EVT_SELF_INFO = 0x84;
 const CMD_APP_START = 0x01;
 const CMD_SEND_TXT_MSG = 0x02;
 const CMD_GET_CONTACTS = 0x04;
+const CMD_GET_DEVICE_TIME = 0x05;
 const CMD_SEND_SELF_ADVERT = 0x07;
 const CMD_SYNC_NEXT_MSG = 0x0a;
 const PACKET_CONTACT_START = 0x02;
 const PACKET_CONTACT = 0x03;
 const PACKET_CONTACT_END = 0x04;
 const PACKET_SELF_INFO = 0x05;
+const PACKET_ERROR = 0x01;
+const PACKET_SENT = 0x06;
+const PACKET_DEVICE_TIME = 0x09;
+const PUSH_SEND_CONFIRMED = 0x82;
 const PACKET_CONTACT_MSG_V2 = 0x07;
 const PACKET_CHANNEL_MSG_V2 = 0x08;
 const PACKET_NO_MORE_MSGS = 0x0a;
@@ -51,6 +56,13 @@ let connectAttempt = 0;
 const WRITE_MS = 8000;
 const PAIRING_MS = 60000;
 const SYNC_MS = 40000;
+// A BBS line over NUS goes on air three times at most, waiting what the Companion estimates.
+const MAX_SENDS = 3;
+const RETRY_MIN_MS = 4000;
+const RETRY_MAX_MS = 20000;
+const RETRY_MARGIN_MS = 5000;
+// A delivered line: the BBS may still have to resend a lost reply.
+const CONFIRMED_WAIT_MS = 30000;
 let handshaking = false;
 let syncTimer;
 
@@ -255,6 +267,41 @@ function collectPart(waiter, position, text) {
   return Array.from({ length: count }, (_, i) => waiter.parts.get(i + 1));
 }
 
+// No more retransmissions of this line.
+function stopResending(waiter) {
+  waiter.done = true;
+  clearTimeout(waiter.retryTimer);
+}
+
+function forgetWaiter(seqKey, waiter) {
+  bleState.pendingSeq.delete(seqKey);
+  clearTimeout(waiter.timer);
+  stopResending(waiter);
+}
+
+// The Companion's answer to the line in flight: what to expect as acknowledgement, and for how long.
+function lineSent(waiter, u8) {
+  waiter.awaitingSent = false;
+  pushTrace(`RX 0x${u8[0].toString(16).padStart(2, '0')} (${u8.length}B)`);
+  if (u8[0] !== PACKET_SENT || u8.length < 10) return;
+  waiter.acks.add(readLe32(u8, 2));
+  if (waiter.done || waiter.sends >= MAX_SENDS) return;
+  const wait = Math.min(RETRY_MAX_MS, Math.max(RETRY_MIN_MS, readLe32(u8, 6)));
+  waiter.restart(wait + RETRY_MARGIN_MS);
+  clearTimeout(waiter.retryTimer);
+  waiter.retryTimer = setTimeout(waiter.resend, wait);
+}
+
+function confirmDelivery(ack) {
+  for (const waiter of bleState.pendingSeq.values()) {
+    if (waiter.confirmed || !waiter.acks.has(ack)) continue;
+    waiter.confirmed = true;
+    stopResending(waiter);
+    waiter.timeoutMs = Math.max(waiter.timeoutMs, CONFIRMED_WAIT_MS);
+    waiter.restart();
+  }
+}
+
 function deliverLine(rawText, sender) {
   if (!rawText) return;
   const idx = rawText.indexOf('@B1:');
@@ -267,8 +314,7 @@ function deliverLine(rawText, sender) {
       'Post failed (invalid board or full).', 'Error al publicar (tablero lleno o invalido).'].includes(reply));
   if (waiterText?.replyFrom === sender && waiterText?.armed && matches &&
       bleState.selectedContactPk === sender) {
-    bleState.pendingSeq.delete(textKey);
-    clearTimeout(waiterText.timer);
+    forgetWaiter(textKey, waiterText);
     waiterText.resolve([reply]);
     return;
   }
@@ -279,10 +325,10 @@ function deliverLine(rawText, sender) {
   const seqKey = String(parts[2] ?? '');
   const waiter = bleState.pendingSeq.get(seqKey);
   if (waiter?.armed && waiter.contactPk === sender && !waiter.replyFrom) {
+    stopResending(waiter);
     const lines = parts[1] === 'PART' ? collectPart(waiter, parts[3], text) : [text];
     if (!lines) return;
-    bleState.pendingSeq.delete(seqKey);
-    clearTimeout(waiter.timer);
+    forgetWaiter(seqKey, waiter);
     waiter.resolve(lines);
   }
 }
@@ -291,8 +337,7 @@ function deliverLine(rawText, sender) {
 function refuseLine(status) {
   for (const [seqKey, waiter] of bleState.pendingSeq) {
     if (!waiter.armed) continue;
-    bleState.pendingSeq.delete(seqKey);
-    clearTimeout(waiter.timer);
+    forgetWaiter(seqKey, waiter);
     waiter.reject(new Error(
       status === 1 ? 'El Companion no tiene ese contacto BBS. Actualiza los contactos y vuelve a elegirlo.'
         : status === 2 ? 'El Companion no pudo enviar el mensaje por LoRa.'
@@ -352,6 +397,19 @@ function handleNusPacket(u8) {
   if (!u8 || u8.length === 0) return;
   const code = u8[0];
   const kind = code === 7 ? u8[8] : code === 16 ? u8[11] : 0;
+  // The time fences each line: what answers an earlier write comes before it, the line's answer after.
+  if (code === PACKET_DEVICE_TIME) {
+    for (const waiter of bleState.pendingSeq.values()) waiter.fenced = true;
+    return;
+  }
+  if (code === PACKET_SENT || code === PACKET_ERROR) {
+    const waiter = [...bleState.pendingSeq.values()].find((w) => w.awaitingSent && w.fenced);
+    if (waiter) {
+      lineSent(waiter, u8);
+      return;
+    }
+  }
+  if (code === PUSH_SEND_CONFIRMED && u8.length >= 5) confirmDelivery(readLe32(u8, 1));
   if (radioActive && ([1, 6, 0x85, 0x86, 0x8c].includes(code) || kind === 1 || kind === 2)) {
     if (radioFrames.length >= 100) radioFrames.shift();
     radioFrames.push(bytesToHex(u8));
@@ -489,6 +547,7 @@ function cleanupDisconnect() {
   gattWriteChain = Promise.resolve();
   for (const [, waiter] of bleState.pendingSeq) {
     clearTimeout(waiter.timer);
+    stopResending(waiter);
     waiter.reject(linkLost());
   }
   bleState.pendingSeq.clear();
@@ -660,17 +719,22 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
     throw new Error('Comando de borrado inválido.');
   }
   const seqKey = String(seq);
+  let current;
   const replyPromise = new Promise((resolve, reject) => {
     const waiter = {
       resolve, reject, contactPk, replyFrom: seq <= 0 ? contactPk : null, armed: false,
-      restart() {
+      timeoutMs,
+      // Only NUS uses these: the line's attempts and their acknowledgements.
+      sends: 1, acks: new Set(), confirmed: false, done: false, fenced: false, awaitingSent: false,
+      restart(atLeastMs = 0) {
         clearTimeout(waiter.timer);
         waiter.timer = setTimeout(() => {
-          bleState.pendingSeq.delete(seqKey);
+          forgetWaiter(seqKey, waiter);
           reject(new Error(`El Companion no respondió a tiempo (secuencia ${seqKey}).`));
-        }, timeoutMs);
+        }, Math.max(waiter.timeoutMs, atLeastMs));
       },
     };
+    current = waiter;
     waiter.restart();
     bleState.pendingSeq.set(seqKey, waiter);
   });
@@ -687,9 +751,10 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
     const beforeWrite = () => {
       checkLink();
       checkContact(contactPk);
-      const waiter = bleState.pendingSeq.get(seqKey);
-      if (!waiter) throw new Error('La solicitud BBS venció antes del envío.');
-      waiter.armed = true;
+      if (bleState.pendingSeq.get(seqKey) !== current || (current.sends > 1 && current.done)) {
+        throw new Error('La solicitud BBS venció antes del envío.');
+      }
+      current.armed = true;
       pushTrace(`TX ${seq <= 0 ? "SysOp" : "B1"} (${tlen}B)`);
     };
 
@@ -713,14 +778,25 @@ async function sendAndWaitOnce(line, seq, timeoutMs, connection, contactPk) {
       frame[6] = (ts >> 24) & 0xff;
       frame.set(pk.subarray(0, 6), 7);
       frame.set(txtBytes, 13);
-      await send(frame);
+      // Every attempt keeps the timestamp: the BBS acknowledges a retry without running it again.
+      const transmit = (write) => {
+        frame[2] = current.sends - 1;
+        current.fenced = false;
+        current.awaitingSent = true;
+        void writeGatt(Uint8Array.of(CMD_GET_DEVICE_TIME), checkLink).catch(() => {});
+        return write(frame.slice());
+      };
+      current.resend = () => {
+        if (current.done || connection !== connectionId || bleState.pendingSeq.get(seqKey) !== current) return;
+        current.sends++;
+        current.restart();
+        void transmit((bytes) => writeGatt(bytes, beforeWrite)).catch(() => {});
+      };
+      await transmit(send);
     }
   } catch (err) {
     const pending = connection === connectionId && bleState.pendingSeq.get(seqKey);
-    if (pending) {
-      clearTimeout(pending.timer);
-      bleState.pendingSeq.delete(seqKey);
-    }
+    if (pending) forgetWaiter(seqKey, pending);
     throw err;
   }
 
@@ -868,6 +944,9 @@ export async function later(request) {
 
     case 'ble_select_contact':
       bleState.selectedContactPk = String(request?.pkHex ?? '');
+      for (const waiter of bleState.pendingSeq.values()) {
+        if (waiter.contactPk !== bleState.selectedContactPk) stopResending(waiter);
+      }
       notifyChanged('ble');
       notifyChanged('ble-ready');
       return snapshotStatus();

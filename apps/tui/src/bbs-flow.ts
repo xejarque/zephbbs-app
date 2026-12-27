@@ -10,6 +10,8 @@ import { keepPlaying, play } from './sound.ts';
 const CONTACTS_WAIT_MS = 20000;
 const POLL_MS = 200;
 const DIAL_TIMEOUT_MS = 30000;
+/** The modem retransmits a lost message by itself, which takes longer. */
+const MODEM_DIAL_TIMEOUT_MS = 45000;
 const CONNECTED_PAUSE_MS = 1300;
 const DIAL_TONES_MS = 900;
 const HANDSHAKE_EVERY_MS = 2600;
@@ -70,7 +72,7 @@ function dialBbs(link: GattBbsTransport, { bbs, settleMs, timeoutMs }: Call): { 
 
 /** Shows the call to one BBS until it answers (true) or the user goes back to the list (false). */
 async function callBbs(screen: FullScreen, link: GattBbsTransport, contact: ModemContact, options: SelectOptions): Promise<boolean> {
-  const { dialTimeoutMs = DIAL_TIMEOUT_MS, connectedPauseMs = CONNECTED_PAUSE_MS } = options;
+  const { dialTimeoutMs = link.mode === 'ble-modem' ? MODEM_DIAL_TIMEOUT_MS : DIAL_TIMEOUT_MS, connectedPauseMs = CONNECTED_PAUSE_MS } = options;
   const direct = contact.pathLen === 0;
   const settleMs = options.advertSettleMs ?? (direct ? ADVERT_SETTLE_MS.direct : ADVERT_SETTLE_MS.routed);
   for (;;) {

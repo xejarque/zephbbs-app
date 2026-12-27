@@ -26,6 +26,7 @@ import {
   encodeModemSendDm,
   hexToBytes,
   isSysOpReply,
+  SYSOP_ROLE_PROBE,
   utf8Decode,
   utf8Encode,
 } from './protocol.ts';
@@ -62,7 +63,30 @@ const CONTACT_SYNC_IDLE_MS = 10000;
 const CLIENT_PROTOCOL_VERSION = 3;
 /** How long the modem may take to accept or refuse a line; it is a local Bluetooth round trip. */
 const SEND_ACK_MS = 8000;
+/** MeshCore's push for a delivered message; the modem profile uses the same code for something else. */
+const PUSH_SEND_CONFIRMED = 0x82;
+/** A BBS line over NUS goes on air this many times at most, the retransmissions included. */
+const MAX_SENDS = 3;
+const RETRY_MIN_MS = 4000;
+const RETRY_MAX_MS = 20000;
+/** Kept on top of the wait for the next attempt, so whoever awaits the reply is still there. */
+const RETRY_MARGIN_MS = 5000;
+/** A delivered line: the BBS may still have to resend a lost reply. */
+const CONFIRMED_WAIT_MS = 30000;
 type WriteQueue = ReturnType<typeof serializeWrites>;
+
+/** A BBS line awaiting its delivery or its reply. */
+interface BbsLine {
+  line: string;
+  frame: Uint8Array;
+  attempt: number;
+  /** One expected acknowledgement per attempt; any of them confirms the delivery. */
+  acks: Set<number>;
+  confirmed: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Stops holding the write queue for the Companion's SENT. */
+  release?: () => void;
+}
 
 /**
  * Platform-independent half of a BLE Companion link.
@@ -94,6 +118,8 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
   private refusalListeners = new Set<(line: string, error: BbsSendRefusedError) => void>();
   /** Lines the modem has yet to accept or refuse, in the order it got them. */
   private unacknowledged: { line: string; at: number }[] = [];
+  private stillSendingListeners = new Set<(line: string, atLeastMs: number) => void>();
+  private inFlight = new Map<string, BbsLine>();
   private contactSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private nusWrites: WriteQueue | null = null;
   private consumeNusReply?: (frame: Uint8Array) => boolean;
@@ -133,6 +159,7 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
   }
 
   setTargetContact(pkHex: string): void {
+    this.cancelLines();
     this.requestSession = {};
     this.targetPkHex = pkHex;
   }
@@ -166,6 +193,19 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
   onSendRefused(cb: (line: string, error: BbsSendRefusedError) => void): () => void {
     this.refusalListeners.add(cb);
     return () => this.refusalListeners.delete(cb);
+  }
+
+  onStillSending(cb: (line: string, atLeastMs: number) => void): () => void {
+    this.stillSendingListeners.add(cb);
+    return () => this.stillSendingListeners.delete(cb);
+  }
+
+  cancelLine(line: string): void {
+    const sent = this.inFlight.get(line);
+    if (!sent) return;
+    this.inFlight.delete(line);
+    clearTimeout(sent.timer);
+    sent.release?.();
   }
 
   async listChannels(): Promise<CompanionChannel[]> {
@@ -312,7 +352,84 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
       }
       return;
     }
+    if (line.startsWith('@B1:') || line.startsWith('/sys ')) return this.sendBbsLine(line);
     await this.writer(this.encodeNusTextMessage(line));
+  }
+
+  private sendBbsLine(line: string): Promise<void> {
+    this.cancelLine(line);
+    const sent: BbsLine = { line, frame: this.encodeNusTextMessage(line), attempt: 0, acks: new Set(), confirmed: false };
+    this.inFlight.set(line, sent);
+    return this.transmit(sent).catch((error: unknown) => {
+      if (this.inFlight.get(line) === sent) this.cancelLine(line);
+      throw error;
+    });
+  }
+
+  /** Resolves once written; the write queue stays held until the Companion says what it did with the line. */
+  private transmit(sent: BbsLine): Promise<void> {
+    return new Promise((written, failed) => {
+      this.channelCommand(this.channelQueue(), async (write) => {
+        const current = () => this.inFlight.get(sent.line) === sent;
+        // A retransmission nobody waits for any more stays off the air.
+        if (sent.attempt > 0 && !current()) return;
+        const frame = sent.frame.slice();
+        frame[2] = sent.attempt;
+        let writing: Promise<void> | undefined;
+        let fenced = false;
+        const reply = this.nusReply(() => {
+          writing = write(Uint8Array.of(CMD_GET_DEVICE_TIME)).then(() => write(frame));
+          writing.then(written, failed);
+          return writing;
+        }, frame, (response) => {
+          // Earlier writes are answered before the time is: what follows it is this line's.
+          if (response[0] === PACKET_DEVICE_TIME && response.length >= 5) fenced = true;
+          const mine = fenced && ((response[0] === FRAME.SENT && response.length >= 10) || response[0] === FRAME.ERR);
+          if (mine) this.lineSent(sent, response);
+          return mine;
+        });
+        if (current()) sent.release = this.cancelNusReply;
+        else this.cancelNusReply?.();
+        await reply.catch(() => undefined);
+        await writing;
+      }).then(written, failed);
+    });
+  }
+
+  private lineSent(sent: BbsLine, response: Uint8Array): void {
+    if (response[0] !== FRAME.SENT || this.inFlight.get(sent.line) !== sent) return;
+    const view = new DataView(response.buffer, response.byteOffset);
+    sent.acks.add(view.getUint32(2, true));
+    if (sent.confirmed || sent.attempt + 1 >= MAX_SENDS) return;
+    const wait = Math.min(RETRY_MAX_MS, Math.max(RETRY_MIN_MS, view.getUint32(6, true)));
+    clearTimeout(sent.timer);
+    sent.timer = setTimeout(() => this.retransmit(sent), wait);
+    this.keepWaiting(sent, wait + RETRY_MARGIN_MS);
+  }
+
+  /** Same timestamp, so the BBS only acknowledges it again if it already ran the command. */
+  private retransmit(sent: BbsLine): void {
+    if (this.inFlight.get(sent.line) !== sent || this.status !== 'connected') return;
+    sent.attempt++;
+    this.keepWaiting(sent, 0);
+    void this.transmit(sent).catch(() => undefined);
+  }
+
+  private confirmDelivery(ack: number): void {
+    for (const sent of this.inFlight.values()) {
+      if (sent.confirmed || !sent.acks.has(ack)) continue;
+      sent.confirmed = true;
+      clearTimeout(sent.timer);
+      this.keepWaiting(sent, CONFIRMED_WAIT_MS);
+    }
+  }
+
+  private keepWaiting(sent: BbsLine, atLeastMs: number): void {
+    for (const listener of [...this.stillSendingListeners]) listener(sent.line, atLeastMs);
+  }
+
+  private cancelLines(): void {
+    for (const line of [...this.inFlight.keys()]) this.cancelLine(line);
   }
 
   /**
@@ -364,6 +481,7 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
 
   /** The chosen contact stays: whoever links another Companion clears it with setTargetContact(''). */
   protected resetSession(): void {
+    this.cancelLines();
     clearTimeout(this.contactSyncTimer);
     this.unacknowledged = [];
     this.room = undefined;
@@ -385,6 +503,7 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
     this.requestSession = {};
     this.unacknowledged = [];
     clearTimeout(this.contactSyncTimer);
+    this.cancelLines();
     this.cancelNusReply?.();
     if (wasOpen) for (const listener of this.disconnectListeners) listener();
   }
@@ -472,6 +591,8 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
       const message = decodeChannelMessage(u8);
       if (message) for (const listener of [...this.channelListeners]) listener(message);
       this.drainNextMessage();
+    } else if (code === PUSH_SEND_CONFIRMED && u8.length >= 5) {
+      this.confirmDelivery(new DataView(u8.buffer, u8.byteOffset).getUint32(1, true));
     } else if (code === PUSH_MSG_WAITING || code === PACKET_CHANNEL_DATA) {
       this.drainNextMessage();
     } else if (code === PACKET_CONTACT_MSG_V3 || code === PACKET_CONTACT_MSG_V2) {
@@ -561,6 +682,14 @@ export abstract class GattBbsTransport implements BbsTransport, FrameLink {
   private emitLine(line: string, fromPk: string): void {
     if (fromPk !== this.targetPkHex.toLowerCase().slice(0, 12) &&
         (line.startsWith('@B1:') || isSysOpReply(line, true) || isSysOpReply(line, false))) return;
+    // A reply ends the retransmissions of its line, even before the reply is whole.
+    const at = line.indexOf('@B1:');
+    const seq = at < 0 ? undefined : line.slice(at).split(':')[2];
+    for (const sent of [...this.inFlight.keys()]) {
+      if (sent.startsWith('@B1:') ? seq === sent.split(':')[2] : isSysOpReply(line, sent === SYSOP_ROLE_PROBE)) {
+        this.cancelLine(sent);
+      }
+    }
     for (const cb of this.lineListeners) cb(line);
   }
 

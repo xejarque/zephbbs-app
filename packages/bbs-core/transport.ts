@@ -65,6 +65,10 @@ export interface BbsTransport {
   onDisconnect?(cb: () => void): () => void;
   /** A line already written that the Companion then refused to transmit. */
   onSendRefused?(cb: (line: string, error: BbsSendRefusedError) => void): () => void;
+  /** A line still on its way: whoever awaits its reply waits again, at least `atLeastMs`. */
+  onStillSending?(cb: (line: string, atLeastMs: number) => void): () => void;
+  /** Nobody awaits the reply to this line any more: it is not retransmitted. */
+  cancelLine?(line: string): void;
 }
 
 interface MockPost {

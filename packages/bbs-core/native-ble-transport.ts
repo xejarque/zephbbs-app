@@ -15,7 +15,8 @@ export class NativeBleTransport implements BbsTransport {
   status: BbsTransportStatus = 'disconnected';
   private listeners = new Set<(line: string) => void>();
   private invoker: NativeBleInvoker | null = null;
-  private readonly timeoutMs: number;
+  /** How long the bridge waits for each reply. */
+  readonly timeoutMs: number;
 
   constructor(options: { timeoutMs?: number } = {}) {
     this.timeoutMs = options.timeoutMs ?? 12000;

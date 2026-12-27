@@ -301,8 +301,8 @@ function nextOnLink(transport: BbsTransport): number {
 interface PendingRequest {
   answer(res: B1Response): void;
   fail(error: Error): void;
-  /** Part of a long answer arrived: the rest gets the full waiting time again. */
-  keepWaiting(): void;
+  /** A part of a long answer arrived, or the line is still on its way: the full waiting time starts again. */
+  keepWaiting(atLeastMs?: number): void;
 }
 
 /**
@@ -371,6 +371,7 @@ export class BbsClient {
         transport.onLine((line) => this.receive(line)),
         transport.onDisconnect?.(() => this.abandonRequests()),
         transport.onSendRefused?.((line, error) => this.pending.get(Number(line.split(':')[2]))?.fail(error)),
+        transport.onStillSending?.((line, atLeastMs) => this.pending.get(Number(line.split(':')[2]))?.keepWaiting(atLeastMs)),
       ];
       this.unsub = () => { for (const off of offs) off?.(); };
     }
@@ -435,18 +436,20 @@ export class BbsClient {
     return new Promise<B1Response>((resolve, reject) => {
       let sent = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const { transport } = this;
       const forget = () => {
+        transport.cancelLine?.(line);
         clearTimeout(timer);
         this.pending.delete(seq);
         this.reassembler.drop(seq);
       };
-      const keepWaiting = () => {
+      const keepWaiting = (atLeastMs = 0) => {
         clearTimeout(timer);
         timer = setTimeout(() => {
           forget();
           const Failure = sent ? BbsReplyTimeout : Error;
           reject(new Failure(`Timeout waiting for ${cmd} (seq=${seq})`));
-        }, this.timeoutMs);
+        }, Math.max(this.timeoutMs, atLeastMs));
       };
 
       this.pending.set(seq, {
@@ -699,8 +702,10 @@ export class BbsClient {
         const finish = () => {
           settled = true;
           clearTimeout(timer);
+          transport.cancelLine?.(command);
           off();
           offRefused?.();
+          offStillSending?.();
           this.abortSysOp = null;
         };
         const failed = () => {
@@ -724,7 +729,12 @@ export class BbsClient {
           reject(error);
         });
         this.abortSysOp = failed;
-        const timer = setTimeout(failed, this.timeoutMs);
+        let timer = setTimeout(failed, this.timeoutMs);
+        const offStillSending = transport.onStillSending?.((line, atLeastMs) => {
+          if (line !== command || settled) return;
+          clearTimeout(timer);
+          timer = setTimeout(failed, Math.max(this.timeoutMs, atLeastMs));
+        });
         Promise.resolve().then(() => sendLine ? sendLine(command) : transport.sendLine(command)).catch(failed);
       });
     } finally {

@@ -50,9 +50,17 @@ private const val mtuFallbackMs = 3_000L
 // The first pairing happens inside the handshake and includes typing the PIN, so nothing
 // before the link is open is hurried.
 private const val pairingMs = 60_000L
+// A BBS line over NUS goes on air three times at most, waiting what the Companion estimates.
+private const val maxSends = 3
+private const val retryMinMs = 4_000L
+private const val retryMaxMs = 20_000L
+private const val retryMarginMs = 5_000L
+// A delivered line: the BBS may still have to resend a lost reply.
+private const val confirmedWaitMs = 30_000L
 private const val hexDigits = "0123456789abcdef"
 private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
 private fun ByteArray.u(i: Int) = this[i].toInt() and 255
+private fun ByteArray.u32(at: Int) = (0..3).sumOf { u(at + it).toLong() shl (it * 8) }
 private fun ByteArray.hex(from: Int, end: Int) = buildString((end - from) * 2) {
     for (i in from until end) {
         val b = this@hex[i].toInt() and 255
@@ -144,7 +152,7 @@ class Module : ExactModule() {
         val send: Send? = null,
     )
     private class Send(
-        val seq: Int, val data: ByteArray, val timeout: Long, val reply: ExactReply,
+        val seq: Int, val data: ByteArray, var timeout: Long, val reply: ExactReply,
         val expectedContactPk: String?,
     ) {
         fun matchesContact(selected: String) = expectedContactPk == null || expectedContactPk == selected
@@ -152,6 +160,14 @@ class Module : ExactModule() {
         var written = false
         var response: List<String>? = null
         var timer: Runnable? = null
+        // Only NUS uses these: the line's attempts and their acknowledgements.
+        var sends = 1
+        val acks = mutableSetOf<Long>()
+        var confirmed = false
+        var done = false // No more retransmissions.
+        var fenced = false
+        var awaitingSent = false
+        var retry: Runnable? = null
         private val parts = sortedMapOf<Int, String>()
         private var partCount = 0
 
@@ -250,7 +266,11 @@ class Module : ExactModule() {
             "ble_select_contact" -> {
                 // The app awaits this without a catch, so it answers like the web bridge: the
                 // snapshot's own list is the source of truth and a send refuses an unknown key.
-                link?.takeIf { it.connected }?.let { it.selected = request.optString("pkHex"); changed() }
+                link?.takeIf { it.connected }?.let { l ->
+                    l.selected = request.optString("pkHex")
+                    l.sending?.takeIf { !it.matchesContact(l.selected) }?.let(::stopResending)
+                    changed()
+                }
                 reply.send(snapshot())
             }
             "ble_refresh_contacts" -> {
@@ -526,7 +546,8 @@ class Module : ExactModule() {
         // A request that already timed out must not reach the wire after its successor.
         val s = w.send
         if (s != null) {
-            if (l.sending !== s) { pump(l); return }
+            // A retransmission that stopped mattering while it waited here is dropped, not failed.
+            if (l.sending !== s || (s.sends > 1 && (s.done || !s.matchesContact(l.selected)))) { pump(l); return }
             // A send may wait here behind a refresh, advert or other GATT write.
             if (!s.matchesContact(l.selected)) {
                 cancel(s.timer)
@@ -617,6 +638,12 @@ class Module : ExactModule() {
                 16 -> data.getOrNull(11)?.toInt()
                 else -> null
             }
+            // The time fences each line: what answers an earlier write comes before it, the line's answer after.
+            if (data.u(0) == 9) { l.sending?.fenced = true; return }
+            if (data.u(0) == 6 || data.u(0) == 1) {
+                l.sending?.takeIf { it.fenced && it.awaitingSent }?.let { lineSent(l, it, data); return }
+            }
+            if (data.u(0) == 0x82 && data.size >= 5) confirmDelivery(l, data.u32(1))
             if (l.radioActive && (data.u(0) in listOf(1, 6, 0x85, 0x86, 0x8c) || kind == 1 || kind == 2)) {
                 if (l.radioFrames.size >= 100) l.radioFrames.removeFirst()
                 l.radioFrames.addLast(data.hex(0, data.size))
@@ -711,11 +738,51 @@ class Module : ExactModule() {
         l.sending = s
         // Only this request times out: every sequence is unique for the session, so a late
         // reply to an abandoned sequence can never answer the next one.
-        s.timer = timer(s.timeout) { expire(l, s) }
+        awaitReply(l, s)
+        if (l.isNus) fence(l, s)
         write(l, Write(s.data, { s.written = true; resolveSend(l, s) }, started = { s.armed = true }, send = s))
+    }
+    private fun awaitReply(l: Link, s: Send, atLeastMs: Long = 0) {
+        cancel(s.timer)
+        s.timer = timer(maxOf(s.timeout, atLeastMs)) { expire(l, s) }
+    }
+    private fun fence(l: Link, s: Send) {
+        s.fenced = false
+        s.awaitingSent = true
+        write(l, Write(bytes(5)))
+    }
+    private fun lineSent(l: Link, s: Send, data: ByteArray) {
+        s.awaitingSent = false
+        if (data.u(0) != 6 || data.size < 10) return
+        s.acks.add(data.u32(2))
+        if (s.done || s.sends >= maxSends) return
+        val wait = data.u32(6).coerceIn(retryMinMs, retryMaxMs)
+        awaitReply(l, s, wait + retryMarginMs)
+        cancel(s.retry)
+        s.retry = timer(wait) { resend(l, s) }
+    }
+    // Every attempt keeps the timestamp: the BBS acknowledges a retry without running it again.
+    private fun resend(l: Link, s: Send) {
+        if (link !== l || l.sending !== s || s.done || !s.matchesContact(l.selected)) return
+        s.sends++
+        awaitReply(l, s)
+        fence(l, s)
+        write(l, Write(s.data.copyOf().also { it[2] = (s.sends - 1).toByte() }, send = s))
+    }
+    private fun confirmDelivery(l: Link, ack: Long) {
+        val s = l.sending?.takeIf { !it.confirmed && ack in it.acks } ?: return
+        s.confirmed = true
+        stopResending(s)
+        s.timeout = maxOf(s.timeout, confirmedWaitMs)
+        awaitReply(l, s)
+    }
+    private fun stopResending(s: Send) {
+        s.done = true
+        cancel(s.retry)
     }
     private fun expire(l: Link, s: Send) {
         if (link !== l || l.sending !== s) return
+        stopResending(s)
         l.sending = null
         s.reply.fail("El Companion no respondió a tiempo (secuencia ${s.seq}).")
         sendNext(l)
@@ -744,14 +811,13 @@ class Module : ExactModule() {
             }
             reply.takeIf { matches }?.let { listOf(it) }
         } else if (sender == s.expectedContactPk) matchingLine(text, s.seq)?.let { line ->
-            s.collect(line) {
-                cancel(s.timer)
-                s.timer = timer(s.timeout) { expire(l, s) }
-            }
+            stopResending(s)
+            s.collect(line) { awaitReply(l, s) }
         } else return
         resolveSend(l, s)
     }
     private fun resolveSend(l: Link, s: Send) {
+        if (s.response != null) stopResending(s)
         val lines = s.response?.takeIf { s.written } ?: return
         cancel(s.timer)
         if (link !== l || l.sending !== s) return
@@ -767,6 +833,7 @@ class Module : ExactModule() {
         link = null // Invalidate queued callbacks before closing anything or publishing status.
         cancel(l.stageTimer); cancel(l.writeTimer); cancel(l.syncTimer); cancel(l.mtuTimer)
         cancel(l.sending?.timer)
+        cancel(l.sending?.retry)
         l.opening?.fail(reason)
         l.sending?.reply?.fail(reason)
         l.sends.forEach { it.reply.fail(reason) }
