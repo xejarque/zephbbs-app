@@ -1408,6 +1408,7 @@ component App
   action openCompose(boardId: string)
     draftMessage = ""
     postError = ""
+    postRoute = ""
     nav = push(nav, path("compose", boardId))
 
   action editMessage(v: string)
@@ -1419,10 +1420,14 @@ component App
       send sentPost = postToBoard(boardId, draftMessage.trim())
 
   action afterPost
-    if `${top(nav).id}` == postRoute
+    // Another compose opened since leaves postRoute empty: its draft is not this result's.
+    if postRoute != ""
       postError = postErrMsg
       if postErrMsg == ""
-        nav = back(nav)
+        if `${top(nav).id}` == postRoute
+          nav = back(nav)
+        else
+          draftMessage = ""
 
   action pageMail(page: number)
     if top(nav).name == "mail" and not pending(mailList) and not pending(status) and page >= 1 and page <= mailList.totalPages
@@ -1434,12 +1439,14 @@ component App
     mailTo = ""
     mailBody = ""
     mailError = ""
+    mailRoute = ""
     nav = push(nav, "/mail-compose")
 
   action replyToMail(to: string)
     mailTo = to
     mailBody = ""
     mailError = ""
+    mailRoute = ""
     nav = push(nav, "/mail-compose")
 
   action pickMailRecipient(handle: string)
@@ -1458,10 +1465,13 @@ component App
       send sentMail = sendMailMsg(mailTo.trim(), mailBody.trim())
 
   action afterMailSend
-    if `${top(nav).id}` == mailRoute
+    if mailRoute != ""
       mailError = mailErrMsg
       if mailErrMsg == ""
-        nav = back(nav)
+        if `${top(nav).id}` == mailRoute
+          nav = back(nav)
+        else
+          mailBody = ""
 
   action removeMail(id: string)
     confirmKey = ""
@@ -1578,6 +1588,7 @@ component App
     mediaTitle = ""
     mediaBody = ""
     mediaError = ""
+    uploadRoute = ""
     nav = push(nav, "/media-upload")
 
   action editMediaTitle(v: string)
@@ -1615,11 +1626,15 @@ component App
       mediaPage = page
 
   action afterMediaUpload
-    if `${top(nav).id}` == uploadRoute
+    if uploadRoute != ""
       mediaError = mediaErrMsg
       if mediaErrMsg == ""
         mediaPage = 1
-        nav = back(nav)
+        if `${top(nav).id}` == uploadRoute
+          nav = back(nav)
+        else
+          mediaBody = ""
+          mediaTitle = ""
 
   action removeMedia(id: string)
     confirmKey = ""

@@ -74,8 +74,14 @@ function refusalCode(err: unknown): string | undefined {
   return err instanceof Error ? /^[A-Z_]+ failed: (.+)$/s.exec(err.message)?.[1] : undefined;
 }
 
-/** The BBS did answer, with a no. */
-export const isRefusal = (err: unknown): boolean => refusalCode(err) !== undefined;
+/** Failures of the moment: the same command may well succeed next time. */
+const PASSING = new Set(['RATE_LIMIT', 'NOT_READY', 'IO_ERR', 'BAD_CRC', 'CHUNK_ERR']);
+
+/** The BBS did answer, with a no that a saved copy would hide. */
+export const isRefusal = (err: unknown): boolean => {
+  const code = refusalCode(err);
+  return code !== undefined && !PASSING.has(code);
+};
 
 const known = (table: Record<string, () => string>, key: string): string | undefined =>
   Object.hasOwn(table, key) ? table[key]!() : undefined;
