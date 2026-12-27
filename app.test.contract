@@ -1084,3 +1084,72 @@ test "el límite del correo descuenta los destinatarios largos"
   expect text "byte-count" == "Bytes: 0 de 128"
   type "mail-to-input" "EA3ZEP-PORTATIL1"
   expect text "byte-count" == "Bytes: 0 de 119"
+
+test "un correo que falla al salir de la pantalla se conserva y se avisa"
+  clock data
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock settle
+  clock data
+  tap "link-close"
+  clock settle
+  tap "open-login"
+  clock settle
+  type "login-password" "radio-73"
+  tap "login-submit"
+  clock data
+  clock settle
+  clock data
+  tap "tab-mail"
+  clock settle
+  clock data
+  tap "open-mail-compose"
+  clock settle
+  type "mail-to-input" "NADIE"
+  type "mail-body-input" "se pierde"
+  tap "mail-compose-send"
+  tap "mail-compose-cancel"
+  clock data
+  clock settle
+  expect tree has "mail-lost"
+  tap "mail-lost-take"
+  clock settle
+  expect state mailTo == "NADIE"
+  expect state mailBody == "se pierde"
+  expect tree missing "mail-compose-lost"
+
+test "un correo que falla con otro a medio escribir no lo pisa"
+  clock data
+  tap "open-link"
+  clock settle
+  tap "btn-demo-private"
+  clock settle
+  clock data
+  tap "link-close"
+  clock settle
+  tap "open-login"
+  clock settle
+  type "login-password" "radio-73"
+  tap "login-submit"
+  clock data
+  clock settle
+  clock data
+  tap "tab-mail"
+  clock settle
+  clock data
+  tap "open-mail-compose"
+  clock settle
+  type "mail-to-input" "NADIE"
+  type "mail-body-input" "se pierde"
+  tap "mail-compose-send"
+  tap "mail-compose-cancel"
+  tap "open-mail-compose"
+  type "mail-body-input" "otro texto"
+  clock data
+  clock settle
+  expect state mailBody == "otro texto"
+  expect tree has "mail-compose-lost"
+  tap "mail-compose-lost-take"
+  clock settle
+  expect state mailBody == "se pierde"

@@ -799,8 +799,12 @@ export class MockTransport implements BbsTransport {
       case 'MAIL_SEND': {
         const target = (parts[2] ?? '').trim();
         const msg = parts.slice(3).join(':').trim();
+        const known = ['sysop', 'ea3zep', this.profile.nick.toLowerCase()].includes(target.toLowerCase()) ||
+          /^[0-9a-f]{12,64}$/i.test(target);
         if (!target || !msg) {
           this.emitReply(false, seq, '0/0', 'BAD_ARG');
+        } else if (!known) {
+          this.emitReply(false, seq, '0/0', 'NOT_FOUND');
         } else {
           const id = this.nextMailId++;
           this.mail.unshift({ id, unread: false, from: `To:${target}`, text: msg });
