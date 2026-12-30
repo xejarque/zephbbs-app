@@ -40,7 +40,7 @@ import { BbsCommunity, BbsCommunityError, type ProfileField } from './packages/b
 
 export const grants = 'device.bluetooth purpose.bluetooth\nfs.read app:/tmp/picked';
 
-const mockTransport = new MockTransport({ latencyMs: 0 });
+const mockTransport = new MockTransport({ latencyMs: 0, itemsPerReply: 2 });
 const demoClient = new BbsClient(mockTransport, { timeoutMs: 45000 });
 
 // The private demo is a separate node: its own transport, its own PASS session,

@@ -837,7 +837,9 @@ fn isMoveTarget(legalKnown: bool, reach: string, picked: string, coord: string):
 fn utf8Bytes(value: string): number = (2 * encodeURIComponent(value).replaceAll("%", "").length - encodeURIComponent(value).length)
 
 // The 160-byte radio line also carries the recipient of a mail (mailTextMax in bbs-core).
-fn mailLimit(recipient: string): number = utf8Bytes(recipient.trim()) <= 7 ? 128 : utf8Bytes(recipient.trim()) >= 135 ? 0 : 135 - utf8Bytes(recipient.trim())
+fn mailLimit(recipient: string): number = utf8Bytes(recipient.trim()) >= 135 ? 0 : 135 - utf8Bytes(recipient.trim())
+// And the number of the board in a post (postTextMax).
+fn postLimit(board: string): number = 140 - utf8Bytes(board)
 
 fn squareColor(dark: bool): string = dark ? "woodDark" : "woodLight"
 fn toneColor(tone: string): string = tone == "turn" ? "bbs.sel" : tone == "win" ? "toneWin" : tone == "lose" ? "toneLose" : tone == "check" ? "toneCheck" : "toneWait"
@@ -1839,8 +1841,8 @@ component App
                           column gap="8px" padding="4px 10px 10px 10px"
                             textarea appearance="none" value=wallDraft input=editWall rows=3 aria-label="Mensaje para el muro" disabled=pending(wallPublished) class=Field testId="wall-input"
                             row gap="12px" align-items="center" justify-content="space-between"
-                              ByteCount(used=utf8Bytes(wallDraft.trim()), limit=100)
-                              button appearance="none" press=publishWall disabled=(wallDraft.trim() == "" or utf8Bytes(wallDraft.trim()) > 100 or pending(wallPublished) or pending(communityWall) or communityWall.error != "") class=BtnMain testId="wall-send"
+                              ByteCount(used=utf8Bytes(wallDraft.trim()), limit=136)
+                              button appearance="none" press=publishWall disabled=(wallDraft.trim() == "" or utf8Bytes(wallDraft.trim()) > 136 or pending(wallPublished) or pending(communityWall) or communityWall.error != "") class=BtnMain testId="wall-send"
                                 text "Publicar"
                             if pending(wallPublished)
                               Busy(label="Publicando el mensaje…")
@@ -2245,7 +2247,7 @@ component App
                       Panel(title="Mensaje", id="compose-message-heading")
                         column gap="12px" padding="4px 10px 10px 10px"
                           textarea appearance="none" value=draftMessage input=editMessage placeholder="Escribe para el tablón…" aria-label="Mensaje" rows=5 autofocus=true class=Field testId="compose-input"
-                          ByteCount(used=utf8Bytes(draftMessage.trim()), limit=128)
+                          ByteCount(used=utf8Bytes(draftMessage.trim()), limit=postLimit(e.params.id))
                           for s in lostPosts.filter(x => x.target == e.params.id) key=s.id
                             text `No se confirmó tu mensaje anterior: «${s.body}». ${s.error}` role="alert" color="bbs.err" testId=`compose-lost-${s.id}`
                             button appearance="none" press=recoverPost(s.id, s.target, s.body, s.error) disabled=pending(sentPost) class=Btn testId=`compose-lost-take-${s.id}`
@@ -2254,10 +2256,10 @@ component App
                             text postError role="alert" color="bbs.err" testId="compose-error"
                           if pending(sentPost)
                             Busy(label="Enviando el mensaje por LoRa…")
-                          button appearance="none" press=submitPost(e.params.id) aria-label="Enviar mensaje" disabled=(draftMessage.trim() == "" or utf8Bytes(draftMessage.trim()) > 128 or pending(sentPost)) class=BtnMain testId="compose-send"
+                          button appearance="none" press=submitPost(e.params.id) aria-label="Enviar mensaje" disabled=(draftMessage.trim() == "" or utf8Bytes(draftMessage.trim()) > postLimit(e.params.id) or pending(sentPost)) class=BtnMain testId="compose-send"
                             Icon(name="send")
                             text "Enviar"
-                      text "Cabe en una trama LoRa: 128 bytes. Las tildes y la ñ ocupan dos." color="bbs.dim"
+                      text `Cabe en una trama LoRa: ${postLimit(e.params.id)} bytes. Las tildes y la ñ ocupan dos.` color="bbs.dim"
 
               if e.name == "bulletin"
                 column navigationKey=`${e.id}` navigationBar="none" navigationScroll=`scroll-${e.id}` class=(wide ? Page : PageTabs)

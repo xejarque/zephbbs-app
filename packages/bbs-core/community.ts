@@ -1,5 +1,5 @@
 import type { BbsClient } from './client.ts';
-import { parseKv } from './protocol.ts';
+import { assertTextFits, BIO_MAX, parseKv, WALL_TEXT_MAX } from './protocol.ts';
 
 export interface WallEntry {
   id: number;
@@ -52,7 +52,7 @@ function positiveInteger(value: number, max = 0xffffffff): boolean {
 }
 
 export class BbsCommunity {
-  constructor(private readonly client: Pick<BbsClient, 'sendCommand'>) {}
+  constructor(private readonly client: Pick<BbsClient, 'sendCommand'> & Partial<Pick<BbsClient, 'pages'>>) {}
 
   private async request(command: string, args: string) {
     const reply = await this.client.sendCommand(command, args);
@@ -68,7 +68,16 @@ export class BbsCommunity {
 
   async listWall(page = 1): Promise<WallPage> {
     if (!positiveInteger(page)) throw new RangeError('La página no es válida.');
-    const reply = await this.request('LIST', `wall:${page}`);
+    const { pages } = this.client;
+    if (!pages) return this.readWall(page);
+    return pages.read('wall', page, async (first) => {
+      const res = await this.readWall(first);
+      return { total: res.totalPages, entries: res.entries };
+    });
+  }
+
+  private async readWall(at: number): Promise<WallPage> {
+    const reply = await this.request('LIST', `wall:${at}`);
     const entries = reply.payload ? reply.payload.split('|').map((item) => {
       const match = /^(\d+)@([^:]+):(.*)$/s.exec(item);
       if (!match || !positiveInteger(Number(match[1]))) throw invalidReply();
@@ -80,6 +89,7 @@ export class BbsCommunity {
   async postWall(text: string): Promise<number> {
     const message = text.trim();
     if (!message) throw new RangeError('Escribe un mensaje antes de publicar.');
+    assertTextFits(message, WALL_TEXT_MAX);
     const reply = await this.request('WALL_POST', message);
     const id = Number(parseKv(reply.payload).id);
     if (!positiveInteger(id)) throw invalidReply();
@@ -107,6 +117,7 @@ export class BbsCommunity {
   }
 
   async updateProfile(field: ProfileField, value: string): Promise<string> {
+    if (field === 'bio') assertTextFits(value, BIO_MAX);
     const reply = await this.request('PROFILE', `${field}:${value}`);
     return reply.payload;
   }

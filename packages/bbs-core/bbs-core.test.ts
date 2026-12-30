@@ -150,11 +150,11 @@ describe('BbsClient + MockTransport', () => {
     expect(rules.title).toBe('BBS Rules');
   });
 
-  test('listMail still sends the requested page and returns an array', async () => {
+  test('listMail asks for the whole list from its first item and returns an array', async () => {
     const { transport } = scriptedTransport([
-      ['@B1:LIST:{seq}:mail:2', '@B1:OK:{seq}:2/3:6*Ana:Tercer: aviso'],
+      ['@B1:LIST:{seq}:mail:1:full', '@B1:OK:{seq}:1/1:6*Ana:Tercer: aviso'],
     ]);
-    expect(await new BbsClient(transport).listMail(2)).toEqual([
+    expect(await new BbsClient(transport).listMail()).toEqual([
       { id: 6, unread: true, from: 'Ana', preview: 'Tercer: aviso' },
     ]);
   });
@@ -334,7 +334,7 @@ function scriptedTransport(steps: ReadonlyArray<readonly [string, string]>): {
 describe('BbsClient · BBS privada (PASS)', () => {
   test('envía el frame PASS con la secuencia sustituida y autentica la sesión', async () => {
     const { transport, wires } = scriptedTransport([
-      ['@B1:HELLO:{seq}', '@B1:OK:{seq}:1/1:v=1;lang=es;acc=private;mail=0;turn=0;b=2;n=Repetidor;m=73'],
+      ['@B1:HELLO:{seq}:full', '@B1:OK:{seq}:1/1:v=1;lang=es;acc=private;mail=0;turn=0;b=2;n=Repetidor;m=73'],
       ['@B1:PASS:{seq}:clave-demo-73', '@B1:OK:{seq}:1/1:authed=1'],
     ]);
     const client = new BbsClient(transport);
@@ -345,7 +345,7 @@ describe('BbsClient · BBS privada (PASS)', () => {
 
     await client.pass('clave-demo-73');
     expect(client.authenticated).toBe(true);
-    expect(wires).toEqual(['@B1:HELLO:1', '@B1:PASS:2:clave-demo-73']);
+    expect(wires).toEqual(['@B1:HELLO:1:full', '@B1:PASS:2:clave-demo-73']);
   });
 
   const refusals: ReadonlyArray<readonly [string, string]> = [
@@ -891,7 +891,7 @@ test('listBoards follows the catalogue pages while an explicit page stays single
   const bbs = new BbsClient(transport);
   expect((await bbs.listBoards()).map(({ id }) => id)).toEqual([1, 128]);
   expect((await bbs.listBoards(2)).map(({ id }) => id)).toEqual([128]);
-  expect(commands).toEqual(['@B1:LIST:1:boards:1', '@B1:LIST:2:boards:2', '@B1:LIST:3:boards:2']);
+  expect(commands).toEqual(['@B1:LIST:1:boards:1:full', '@B1:LIST:2:boards:2:full', '@B1:LIST:3:boards:2:full']);
 });
 
 describe('BbsClient serialize option', () => {

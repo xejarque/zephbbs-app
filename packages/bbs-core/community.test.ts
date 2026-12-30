@@ -27,12 +27,12 @@ function scriptedBbs(...steps: ReadonlyArray<readonly [string, string]>): BbsCom
 
 test('reads wall pages and publishes a wall entry using the firmware wire format', async () => {
   const bbs = scriptedBbs(
-    ['@B1:LIST:{seq}:wall:2', '@B1:OK:{seq}:2/3:42@EA3ABC:Hola: ¿todo bien?|41@EA8XYZ:73'],
+    ['@B1:LIST:{seq}:wall:1:full', '@B1:OK:{seq}:1/4:42@EA3ABC:Hola: ¿todo bien?|41@EA8XYZ:73'],
     ['@B1:WALL_POST:{seq}:Hola a todos', '@B1:OK:{seq}:1/1:id=43'],
   );
-  expect(await bbs.listWall(2)).toEqual({
-    page: 2,
-    totalPages: 3,
+  expect(await bbs.listWall()).toEqual({
+    page: 1,
+    totalPages: 2,
     entries: [
       { id: 42, author: 'EA3ABC', text: 'Hola: ¿todo bien?' },
       { id: 41, author: 'EA8XYZ', text: '73' },
@@ -43,10 +43,10 @@ test('reads wall pages and publishes a wall entry using the firmware wire format
 
 test('reads current poll results, submits a vote and surfaces firmware rejection', async () => {
   const bbs = scriptedBbs(
-    ['@B1:LIST:{seq}:polls:1', '@B1:OK:{seq}:1/2:5:¿Cuándo?:1=Sábado, tarde(2),2=Domingo(4)'],
+    ['@B1:LIST:{seq}:polls:1:full', '@B1:OK:{seq}:1/2:5:¿Cuándo?:1=Sábado, tarde(2),2=Domingo(4)'],
     ['@B1:POLL_VOTE:{seq}:5:2', '@B1:OK:{seq}:1/1:voted'],
     ['@B1:POLL_VOTE:{seq}:5:2', '@B1:ERR:{seq}:0/0:DUP_OR_CLOSED'],
-    ['@B1:LIST:{seq}:polls:1', '@B1:OK:{seq}:1/1:'],
+    ['@B1:LIST:{seq}:polls:1:full', '@B1:OK:{seq}:1/1:'],
   );
   expect(await bbs.latestPoll()).toEqual({
     id: 5,

@@ -893,10 +893,10 @@ test "un mensaje que no cabe en la trama no se puede enviar"
   tap "open-compose"
   clock settle
   type "compose-input" "ñññññ"
-  expect text "byte-count" == "Bytes: 10 de 128"
+  expect text "byte-count" == "Bytes: 10 de 139"
   expect enabled "compose-send"
-  type "compose-input" "ñññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññ"
-  expect text "byte-count" == "Bytes: 130 de 128"
+  type "compose-input" "ññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññ"
+  expect text "byte-count" == "Bytes: 140 de 139"
   expect disabled "compose-send"
 
 test "rendirse y borrar piden confirmación"
@@ -1081,7 +1081,7 @@ test "el límite del correo descuenta los destinatarios largos"
   tap "open-mail-compose"
   clock settle
   type "mail-to-input" "EA3ZEP"
-  expect text "byte-count" == "Bytes: 0 de 128"
+  expect text "byte-count" == "Bytes: 0 de 129"
   type "mail-to-input" "EA3ZEP-PORTATIL1"
   expect text "byte-count" == "Bytes: 0 de 119"
 
