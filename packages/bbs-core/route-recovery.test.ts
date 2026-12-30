@@ -29,10 +29,10 @@ test('one new sequence on an unanswered native read, never on a refusal', async 
 });
 
 test('a silent peer gets one extra read and no replay of mutations or passwords', async () => {
-  for (const cmd of ['HELLO', 'NODE', 'READ', 'POST', 'POST_DEL', 'PASS', 'MAIL_SEND', 'GAME_MOVE', 'DOOR']) {
+  for (const cmd of ['HELLO', 'NODE', 'READ', 'ROOM_READ', 'FEEDS', 'POST', 'ROOM_POST', 'POST_DEL', 'PASS', 'MAIL_SEND', 'GAME_MOVE', 'DOOR']) {
     const { client, sent } = bridge();
     await expect(client.sendCommand(cmd)).rejects.toThrow('no respondió');
-    expect(sent.length).toBe(['HELLO', 'NODE', 'READ'].includes(cmd) ? 2 : 1);
+    expect(sent.length).toBe(['HELLO', 'NODE', 'READ', 'ROOM_READ', 'FEEDS'].includes(cmd) ? 2 : 1);
   }
 });
 

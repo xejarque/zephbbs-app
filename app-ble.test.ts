@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { answer } from './app.ts';
+import { MockTransport } from './packages/bbs-core/transport.ts';
 
 const liveLinkError = 'La BBS no está disponible. Vuelve a conectar y elige una BBS de tus contactos.';
 
@@ -188,6 +189,26 @@ test('board pages use the ready live link and surface only its wire replies', as
     });
   } finally {
     await call('useDemoLink');
+  }
+});
+
+test('a board page past the end is read once', async () => {
+  const { call } = fakeBle(({ op }) => {
+    if (op === 'ble_disconnect') return { connected: false };
+    throw new Error(`Unexpected bridge operation ${op}`);
+  });
+  await call('useDemoLink');
+  const send = MockTransport.prototype.sendLine;
+  const reads: string[] = [];
+  MockTransport.prototype.sendLine = function (line) {
+    if (line.startsWith('@B1:READ:')) reads.push(line);
+    return send.call(this, line);
+  };
+  try {
+    expect(await call('loadBoardPosts', ['1', '9'])).toMatchObject({ page: 1, totalPages: 1 });
+    expect(reads.length).toBe(1);
+  } finally {
+    MockTransport.prototype.sendLine = send;
   }
 });
 

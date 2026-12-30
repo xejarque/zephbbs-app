@@ -791,7 +791,7 @@ const sources: Sources = {
     const requested = detailPage ? Number(detailPage) : Number(requestedPage);
     const result = await guarded(client, async () => {
       const first = await client.readBoardPage(id, requested, sendLine);
-      return requested > first.totalPages && first.totalPages >= 1
+      return first.page > first.totalPages && first.totalPages >= 1
         ? client.readBoardPage(id, first.totalPages, sendLine)
         : first;
     }, empty);

@@ -27,8 +27,9 @@ export class ItemPages {
       const more = entries.length > 0 && next <= total;
       if (more) starts[current] = next;
       else starts.length = current;
+      // Kept after every answer: a walk that fails half way does not ask for these again.
+      this.starts.set(list, [...starts]);
       if (current >= page || !more) {
-        this.starts.set(list, starts);
         const following = more ? Math.ceil((total - next + 1) / entries.length) : 0;
         return { page: current, totalPages: current + following, entries };
       }

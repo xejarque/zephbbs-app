@@ -431,7 +431,7 @@ export class BbsClient {
       // A fresh sequence isolates partial or late fragments from the first request.
       if (!(error instanceof BbsReplyTimeout) || transport.retransmits || !session || session !== transport.requestSession ||
           transport !== this.transport || transport.status !== 'connected' || !this.unsub ||
-          !['HELLO', 'NODE', 'LIST', 'READ'].includes(cmd)) throw error;
+          !['HELLO', 'NODE', 'LIST', 'READ', 'ROOM_READ', 'FEEDS'].includes(cmd)) throw error;
       return this.attempt(cmd, args, sendLine);
     }
   }

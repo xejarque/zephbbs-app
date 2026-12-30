@@ -70,4 +70,17 @@ describe('ItemPages', () => {
     await pages.read('board:2', 2, other.fetch);
     expect(other.asked).toEqual([1, 5]);
   });
+
+  test('a walk that fails half way keeps what it learned', async () => {
+    const source = list(range(12), () => 3);
+    const pages = new ItemPages();
+    const failing = async (first: number) => {
+      if (first === 7) throw new Error('no reply');
+      return source.fetch(first);
+    };
+    await expect(pages.read('wall', 4, failing)).rejects.toThrow('no reply');
+    source.asked.length = 0;
+    await pages.read('wall', 4, source.fetch);
+    expect(source.asked).toEqual([7, 10]);
+  });
 });
