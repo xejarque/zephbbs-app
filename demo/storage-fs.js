@@ -197,7 +197,7 @@ export function createFileStore(appId, timers = ownTimers) {
         // Under the shared mutation lock, snapshot metadata before reading any
         // OPFS payload bytes so stale `expect` fails with ECHANGED before I/O.
         const before = range
-          ? await run(false, records => (allowDirectory ? entry : file)(records, value.path), value.path)
+          ? await lookup(value.path, allowDirectory ? entry : file)
           : value;
         if (before.pool !== value.pool || before.version !== value.version) {
           if (now() >= deadline) throw failure(`storage is busy after 10000 ms: ${value.path}`, 'EBUSY');
@@ -226,7 +226,7 @@ export function createFileStore(appId, timers = ownTimers) {
         catch (error) { failed = error; }
         // A rename changes the namespace version. SQL writes keep it, so even
         // a continuously written file can return the snapshot taken in this call.
-        const current = await run(false, records => (allowDirectory ? entry : file)(records, value.path), value.path);
+        const current = await lookup(value.path, allowDirectory ? entry : file);
         const sameMeta = !range?.expect || (current.modifiedMs === before.modifiedMs
           && current.beforeCounter === before.beforeCounter
           && current.beforeModifiedMs === before.beforeModifiedMs);
@@ -305,7 +305,8 @@ export function createFileStore(appId, timers = ownTimers) {
         reject(aborted);
       };
       transaction.onerror = () => {}; // onabort reports once, including quota failures.
-      const requests = [...new Set(Array.isArray(path) ? path : [path])].map(key => store.get(key));
+      const requests = path.keyOnly ? [store.count(path.keyOnly)]
+        : [...new Set(Array.isArray(path) ? path : [path])].map(key => store.get(key));
       if (subtree) requests.push(store.getAll(descendants(subtree)));
       const keys = list ? [store.getKey(list), store.getAllKeys(descendants(list))] : [];
       const staged = discard.flatMap(path => {
@@ -315,8 +316,9 @@ export function createFileStore(appId, timers = ownTimers) {
       let pending = requests.length + keys.length + staged.length;
       const ready = () => {
         if (--pending) return;
-        const values = requests.flatMap(request => request.result ?? []);
-        const records = new Map(values.map(value => [value.path, value]));
+        const results = group => group.flatMap(request => request.result ?? []);
+        const records = path.keyOnly ? new Map([[path.keyOnly, requests[0].result]])
+          : new Map(results(requests).map(value => [value.path, value]));
         const changes = {
           put(value, keepVersion = false) {
             const previous = records.get(value.path);
@@ -341,9 +343,8 @@ export function createFileStore(appId, timers = ownTimers) {
           touch(path) { const value = directory(records, path); this.put({ ...value, modifiedMs: now() }); },
         };
         try {
-          const names = keys.flatMap(request => request.result ?? []);
-          result = operation(records, changes, names);
-          for (const reservation of staged.flatMap(request => request.result ?? [])) {
+          result = operation(records, changes, results(keys));
+          for (const reservation of results(staged)) {
             store.delete(reservation.path);
             const key = trashPrefix + reservation.pool;
             store.put({ path: key });
@@ -354,6 +355,8 @@ export function createFileStore(appId, timers = ownTimers) {
       for (const request of [...requests, ...keys, ...staged]) request.onsuccess = ready;
     });
   }
+  const lookup = (path, check = file) => run(false, records => check(records, path), path);
+  const fileRec = (path, contents, type, blob) => ({ path, kind: 'file', contents, ...(type ? { type } : {}), ...(blob ? { blob: true } : {}), modifiedMs: now() });
   async function write(path, data, append, owned = false, database = false) {
     path = normalizePath(path);
     requireBelowRoot(path);
@@ -361,23 +364,19 @@ export function createFileStore(appId, timers = ownTimers) {
     const copied = owned ? structuredClone(data, { transfer: [data] }) : bytes(data);
     const base = await run(true, (records, changes) => {
       directory(records, parentOf(path));
-      const previous = records.get(path);
-      if (previous) file(records, path);
+      const previous = records.has(path) && file(records, path);
+      const prior = append && previous;
+      if (prior?.pool) return prior;
       let contents = copied;
-      let type;
-      if (append && previous?.pool) return previous;
-      if (append && previous) {
-        if (previous.contents instanceof Blob) {
-          contents = new Blob([previous.contents, copied], { type: previous.contents.type });
-        } else {
-          const joined = new Uint8Array(previous.contents.byteLength + copied.byteLength);
-          joined.set(new Uint8Array(previous.contents));
-          joined.set(new Uint8Array(copied), previous.contents.byteLength);
-          contents = joined.buffer;
-          type = previous.type;
-        }
+      if (prior?.contents instanceof Blob) {
+        contents = new Blob([prior.contents, copied], { type: prior.contents.type });
+      } else if (prior) {
+        const joined = new Uint8Array(prior.contents.byteLength + copied.byteLength);
+        joined.set(new Uint8Array(prior.contents));
+        joined.set(new Uint8Array(copied), prior.contents.byteLength);
+        contents = joined.buffer;
       }
-      changes.put({ path, kind: 'file', contents, ...(type ? { type } : {}), modifiedMs: now() });
+      changes.put(fileRec(path, contents, prior?.type, prior?.blob));
       if (!previous) changes.touch(parentOf(path));
     }, [path, parentOf(path)], undefined, undefined, database, database ? [] : [path]);
     if (base) {
@@ -402,11 +401,10 @@ export function createFileStore(appId, timers = ownTimers) {
       return run(true, (records, changes) => {
         const refused = refusal();
         if (refused) { refusedByCaller = true; throw refused; }
-        for (const { path, contents, type } of items) {
+        for (const { path, contents, type, blob } of items) {
           directory(records, parentOf(path));
-          const previous = records.get(path);
-          if (previous) file(records, path);
-          changes.put({ path, kind: 'file', contents, ...(type ? { type } : {}), modifiedMs: now() });
+          const previous = records.has(path) && file(records, path);
+          changes.put(fileRec(path, contents, type, blob));
           if (!previous) changes.touch(parentOf(path));
         }
       }, keys, undefined, undefined, false, discard).catch(error => {
@@ -418,6 +416,7 @@ export function createFileStore(appId, timers = ownTimers) {
       path,
       contents: blob instanceof Blob ? await blob.arrayBuffer() : blob,
       ...(blob instanceof Blob && blob.type ? { type: blob.type } : {}),
+      blob: blob instanceof Blob,
     })));
     if (noBlobs) {
       const items = await asBuffers();
@@ -429,7 +428,7 @@ export function createFileStore(appId, timers = ownTimers) {
       await writeItems(entries.map(({ path, blob }) => ({ path, contents: blob })));
     } catch (error) {
       if (closed || error?.__exactRefused || error?.code
-          || error?.domName === 'QuotaExceededError' || error?.name === 'QuotaExceededError'
+          || !/^(DataClone|NotSupported|Unknown)Error$/.test(error?.domName || error?.name)
           || !entries.some(({ blob }) => blob instanceof Blob)) {
         throw error;
       }
@@ -479,18 +478,15 @@ export function createFileStore(appId, timers = ownTimers) {
       }, path, undefined, undefined, true);
     },
     async readFile(path) {
-      path = normalizePath(path);
       // IndexedDB already returns an independent structured clone for this read.
       // A picked file's entry holds the browser's own File (LLP 1069.002 D5).
-      const value = await run(false, records => file(records, path), path);
-      const { contents: data } = await imageEntry(value);
+      const { contents: data } = await imageEntry(await lookup(normalizePath(path)));
       return data instanceof Blob ? data.arrayBuffer() : data;
     },
     async readRange(path, position, length, options) {
       const spec = parseReadRange(position, length, options);
       if (spec.length > READ_BYTES) throw Object.assign(new Error(RESULT_LIMIT), { kind: 'Unavailable', code: 'failed' });
-      path = normalizePath(path);
-      const value = await run(false, records => file(records, path), path);
+      const value = await lookup(normalizePath(path));
       // OPFS SQLite reads only the requested byte range under the snapshot lock
       // without exporting the whole database; concurrent replacement with a directory
       // fails with EISDIR (`allowDirectory = false`).
@@ -499,7 +495,7 @@ export function createFileStore(appId, timers = ownTimers) {
       const data = resolved.contents;
       const size = resolved.ranged ? resolved.size : data instanceof Blob ? data.size : data.byteLength;
       if (resolved.changed || (spec.expect && (resolved.modifiedMs !== spec.expect.modifiedMs || size !== spec.expect.size))) {
-        throw failure(`ECHANGED: ${path} changed since it was read`, 'ECHANGED');
+        throw failure(`ECHANGED: ${value.path} changed since it was read`, 'ECHANGED');
       }
       if (resolved.ranged) return data;
       if (spec.length === 0 || spec.position >= size) return new ArrayBuffer(0);
@@ -510,11 +506,10 @@ export function createFileStore(appId, timers = ownTimers) {
     // (LLP 1069.002 D7), its modification time and its version. A picked entry is its File.
     // `bytesOnly` bounds only an entry of bytes, which IndexedDB read whole.
     async blob(path, type, maxBytes = Infinity, label = 'compressImage', bytesOnly = false) {
-      path = normalizePath(path);
-      const value = await run(false, records => file(records, path), path);
+      const value = await lookup(normalizePath(path));
       const { kind, pool, modifiedMs, version, contents: data } = await imageEntry(value, false, maxBytes, true);
       const size = typeof data === 'number' ? data : data.byteLength ?? data.size;
-      if (size > maxBytes && !(bytesOnly && data instanceof Blob)) throw failure(`${label}: too-large: ${size} bytes is over ${maxBytes}`, 'too-large');
+      if (size > maxBytes && !(bytesOnly && (data instanceof Blob || value.blob))) throw failure(`${label}: too-large: ${size} bytes is over ${maxBytes}`, 'too-large');
       // A stored Blob with no type (an `exactBodyTo` reply's) takes the caller's, as bytes do.
       const blob = !(data instanceof Blob) ? new Blob([data], { type: value.type || type })
         : data.type || !type ? data : data.slice(0, data.size, type);
@@ -524,12 +519,25 @@ export function createFileStore(appId, timers = ownTimers) {
         ? [version ?? pool, modifiedMs, new DataView(data).getUint32(24)].join('/') : version;
       return { blob, modifiedMs, version: stamp };
     },
+    // Trusted host only: bytes `start` to `end` (null: the file's end) as an untyped Blob, for a request's body.
+    // A stored Blob is sliced where it is. `maxBytes` bounds a range of an entry of bytes, which is copied; of a
+    // database only the range is read.
+    async blobRange(path, [start, end], maxBytes) {
+      const range = { position: start, length: Math.min((end ?? Infinity) - start, maxBytes) };
+      const { contents: data, blob, ranged, size = data.size ?? data.byteLength } = await imageEntry(await lookup(normalizePath(path)), false, Infinity, true, false, range);
+      const stop = end ?? size;
+      if (Math.max(start, stop) > size) throw failure(`the range reaches byte ${end ?? start}, past the file's ${size}`, 'range');
+      if (data instanceof Blob) return data.slice(start, stop, '');
+      if (stop - start > maxBytes && !blob) throw failure(`too-large: ${stop - start} bytes is over ${maxBytes}`, 'too-large');
+      return new Blob([ranged ? data : new Uint8Array(data, start, stop - start)]);
+    },
     // Trusted host only: a picked file's entry, backed by the browser's File
     // rather than bytes read into memory (LLP 1069.002 D5).
     putBlob: (path, blob, refusal) => putBlobs([{ path, blob }], refusal),
     putBlobs,
     writeFile(path, data) { return write(path, data, false); },
     atomicWriteFile(path, data) { return write(path, data, false); },
+    writeSnapshot(path, data, append) { return write(path, data, append, true); },
     // Trusted host only: takes an ArrayBuffer and detaches it from its caller.
     atomicWriteOwnedFile(path, data, database = false) { return write(path, data, false, true, database); },
     appendFile(path, data) { return write(path, data, true); },
@@ -572,9 +580,7 @@ export function createFileStore(appId, timers = ownTimers) {
       }, parentOf(path), path, undefined, false, [path]);
     },
     async stat(path) {
-      path = normalizePath(path);
-      const value = await run(false, records => entry(records, path), path);
-      const { kind, contents: data, modifiedMs } = await imageEntry(value, true, Infinity, true);
+      const { kind, contents: data, modifiedMs } = await imageEntry(await lookup(normalizePath(path), entry), true, Infinity, true);
       const isDirectory = kind === 'directory';
       const size = isDirectory ? 0 : typeof data === 'number' ? data : data.byteLength ?? data.size;
       return { size, isFile: !isDirectory, isDirectory, modifiedMs };
@@ -624,7 +630,7 @@ export function createFileStore(appId, timers = ownTimers) {
             if (source.pool && (locked !== source.pool || image?.pool !== source.pool || image.version !== source.version)) return source;
             const data = source.pool ? image.contents : source.contents;
             const contents = data instanceof Blob ? data.slice(0, data.size, data.type) : data;
-            changes.put({ path: to, kind: 'file', contents, ...(source.type ? { type: source.type } : {}), modifiedMs: now() });
+            changes.put(fileRec(to, contents, source.type, source.blob));
             changes.touch(parentOf(to));
           }, [from, to, parentOf(to)], undefined, undefined, false, [to]);
           if (!pending) return;
@@ -640,7 +646,7 @@ export function createFileStore(appId, timers = ownTimers) {
     },
     async realpath(path) {
       path = normalizePath(path);
-      return run(false, records => { entry(records, path); return path; }, path);
+      return run(false, records => { entry(records, path); return path; }, { keyOnly: path });
     },
     close() {
       closed = true;
@@ -689,8 +695,9 @@ export function createFileSystem(appId, grants, timers = ownTimers) {
     fs[method] = async (path, data) => {
       path = authorize(grants, 'fs.write', path);
       // Preserve call-time bytes even when lock acquisition crosses a task.
-      if (['writeFile', 'atomicWriteFile', 'appendFile'].includes(method)) data = bytes(data);
-      return mutate([path], () => store[method](path, data));
+      if (method === 'mkdir' || method === 'rm') return mutate([path], () => store[method](path));
+      const copied = bytes(data);
+      return mutate([path], () => store.writeSnapshot(path, copied, method === 'appendFile'));
     };
   }
   for (const method of ['rename', 'copyFile']) {
@@ -771,10 +778,12 @@ const imagePaths = (from, to, open) => typeof from === 'string' && typeof to ===
  * sliced with no type so the browser adds no Content-Type (the author's header
  * is the only one). A byte entry, a file the app wrote, is the record
  * IndexedDB already read whole, wrapped, so it keeps a bound of 64 MiB (LLP
- * 1133.008.000 D4). Every refusal names the path and why, as the native
- * executor's does. Trusted host only. */
+ * 1133.008.000 D4). `range`, `[start, end]` (`{path, start, end}`, `end` null
+ * for the file's end), sends only that part, and the bound is the part's.
+ * Every refusal names the path and why, as the native executor's does.
+ * Trusted host only. */
 export const MAX_WRITTEN_BODY_BYTES = 64 * 1024 * 1024;
-export async function requestBody(appId, grants, path) {
+export async function requestBody(appId, grants, path, range) {
   const named = (why, code) => Object.assign(new Error(`exactBodyFrom ${path}: ${why}`), { kind: 'Unavailable', code });
   if (typeof path !== 'string' || !path.startsWith('app:/')) throw named('exactBodyFrom needs an app:/ path');
   let normalized;
@@ -786,13 +795,14 @@ export async function requestBody(appId, grants, path) {
   try {
     // The size is checked before a Blob is made; a byte entry's record is
     // read whole by IndexedDB first, as for any operation on it.
-    const { blob } = await store.blob(normalized, '', MAX_WRITTEN_BODY_BYTES, 'exactBodyFrom', true).catch(error => {
+    const reading = range ? store.blobRange(normalized, range, MAX_WRITTEN_BODY_BYTES)
+      : store.blob(normalized, '', MAX_WRITTEN_BODY_BYTES, 'exactBodyFrom', true).then(({ blob }) => blob.type ? blob.slice(0, blob.size, '') : blob);
+    return await reading.catch(error => {
       const why = error.code === 'EISDIR' ? 'not a file'
-        : error.code === 'too-large' ? `too-large: an app-written file is read whole on the web, at most ${MAX_WRITTEN_BODY_BYTES} bytes`
+        : error.code === 'too-large' ? `too-large: ${range ? 'a range of an app-written file' : 'an app-written file'} is read whole on the web, at most ${MAX_WRITTEN_BODY_BYTES} bytes`
         : String(error.message).replace(/^filesystem: (exactBodyFrom: )?/, '');
       throw named(why, error.code);
     });
-    return blob.type ? blob.slice(0, blob.size, '') : blob;
   } finally { store.close(); }
 }
 

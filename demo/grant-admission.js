@@ -85,15 +85,6 @@ const isLocalNetwork = (host, loopback) => {
 	if (a) return (a[0] & 65024) === 64512 || (a[0] & 65472) === 65152;
 	return /.\.local$/.test(name);
 };
-//#endregion
-//#region ../exact/host/web/grant-admission.js
-const INVALID_GRANTS = "the grant set was not validated";
-const grantFNV = (text) => new TextEncoder().encode(text).reduce((hash, byte) => BigInt.asUintN(64, (hash ^ BigInt(byte)) * 1099511628211n), 14695981039346656037n).toString(16).padStart(16, "0");
-const grantBody = (set) => JSON.stringify({
-	version: 1,
-	entries: set.entries,
-	error: set.error
-}).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 const networkGrants = new Set([
 	"fetch",
 	"fetch-subdomains",
@@ -106,6 +97,71 @@ const schemeGrants = {
 };
 const localGrants = new Set(["fetch-local-network", "websocket-local-network"]);
 const loopbackGrants = new Set(["fetch-loopback", "websocket-loopback"]);
+function validNetworkGrant(grant) {
+	if (globalThis.__exactFetchSelf !== false && grant[0] === "fetch-self") return grant.length === 1;
+	if (networkGrants.has(grant[0])) {
+		const [kind, scheme, host, port] = grant;
+		if (grant.length !== 4 || typeof host !== "string" || !host || host !== host.toLowerCase() || !/^[a-z][a-z0-9+.-]*$/.test(scheme) || !Number.isInteger(port) || port < 0 || port > 65535) return false;
+		if (!kind.endsWith("-subdomains")) return true;
+		const address = host.startsWith("[") || /^(?:https?|wss?|ftp)$/.test(scheme) && /^[\d.]+$/.test(host);
+		return (kind !== "websocket-subdomains" || /^(ws|wss)$/.test(scheme)) && !address && !host.endsWith(".") && host.split(".").filter(Boolean).length >= 2;
+	}
+	if (Object.hasOwn(schemeGrants, grant[0])) return grant.length === 2 && schemeGrants[grant[0]].includes(grant[1]);
+	if (localGrants.has(grant[0])) return grant.length === 1 || grant.length === 2 && grant[1] === "development";
+	if (loopbackGrants.has(grant[0])) return grant.length === 1;
+	return false;
+}
+const networkTuple = (kind, target) => {
+	const wildcard = kind.endsWith("-subdomains");
+	if (wildcard && !target.includes("://*.")) return null;
+	if (target.includes("@") || (wildcard ? target.replace("://*.", "://") : target).includes("*")) return null;
+	try {
+		const url = new URL(wildcard ? target.replace("://*.", "://") : target);
+		const port = Number(url.port || {
+			"http:": 80,
+			"https:": 443,
+			"ws:": 80,
+			"wss:": 443,
+			"ftp:": 21
+		}[url.protocol]);
+		if (!url.hostname || !Number.isInteger(port)) return null;
+		if (wildcard && (!["", "/"].includes(url.pathname) || url.search || url.hash)) return null;
+		return [
+			kind,
+			url.protocol.slice(0, -1).toLowerCase(),
+			url.hostname.toLowerCase(),
+			port
+		];
+	} catch {
+		return null;
+	}
+};
+function networkGrantTuple(words) {
+	const [capability, target] = words;
+	if (capability !== "net.fetch" && capability !== "net.websocket") return null;
+	if (target === "local-network") return words.length === 2 || words.length === 3 && words[2] === "development" ? [capability === "net.fetch" ? "fetch-local-network" : "websocket-local-network", ...words.slice(2)] : null;
+	if (target === "loopback") return words.length === 2 ? [capability === "net.fetch" ? "fetch-loopback" : "websocket-loopback"] : null;
+	if (words.length !== 2) return null;
+	const scheme = /^[a-z][a-z0-9+.-]*:$/i.test(target) ? target.slice(0, -1).toLowerCase() : null;
+	if (scheme != null) {
+		const kind = capability === "net.fetch" ? "fetch-scheme" : "websocket-scheme";
+		return schemeGrants[kind].includes(scheme) ? [kind, scheme] : null;
+	}
+	if (capability === "net.fetch") {
+		if (globalThis.__exactFetchSelf !== false && target === "self") return ["fetch-self"];
+		return networkTuple(target.includes("://*.") ? "fetch-subdomains" : "fetch", target);
+	}
+	return networkTuple(target.includes("://*.") ? "websocket-subdomains" : "websocket", target);
+}
+//#endregion
+//#region ../exact/host/web/grant-admission.js
+const INVALID_GRANTS = "the grant set was not validated";
+const grantFNV = (text) => new TextEncoder().encode(text).reduce((hash, byte) => BigInt.asUintN(64, (hash ^ BigInt(byte)) * 1099511628211n), 14695981039346656037n).toString(16).padStart(16, "0");
+const grantBody = (set) => JSON.stringify({
+	version: 1,
+	entries: set.entries,
+	error: set.error
+}).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 const pathGrants = new Set([
 	"fs-read",
 	"fs-write",
@@ -127,14 +183,7 @@ const nativeLeaf = (value) => {
 };
 const grantTupleValid = (grant) => {
 	if (!Array.isArray(grant) || typeof grant[0] !== "string") return false;
-	if (globalThis.__exactFetchSelf !== false && grant[0] === "fetch-self") return grant.length === 1;
-	if (networkGrants.has(grant[0])) {
-		const address = grant[2]?.startsWith("[") || /^(?:https?|wss?|ftp)$/.test(grant[1]) && /^[\d.]+$/.test(grant[2]);
-		return grant.length === 4 && /^[a-z][a-z0-9+.-]*$/.test(grant[1]) && (grant[0] !== "websocket-subdomains" || /^(ws|wss)$/.test(grant[1])) && typeof grant[2] === "string" && grant[2] === grant[2].toLowerCase() && grant[2].length > 0 && Number.isInteger(grant[3]) && grant[3] >= 0 && grant[3] <= 65535 && (!grant[0].endsWith("-subdomains") || !address && !grant[2].endsWith(".") && grant[2].split(".").filter(Boolean).length >= 2);
-	}
-	if (Object.hasOwn(schemeGrants, grant[0])) return grant.length === 2 && schemeGrants[grant[0]].includes(grant[1]);
-	if (localGrants.has(grant[0])) return grant.length === 1 || grant.length === 2 && grant[1] === "development";
-	if (loopbackGrants.has(grant[0])) return grant.length === 1;
+	if (validNetworkGrant(grant)) return true;
 	if (pathGrants.has(grant[0])) return grant.length >= 2 && ([
 		"",
 		"app:",
@@ -187,31 +236,6 @@ const pathTuple = (kind, target) => {
 		...parts
 	];
 };
-const networkTuple = (kind, target) => {
-	const wildcard = kind.endsWith("-subdomains");
-	if (wildcard && !target.includes("://*.")) return null;
-	if (target.includes("@") || (wildcard ? target.replace("://*.", "://") : target).includes("*")) return null;
-	try {
-		const url = new URL(wildcard ? target.replace("://*.", "://") : target);
-		const port = Number(url.port || {
-			"http:": 80,
-			"https:": 443,
-			"ws:": 80,
-			"wss:": 443,
-			"ftp:": 21
-		}[url.protocol]);
-		if (!url.hostname || !Number.isInteger(port)) return null;
-		if (wildcard && (!["", "/"].includes(url.pathname) || url.search || url.hash)) return null;
-		return [
-			kind,
-			url.protocol.slice(0, -1).toLowerCase(),
-			url.hostname.toLowerCase(),
-			port
-		];
-	} catch {
-		return null;
-	}
-};
 const sourceTuple = (source) => {
 	const words = grantWords(source);
 	const capability = words[0];
@@ -225,20 +249,9 @@ const sourceTuple = (source) => {
 			return null;
 		}
 	}
-	if ((capability === "net.fetch" || capability === "net.websocket") && words[1] === "local-network") return words.length === 2 || words.length === 3 && words[2] === "development" ? [capability === "net.fetch" ? "fetch-local-network" : "websocket-local-network", ...words.slice(2)] : null;
-	if ((capability === "net.fetch" || capability === "net.websocket") && words[1] === "loopback") return words.length === 2 ? [capability === "net.fetch" ? "fetch-loopback" : "websocket-loopback"] : null;
+	if (capability === "net.fetch" || capability === "net.websocket") return networkGrantTuple(words);
 	if (words.length !== 2 && !(capability === "secret.keep" && /^(user-presence|biometry-any|biometry-current-set|device-credential)( optional)?( (apple\.accessible=when(PasscodeSet|Unlocked)ThisDeviceOnly|apple\.or(Watch|Companion)|android\.strongBox))*$/.test(words.slice(2).join(" ")))) return null;
 	const target = words[1];
-	const scheme = (capability === "net.fetch" || capability === "net.websocket") && /^[a-z][a-z0-9+.-]*:$/i.test(target) ? target.slice(0, -1).toLowerCase() : null;
-	if (scheme != null) {
-		const kind = capability === "net.fetch" ? "fetch-scheme" : "websocket-scheme";
-		return schemeGrants[kind].includes(scheme) ? [kind, scheme] : null;
-	}
-	if (capability === "net.fetch") {
-		if (globalThis.__exactFetchSelf !== false && target === "self") return ["fetch-self"];
-		return networkTuple(target.includes("://*.") ? "fetch-subdomains" : "fetch", target);
-	}
-	if (capability === "net.websocket") return networkTuple(target.includes("://*.") ? "websocket-subdomains" : "websocket", target);
 	if (capability === "fs.read") return pathTuple("fs-read", target);
 	if (capability === "fs.write") return pathTuple("fs-write", target);
 	if (capability === "sqlite.open") return pathTuple("sqlite-open", target);
@@ -364,7 +377,8 @@ function admittingGrant(set, value, operation = "fetch", render = globalThis.__e
 		if (render && grant[0] !== "fetch" && grant[0] !== "fetch-subdomains") return false;
 		if (grant[0] === kind + "-local-network") return schemeGrants[kind + "-scheme"].includes(scheme) && isLocalNetwork(host, grant[1] === "development");
 		if (grant[0] === kind + "-loopback") return schemeGrants[kind + "-scheme"].includes(scheme) && isLoopback(host);
-		return grant[1] === scheme && (grant[0] === kind + "-scheme" || grant[3] === port && (grant[0] === kind && grant[2] === host || grant[0] === kind + "-subdomains" && host.endsWith("." + grant[2]) && host.length > grant[2].length + 1));
+		if (grant[0] === kind + "-scheme") return grant[1] === scheme && (kind !== "fetch" || !isCloudMetadata(host));
+		return grant[1] === scheme && grant[3] === port && (grant[0] === kind && grant[2] === host || grant[0] === kind + "-subdomains" && host.endsWith("." + grant[2]) && host.length > grant[2].length + 1);
 	});
 	if (other) return other[1];
 	const page = allowSelf && kind === "fetch" && selfEntry(set);
@@ -379,7 +393,8 @@ function admitsFetchHop(set, url, self, render, initial) {
 const sameOriginRequest = (request) => new Request(request, {
 	mode: "same-origin",
 	referrer: request.referrer,
-	referrerPolicy: request.referrerPolicy
+	referrerPolicy: request.referrerPolicy,
+	keepalive: request.keepalive
 });
 const isCspHost = (host) => {
 	const body = host.endsWith(".") ? host.slice(0, -1) : host;
@@ -469,5 +484,20 @@ function timeoutRefusal(req, url = req.url ?? "") {
 	}
 	return null;
 }
+function keepaliveRefusal(req, url = req.url ?? "") {
+	if (!req.keepalive) return null;
+	if (req.storage != null || req.canvas || req.surface || req.listen || [
+		"exact-native:",
+		"exact-auth:",
+		"exact-share-ack:",
+		"exact-process:"
+	].includes(url)) return "keepalive: only HTTP takes keepalive";
+	if (req.stream || req.socket || req.bytes || req.streamOpen || req.upload || req.longPoll) return "keepalive: a stream cannot use keepalive";
+	if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:/i.test(url)) return "keepalive: only HTTP takes keepalive";
+	if (req.bodyFrom != null) return "keepalive: cannot be combined with exactBodyFrom";
+	if (req.bodyTo != null) return "keepalive: cannot be combined with exactBodyTo";
+	if ((req.raw?.byteLength ?? req.bodyBytes?.byteLength ?? (typeof req.body === "string" && req.body ? req.body.length > 65536 ? req.body.length : new TextEncoder().encode(req.body).byteLength : 0)) > 65536) return "keepalive: request body exceeds 64 KiB";
+	return null;
+}
 //#endregion
-export { admitsFetchHop, admitsNetwork, admitsSecret, admittingGrant, bundledAsset, coversPath, createGrantSet, fetchConnectSrc, grantError, grantWords, hasGrant, isCloudMetadata, isLocalNetwork, isLoopback, isSelfGrant, knownFolderPath, rawGrantText, sameGrantDeclaration, sameOriginRequest, scopedGrantSet, selfWithoutPage, socketProtocols, timeoutRefusal, trimGrant, unionGrantSets };
+export { admitsFetchHop, admitsNetwork, admitsSecret, admittingGrant, bundledAsset, coversPath, createGrantSet, fetchConnectSrc, grantError, grantWords, hasGrant, isCloudMetadata, isLocalNetwork, isLoopback, isSelfGrant, keepaliveRefusal, knownFolderPath, rawGrantText, sameGrantDeclaration, sameOriginRequest, scopedGrantSet, selfWithoutPage, socketProtocols, timeoutRefusal, trimGrant, unionGrantSets };

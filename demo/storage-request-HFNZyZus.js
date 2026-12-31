@@ -4,7 +4,7 @@ import { authorize, bodyTarget, createFileSystem, requestBody } from './storage-
 import { createSqlite } from './storage-sqlite.js';
 import { READ_BYTES, RESULT_LIMIT, agentStorageRefusal, parseReadRange, storageKey } from './storage-environment.js';
 import { grantError, knownFolderPath } from './grant-admission.js';
-import './documents-glue.js';
+import { readReply } from './documents-glue.js';
 const maxBytes = 16 << 20;
 let toldAgent = false;
 const encoder = new TextEncoder();
@@ -33,7 +33,6 @@ const result = r => ({changes:String(r.changes),lastInsertRowid:String(r.lastIns
 // The fields of a request's record that `keys` names, a null one absent: `compressImage`'s edit (LLP 1133.019
 // D15), `type`, and `maxBytes` and `quality`, either of which may be unsaid (LLP 1069.002 A1.12).
 const present = (args, keys) => Object.fromEntries(keys.filter(k=>args[k]!=null).map(k=>[k,args[k]]));
-function base64(bytes) { let text='';for (let i=0;i<bytes.length;i+=16384)text+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(text); }
 function replyError(error) {
   const message = String(error?.message ?? error);
   const code = typeof error?.code === 'string' ? error.code : '';
@@ -145,10 +144,10 @@ export function createStorageRequests(appId, admitted) {
         } else {
           check();
           switch(op) {
-            case 'fs.readFile':value={base64:base64(new Uint8Array(await fs.readFile(args.path)))};break;
+            case 'fs.readFile':value = readReply(await fs.readFile(args.path)); break;
             case 'fs.readRange': {
               const spec = parseReadRange(args.position, args.length, args.expect != null ? { expect: args.expect } : undefined, 'fs.readRange');
-              value = { base64: base64(new Uint8Array(await fs.readRange(args.path, spec.position, spec.length, spec.expect ? { expect: spec.expect } : undefined))) };
+              value = readReply(await fs.readRange(args.path, spec.position, spec.length, spec.expect ? { expect: spec.expect } : undefined));
               break;
             }
             case 'fs.writeFile':case 'fs.atomicWriteFile':case 'fs.appendFile':value=await fs[op.slice(3)](args.path,bytes(args));break;

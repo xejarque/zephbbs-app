@@ -6,6 +6,7 @@
 // wasm target's binding (`dragEvent`) take the drop; documents-glue.js owns
 // the single document-level verdict and hover tracker.
 
+import { domIntrinsics } from './dom-intrinsics.js';
 import { captureLiftForDrop, currentLift, endLift, isSameLiftSource, liftMatchesTransfer, ownFiles } from './page-drag.js';
 import {
   MAX_CUSTOM_DATA_BYTES,
@@ -36,6 +37,8 @@ const CONTENT_EDITABLE = ':is([contenteditable=""], [contenteditable="true" i], 
 /** A field that inserts a drop's text itself while it can be edited: a text input, a textarea or an editable element.
  * The agent's Chrome drop asks it too (scripts/agent-drag.mjs). */
 export const FIELDS = ':is(input:is(:not([type]), [type=text i], [type=search i], [type=url i], [type=tel i], [type=email i], [type=password i], [type=number i]), textarea, [contenteditable=""], [contenteditable="true" i], [contenteditable="plaintext-only" i]):not(:disabled, [readonly])';
+/** An enabled `<input type="file">`, which takes a dropped file natively unless an Exact `drop` owner claims or refuses it. */
+export const FILE_INPUT = 'input[type=file i]:not(:disabled)';
 
 const COPY_ALLOWED = new Set(['copy', 'copyLink', 'copyMove', 'all', 'uninitialized']);
 
@@ -73,12 +76,13 @@ function stringCustomTypesOf(dataTransfer) {
 
 /** Reads `dropAccept` and `dropReject` from a DOM node (or lightweight test element). */
 export function readTargetPolicy(el, logRefusal = null) {
-  const rawAccept = el?.getAttribute ? el.getAttribute('data-dropaccept') : null;
+  const { getAttr } = domIntrinsics();
+  const rawAccept = getAttr(el, 'data-dropaccept');
   const { rule, refused } = parseDropAcceptBound(rawAccept);
   if (logRefusal && refused.length) {
     for (const line of refused) logRefusal(el, line);
   }
-  const rawReject = el?.getAttribute ? el.getAttribute('data-dropreject') : null;
+  const rawReject = getAttr(el, 'data-dropreject');
   const reject = rawReject == null ? [] : (decodeDropReject(rawReject) ?? []);
   return { rule, reject };
 }
@@ -99,17 +103,17 @@ export function offerItemsOf(dataTransfer, lift = currentLift(), probe = null) {
   const stringEntries = hasItems ? rawItems.filter((it) => it.kind === 'string') : [];
 
   if (fileEntries.length) {
-    const dtFiles = dataTransfer.files ? [...dataTransfer.files] : [];
     for (let i = 0; i < fileEntries.length; i++) {
       const entry = fileEntries[i];
       const probeMeta = probeFiles ? probeFiles[i] : null;
       const isDir = probeMeta ? Boolean(probeMeta.isDirectory) : isDirectoryItem(entry);
-      // During hover protected mode `dtFiles` is empty, and during the driver's synthetic probe
-      // `dtFiles` must not be read (the real browser hides file names until drop), so a regular
-      // file carries `unknown_file_name: true` until release (D2, D4).
+      // An item's File is its own `getAsFile()`, not `files[i]` (see `receive`). During hover
+      // protected mode it has none, and during the driver's synthetic probe it must not be read
+      // (the real browser hides file names until drop), so a regular file carries
+      // `unknown_file_name: true` until release (D2, D4).
       // A directory (e.g. `data.csv` or `Pictures.png`) carries neither MIME nor filename: it
       // matches `files`/omitted only and never claims a MIME- or ending-filtered drop (D2, D4).
-      const file = !isProbe && !isDir ? dtFiles[i] : null;
+      const file = !isProbe && !isDir ? entry.getAsFile?.() ?? null : null;
       const rawType = isDir
         ? ''
         : probeMeta
@@ -271,8 +275,16 @@ function customMatchesForOwner(item, rule, reject, localProvenance, releaseDt, f
 /** Whether a drag carries anything Exact tracks: files, plain text, a link, or a valid `x-exact/*` string (D4). */
 export const carries = (dataTransfer, lift = currentLift()) => offerItemsOf(dataTransfer, lift).length > 0;
 
-const isHtmlElement = (el) => !el.namespaceURI || el.namespaceURI === 'http://www.w3.org/1999/xhtml';
-const isEditableHtml = (el) => Boolean(el && isHtmlElement(el) && (typeof el.isContentEditable === 'boolean' ? el.isContentEditable : el.matches?.(CONTENT_EDITABLE)));
+const isHtmlElement = (el) => {
+  const ns = domIntrinsics().nsOf(el);
+  return !ns || ns === 'http://www.w3.org/1999/xhtml';
+};
+const isEditableHtml = (el) => {
+  const { editableOf, matchesSel } = domIntrinsics();
+  if (!el || !isHtmlElement(el)) return false;
+  const ed = editableOf(el);
+  return Boolean(typeof ed === 'boolean' ? ed : matchesSel(el, CONTENT_EDITABLE));
+};
 
 /** Returns the native editable field or HTML editing host owning `hit` if `hit` actually supports native text
  * insertion, else `null`. Resolves `<input>`/`<textarea>` directly, skips non-XHTML (SVG/MathML) wrappers and
@@ -280,35 +292,44 @@ const isEditableHtml = (el) => Boolean(el && isHtmlElement(el) && (typeof el.isC
  * ancestor (the HTML editing host) so nested `contenteditable="true"` children stay owned by their host. */
 export function editableFieldAt(hit) {
   if (!hit) return null;
-  const el = hit.nodeType === 3 ? hit.parentElement : hit;
+  const { nodeTypeOf, parentElOf, parentNodeOf, closestOf, editableOf, nsOf, tagOf, containsOf } = domIntrinsics();
+  const el = nodeTypeOf(hit) === 3 ? parentElOf(hit) : hit;
   if (!el) return null;
-  const control = el.closest?.(TEXT_CONTROL) ?? null;
+  const control = closestOf(el, TEXT_CONTROL);
   if (control) return control;
-  if (typeof el.isContentEditable === 'boolean' || el.namespaceURI) {
+  if (typeof editableOf(el) === 'boolean' || nsOf(el)) {
     let cur = el;
-    while (cur && (cur.nodeType == null || cur.nodeType === 1) && !isHtmlElement(cur)) cur = cur.parentElement ?? cur.parentNode;
-    if (!cur || (cur.nodeType != null && cur.nodeType !== 1) || !isEditableHtml(cur)) return null;
-    let parent = cur.parentElement ?? cur.parentNode;
-    while (parent && (parent.nodeType == null || parent.nodeType === 1)) {
+    while (cur && (nodeTypeOf(cur) == null || nodeTypeOf(cur) === 1) && !isHtmlElement(cur)) cur = parentElOf(cur) ?? parentNodeOf(cur);
+    if (!cur || (nodeTypeOf(cur) != null && nodeTypeOf(cur) !== 1) || !isEditableHtml(cur)) return null;
+    let parent = parentElOf(cur) ?? parentNodeOf(cur);
+    while (parent && (nodeTypeOf(parent) == null || nodeTypeOf(parent) === 1)) {
       if (!isHtmlElement(parent)) {
-        parent = parent.parentElement ?? parent.parentNode;
+        parent = parentElOf(parent) ?? parentNodeOf(parent);
         continue;
       }
       if (!isEditableHtml(parent)) break;
       cur = parent;
-      parent = cur.parentElement ?? cur.parentNode;
+      parent = parentElOf(cur) ?? parentNodeOf(cur);
     }
     return cur;
   }
   // Lightweight non-DOM unit-test mocks without `isContentEditable` or `namespaceURI`.
-  const field = el.closest?.(FIELDS) ?? null;
+  const field = closestOf(el, FIELDS);
   if (!field) return null;
-  const tag = field.localName?.toLowerCase?.();
+  const tag = tagOf(field).toLowerCase();
   if (tag !== 'input' && tag !== 'textarea') {
-    const island = el.closest?.('[contenteditable="false" i]');
-    if (island && island !== field && field.contains?.(island)) return null;
+    const island = closestOf(el, '[contenteditable="false" i]');
+    if (island && island !== field && containsOf(field, island)) return null;
   }
   return field;
+}
+
+/** Returns an enabled `<input type="file">` owning `hit`, else `null`. */
+export function fileInputAt(hit) {
+  if (!hit) return null;
+  const { nodeTypeOf, parentElOf, closestOf } = domIntrinsics();
+  const el = nodeTypeOf(hit) === 3 ? parentElOf(hit) : hit;
+  return el ? closestOf(el, FILE_INPUT) : null;
 }
 
 /** Evaluates semantic verdict (`cancel` / `copy` / `forbidden`) for a specific `owner` node at `hit` (D2, D3).
@@ -328,7 +349,7 @@ export function evaluateOwner(owner, hit, offer, logRefusal = null) {
   let fieldKeepsNative = false;
   let provisionalFieldClaim = false;
   const invalidByType = new Map();
-  if (field && field !== owner && owner.contains?.(field)) {
+  if (field && field !== owner && domIntrinsics().containsOf(owner, field)) {
     if (!items.length) {
       // Unrecognized drag (e.g. `text/html`-only) over a field inside a non-own-drop ancestor: field keeps native editing.
       fieldKeepsNative = true;
@@ -399,16 +420,17 @@ export function evaluateAt(hit, offer, retired = null, logRefusal = null) {
   if (!hit) {
     return { owner: null, verdict: 'cancel', rule: null, reject: [], fieldKeepsNative: false, provisionalFieldClaim: false, invalidCustomErrors: [] };
   }
+  const { parentNodeOf, isConnectedOf, closestOf, containsOf } = domIntrinsics();
   const field = editableFieldAt(hit);
   const invalidByType = new Map();
-  for (let el = hit; el; el = el.parentNode) {
-    if (!el.exactDrop || !el.isConnected || !el.exactDrop.allowed()) continue;
-    if (retired?.has(el) || el.closest?.('[data-exiting]')) continue;
+  for (let el = hit; el; el = parentNodeOf(el)) {
+    if (!el.exactDrop || !isConnectedOf(el) || !el.exactDrop.allowed()) continue;
+    if (retired?.has(el) || closestOf(el, '[data-exiting]')) continue;
     const res = evaluateOwner(el, hit, offer, logRefusal);
     for (const [ty, err] of res.invalidCustomByType ?? []) {
       if (!invalidByType.has(ty)) invalidByType.set(ty, err);
     }
-    if (field && el !== field && el.contains?.(field) && res.fieldKeepsNative) continue;
+    if (field && el !== field && containsOf(el, field) && res.fieldKeepsNative) continue;
     if (res.verdict === 'copy' && res.rule?.kind === 'tokens') {
       for (const it of offer?.items ?? []) {
         const outerWinner = winningCustomType(res.rule, it.custom_types ?? []);
@@ -464,6 +486,9 @@ export function receive(event, glue, deliver, say, target = null, track = null) 
     const fileItems = rawItems.filter((item) => item.kind === 'file');
     const stringEntries = hasItems ? rawItems.filter((item) => item.kind === 'string') : [];
     const allDtFiles = [...(dataTransfer?.files ?? [])];
+    // Each file item's own File: `files` lists only the items that have one (some browsers give a
+    // folder none), so `files[i]` need not be item i's
+    const itemFiles = fileItems.map((item) => item.getAsFile?.() ?? null);
     const allowFiles = ruleAllowsAnyFile(rule);
     const allowText = ruleAllowsText(rule);
     const allowUrl = ruleAllowsUrl(rule);
@@ -531,7 +556,7 @@ export function receive(event, glue, deliver, say, target = null, track = null) 
     if (fileItems.length) {
       for (let i = 0; i < fileItems.length; i++) {
         const isDir = isDirectoryItem(fileItems[i]);
-        const f = allDtFiles[i];
+        const f = itemFiles[i];
         const mime = isDir ? '' : (f ? mimeOfFile(f) : normalizeMime(fileItems[i].type || ''));
         dropOfferItems.push({
           has_text: false, has_url: false, has_file: true,
@@ -587,7 +612,7 @@ export function receive(event, glue, deliver, say, target = null, track = null) 
       if (fileItems.length) {
         for (let i = 0; i < fileItems.length; i++) {
           const item = fileItems[i];
-          const file = allDtFiles[i];
+          const file = itemFiles[i];
           const entry = item.webkitGetAsEntry?.() ?? null;
           if (entry?.isDirectory) {
             if (!allowDirs) continue;
@@ -663,7 +688,10 @@ export function receive(event, glue, deliver, say, target = null, track = null) 
   // Drop any local lift reference before starting asynchronous file reads so a stalled read cannot retain the source.
   lift = null;
 
-  const targetLive = () => !target || (target.isConnected !== false && !target.exactRetired && !target.closest?.('[data-exiting]'));
+  const targetLive = () => {
+    const { isConnectedOf, closestOf } = domIntrinsics();
+    return !target || (isConnectedOf(target, true) && !target.exactRetired && !closestOf(target, '[data-exiting]'));
+  };
   const pendingVisit = event.exactWaits ? event.exactWaits() : targetLive;
   const allowDirs = ruleAllowsDirectories(rule);
   const pending = Promise.resolve(glue?.()).then(async (m) => {
@@ -739,12 +767,19 @@ const FULL_DROP_TRACKED = Symbol.for('exact.fullDropTracked');
 const EARLY_STATE = Symbol.for('exact.earlyDragState');
 const RETIRE_EARLY = Symbol.for('exact.retireEarlyDrag');
 const LAST_DROP_OUTCOME = Symbol.for('exact.lastDropOutcome');
+const DROP_RELEASE_ID = Symbol.for('exact.dropReleaseId');
+const noteEarlyDragFault = () => { const o = globalThis[LAST_DROP_OUTCOME]; if (o) o.faulted = true; };
+const setEarlyDropOutcome = (next) => {
+  if (globalThis[DROP_RELEASE_ID] && globalThis[LAST_DROP_OUTCOME]?.faulted) next.faulted = true;
+  return (globalThis[LAST_DROP_OUTCOME] = next);
+};
 
 const earlyStateOf = (doc) => (doc[EARLY_STATE] ??= { over: new Map(), waiting: new Map(), held: new Set(), heard: new Map(), hovering: new Set(), frame: 0, at: null, seen: 0, last: null, resume: null, owe: null });
 const earlyDragBinding = (el) => el?.exactDrags ?? el?.exactEarlyDrags ?? null;
 const earlyCanEnter = (el) => {
   const b = earlyDragBinding(el);
-  return Boolean(b && el.isConnected !== false && !el.exactRetired && !el.closest?.('[data-exiting]') && b.allowed());
+  const { isConnectedOf, closestOf } = domIntrinsics();
+  return Boolean(b && isConnectedOf(el, true) && !el.exactRetired && !closestOf(el, '[data-exiting]') && b.allowed());
 };
 function earlyPointOf(ev) {
   return { clientX: ev.clientX, clientY: ev.clientY, shiftKey: Boolean(ev.shiftKey), ctrlKey: Boolean(ev.ctrlKey), altKey: Boolean(ev.altKey), metaKey: Boolean(ev.metaKey) };
@@ -782,18 +817,23 @@ function earlyCloseVisit(state, visit, e, leave, retiring = false) {
   if (!visit.entered) return;
   const b = earlyDragBinding(el);
   const fire = leave && b?.kinds.get('dragleave');
-  const connected = retiring && el.isConnected !== false;
+  const { isConnectedOf } = domIntrinsics();
+  const connected = retiring && isConnectedOf(el, true);
   return () => {
-    if (fire && (connected || el.isConnected !== false)) fire(e);
-    else b?.retainLeave?.(false);
+    if (fire && (connected || isConnectedOf(el, true))) return fire(e);
+    b?.retainLeave?.(false);
   };
 }
-const earlyHasDropAccept = (el) => (el.hasAttribute ? el.hasAttribute('data-dropaccept') === true : el.getAttribute?.('data-dropaccept') != null);
+const earlyHasDropAccept = (el) => {
+  const { hasAttr, getAttr } = domIntrinsics();
+  return hasAttr(el, 'data-dropaccept') || getAttr(el, 'data-dropaccept') != null;
+};
 function earlyCrossings(state, target, evalResult, types, point) {
+  const { nodeTypeOf, parentElOf, parentNodeOf, isConnectedOf } = domIntrinsics();
   const was = state.over;
   const now = new Map();
-  const hit = target?.nodeType === 3 ? target.parentElement : target;
-  for (let el = hit; el; el = el.parentNode) {
+  const hit = nodeTypeOf(target) === 3 ? parentElOf(target) : target;
+  for (let el = hit; el; el = parentNodeOf(el)) {
     if (!earlyCanEnter(el)) continue;
     if (earlyHasDropAccept(el) && !(evalResult.verdict === 'copy' && evalResult.owner === el)) continue;
     const visit = was.get(el) ?? { el, entered: false, types };
@@ -813,7 +853,7 @@ function earlyCrossings(state, target, evalResult, types, point) {
     state.heard.delete(el);
     const leaveTypes = types ?? visit.types;
     visit.types = leaveTypes;
-    if (!state.held.delete(el)) records.push(['dragleave', visit, el.isConnected !== false ? earlyTaken(el, point, leaveTypes) : null]);
+    if (!state.held.delete(el)) records.push(['dragleave', visit, isConnectedOf(el, true) ? earlyTaken(el, point, leaveTypes) : null]);
   }
   return records;
 }
@@ -825,12 +865,12 @@ function earlyHear(state, records) {
     try {
       if (kind === 'dragleave') {
         const end = earlyCloseVisit(state, visit, e, true);
-        if (end) { end(); ranAny = true; }
+        if (end) { if (end() === false) noteEarlyDragFault(); ranAny = true; }
       } else if (earlyCanEnter(el)) {
         const b = earlyDragBinding(el);
         visit.entered = true;
         b?.retainLeave?.(true);
-        b?.kinds.get('dragenter')?.(e);
+        if (b?.kinds.get('dragenter')?.(e) === false) noteEarlyDragFault();
         ranAny = true;
       } else if (state.over.get(el) === visit) {
         state.over.delete(el);
@@ -852,14 +892,15 @@ function earlyClearOver(state, point, leave = true) {
   state.heard.clear();
   state.last = null;
   if (!was.size) return;
+  const { isConnectedOf } = domIntrinsics();
   const ends = [];
   for (const [el, visit] of was) {
     if (state.held.delete(el)) continue;
-    ends.push(earlyCloseVisit(state, visit, el.isConnected !== false && point ? earlyTaken(el, point, visit.types) : null, leave));
+    ends.push(earlyCloseVisit(state, visit, isConnectedOf(el, true) && point ? earlyTaken(el, point, visit.types) : null, leave));
   }
   let threw = false, firstErr;
   for (const end of ends) {
-    try { end?.(); } catch (err) { if (!threw) { threw = true; firstErr = err; } }
+    try { if (end?.() === false) noteEarlyDragFault(); } catch (err) { if (!threw) { threw = true; firstErr = err; } }
   }
   if (threw) throw firstErr;
 }
@@ -896,11 +937,12 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     const last = state.last;
     if (!last?.at || !last.offer || !(state.over.size || last)) return;
     const point = last.at;
-    if (last.ref && !last.ref.deref()?.isConnected && performance.now() - (state.seen ?? 0) > 1000) {
+    const { isConnectedOf, elementFromPointOf } = domIntrinsics();
+    if (last.ref && !isConnectedOf(last.ref.deref()) && performance.now() - (state.seen ?? 0) > 1000) {
       earlyClearOver(state, point, true);
       return;
     }
-    const hit = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(point.clientX, point.clientY) : last.ref?.deref();
+    const hit = elementFromPointOf(doc, point.clientX, point.clientY) ?? (typeof doc.elementFromPoint === 'function' ? null : last.ref?.deref());
     const res = hit ? evaluateAt(hit, last.offer, null, logRefusal) : { owner: null, verdict: 'cancel', rule: null, reject: [] };
     const taker = res.verdict === 'copy' ? res.owner : null;
     const types = last.offer.types ?? [];
@@ -913,18 +955,19 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     for (const [el, e, record] of records) {
       if (!state.over.has(el) || state.held.has(el) || !earlyCanEnter(el) || state.heard.get(el) === record) continue;
       state.heard.set(el, record);
-      earlyDragBinding(el)?.kinds.get('dragover')?.(e);
+      if (earlyDragBinding(el)?.kinds.get('dragover')?.(e) === false) noteEarlyDragFault();
     }
     earlyOwe();
   };
   const earlyOwe = (force = false) => {
     if (state.frame || typeof requestAnimationFrame !== 'function' || !(state.over.size || state.last)) return;
+    const { isConnectedOf, querySelOf } = domIntrinsics();
     let needs = force;
     if (!needs && state.hovering) {
       for (const ref of state.hovering) {
         const el = ref.deref();
         if (!el) state.hovering.delete(ref);
-        else if (el.isConnected !== false) { needs = true; break; }
+        else if (isConnectedOf(el, true)) { needs = true; break; }
       }
     }
     if (!needs) {
@@ -932,7 +975,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
         if (earlyDragBinding(el)?.kinds.has('dragover')) { needs = true; break; }
       }
     }
-    if (!needs && doc.querySelector?.('[data-dropaccept],[data-dropreject],[data-springload]:not([data-springload="false"])')) {
+    if (!needs && querySelOf(doc, '[data-dropaccept],[data-dropreject],[data-springload]:not([data-springload="false"])')) {
       needs = true;
     }
     if (needs) state.frame = requestAnimationFrame(earlyLook);
@@ -943,7 +986,8 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     const point = last?.at ?? fallbackPoint;
     let owed = [];
     if (state.over.size && point) {
-      const hit = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(point.clientX, point.clientY) : last?.ref?.deref();
+      const { elementFromPointOf } = domIntrinsics();
+      const hit = elementFromPointOf(doc, point.clientX, point.clientY) ?? (typeof doc.elementFromPoint === 'function' ? null : last?.ref?.deref());
       const res = hit && last?.offer ? evaluateAt(hit, last.offer, null, logRefusal) : { owner: null, verdict: 'cancel', rule: null, reject: [] };
       owed = earlyCrossings(state, hit, res, last?.offer?.types ?? null, point);
     }
@@ -967,7 +1011,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
         const res = evaluateAt(ev.target, offer, null, logRefusal);
         if (res.verdict === 'forbidden') {
           applyHoverVerdict(ev, res);
-          if (ev.type === 'dragover' && !ev.exactProbe) globalThis[LAST_DROP_OUTCOME] = { hoverVerdict: 'forbidden', dropped: false, claimed: false, tracked: true, pending: null };
+          if (ev.type === 'dragover' && !ev.exactProbe) setEarlyDropOutcome({ hoverVerdict: 'forbidden', dropped: false, claimed: false, tracked: true, pending: null });
         }
       }
       return;
@@ -984,7 +1028,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     const enteredAny = earlySyncOver(state, ev.target, res, offer.types, point);
     const finalRes = enteredAny ? evaluateAt(ev.target, offer, null, logRefusal) : res;
     applyHoverVerdict(ev, finalRes);
-    if (ev.type === 'dragover') globalThis[LAST_DROP_OUTCOME] = { hoverVerdict: finalRes.verdict, dropped: false, claimed: false, tracked: true, pending: null };
+    if (ev.type === 'dragover') setEarlyDropOutcome({ hoverVerdict: finalRes.verdict, dropped: false, claimed: false, tracked: true, pending: null });
     earlyOwe();
   };
   doc.addEventListener('dragenter', onHover, { capture: true, signal });
@@ -998,7 +1042,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
   doc.addEventListener('drop', (ev) => {
     if (ev.exactProbe) return;
     // A drop seen here is recorded as one before anything returns early, so the last hover's verdict never stands for it (LLP 1094.002 D6)
-    globalThis[LAST_DROP_OUTCOME] = { hoverVerdict: null, dropped: true, claimed: false, tracked: true, pending: null };
+    setEarlyDropOutcome({ hoverVerdict: null, dropped: true, claimed: false, tracked: true, pending: null });
     const point = earlyPointOf(ev);
     let rawLift = ev.isTrusted !== false ? captureLiftForDrop() : null;
     let dropOffer = offerFromTransfer(ev.dataTransfer, rawLift, true);
@@ -1008,13 +1052,13 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
       if (hasTransferData(ev.dataTransfer)) {
         const res = evaluateAt(ev.target, dropOffer, null, logRefusal);
         if (res.verdict === 'forbidden') {
-          const dropRecord = globalThis[LAST_DROP_OUTCOME] = { hoverVerdict: 'forbidden', dropped: true, claimed: false, tracked: true, pending: null };
+          const dropRecord = setEarlyDropOutcome({ hoverVerdict: 'forbidden', dropped: true, claimed: false, tracked: true, pending: null });
           if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
           if (verifiedLift) { verifiedLift.refusedOnDrop = true; endLift(verifiedLift); verifiedLift = null; }
           ev.preventDefault?.();
           ev.stopPropagation?.();
           earlyClearOver(state, point, true);
-          dropRecord.refused = true;
+          if (!dropRecord.faulted) dropRecord.refused = true;
         }
       }
       dropOffer = null;
@@ -1032,6 +1076,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     const meta = { rule: res.rule, reject: res.reject, types: dropOffer.types, lift: verifiedLift, retireLift: null };
     const offerTypesList = dropOffer.types;
     const offerHasText = dropOffer.items.some((it) => it.has_text);
+    const offerFileCount = ev.dataTransfer?.files?.length || dropOffer.items.filter((it) => it.has_file).length;
     dropOffer = null;
     meta.retireLift = () => {
       const l = verifiedLift;
@@ -1054,9 +1099,13 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     // Mirror documents-glue.js release order (D3): capture all crossings and every visit's leave record
     // BEFORE any handler runs, defer non-owner leaves until after taker claims, then dispatch enters/leaves.
     const rawRecords = earlyCrossings(state, ev.target, res, offerTypesList, point);
-    const nativeFieldKeeps = !taker && res.verdict === 'cancel' && Boolean(editableFieldAt(ev.target)) && offerHasText;
-    // `refused` and `faulted` (a crossing or leave of this release threw, which no driver counts as a refusal) come later
-    const dropRecord = globalThis[LAST_DROP_OUTCOME] = { hoverVerdict: res.verdict, dropped: true, claimed: nativeFieldKeeps, tracked: true, pending: null };
+    const nativeFileInput = fileInputAt(ev.target);
+    const nativeFieldKeeps = !taker && res.verdict === 'cancel'
+      && ((Boolean(editableFieldAt(ev.target)) && offerHasText)
+        || (Boolean(nativeFileInput) && offerFileCount > 0 && (Boolean(nativeFileInput.multiple) || offerFileCount === 1)));
+    // `refused` and `faulted` (a crossing or leave of this release threw or failed to commit, which no driver counts as a refusal) come later
+    const dropRecord = setEarlyDropOutcome({ hoverVerdict: res.verdict, dropped: true, claimed: nativeFieldKeeps, tracked: true, pending: null });
+    const { containsOf, isConnectedOf, closestOf } = domIntrinsics();
     const records = [], deferredLeaves = [];
     for (const rec of rawRecords) {
       const el = rec[1]?.el;
@@ -1064,8 +1113,8 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
         rec[0] === 'dragleave'
         && el
         && (
-          (taker && el !== taker && (el.contains?.(taker) || el.contains?.(ev.target) || (taker.contains?.(el) && !earlyCanEnter(el))))
-          || (nativeFieldKeeps && el.contains?.(ev.target))
+          (taker && el !== taker && (containsOf(el, taker) || containsOf(el, ev.target) || (containsOf(taker, el) && !earlyCanEnter(el))))
+          || (nativeFieldKeeps && containsOf(el, ev.target))
         )
       ) {
         deferredLeaves.push(rec);
@@ -1087,7 +1136,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
       drops.add(visit);
       visit.waitingEl = el;
       if (el === taker) visit.claim = ev;
-      visit.leaveAt = el.isConnected !== false ? earlyTaken(el, point, visit.types) : null;
+      visit.leaveAt = isConnectedOf(el, true) ? earlyTaken(el, point, visit.types) : null;
       state.heard.delete(el);
     }
     for (const [, visit, leaveAt] of deferredLeaves) {
@@ -1104,10 +1153,11 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     let waits = false;
     const finish = (visits, leave) => {
       const ends = visits.map((visit) => earlyCloseVisit(state, visit, visit.leaveAt, leave));
-      let threw = false, firstErr;
+      let threw = false, faulted = false, firstErr;
       for (const end of ends) {
-        try { end?.(); } catch (err) { if (!threw) { threw = true; firstErr = err; } }
+        try { if (end?.() === false) faulted = true; } catch (err) { faulted = true; if (!threw) { threw = true; firstErr = err; } }
       }
+      if (faulted) dropRecord.faulted = true;
       return threw ? { firstErr } : null;
     };
     const settle = (leave) => {
@@ -1133,7 +1183,7 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     ev.exactLeave = () => settle(true);
     ev.exactWaits = () => {
       waits = true;
-      return () => pending !== null && Boolean(taker && taker.isConnected !== false && !taker.exactRetired && !taker.closest?.('[data-exiting]'));
+      return () => pending !== null && Boolean(taker && isConnectedOf(taker, true) && !taker.exactRetired && !closestOf(taker, '[data-exiting]'));
     };
     ev.exactLands = () => settle(false);
     const refused = res.verdict === 'forbidden' || (res.verdict === 'cancel' && res.owner && !res.fieldKeepsNative);
@@ -1142,8 +1192,8 @@ export function installPreGlueDropGuard(doc = globalThis.document, logRefusal = 
     if (refused) {
       meta.retireLift();
       try { settle(true); } catch (err) { if (!hearThrew) { hearThrew = true; hearErr = err; } }
-      // The release's record says the page refused it only once its leaves went out (LLP 1094.002 D6)
-      if (!hearThrew && res.verdict === 'forbidden') dropRecord.refused = true;
+      // The release's record says the page refused it only once its leaves went out without faulting (LLP 1094.002 D6)
+      if (!hearThrew && !dropRecord.faulted && res.verdict === 'forbidden') dropRecord.refused = true;
     } else {
       setTimeout(() => {
         meta.retireLift();
@@ -1178,8 +1228,8 @@ export function stopPreGlueDropGuard(doc = globalThis.document) {
  * their step ran (`exactLine`, `exactTypes`), and `drop` (38) goes only to the target the single owner chose at
  * release (`exactDropAt`) with the 5-element JSON array `[files, text, url, types, items]`. */
 export function dragEvent(kind, el, e, { fire, line, live, track, glue, say }) {
-  if (kind === 'dragenter') fire(55, `${e.exactLine ?? line(el, e)}\n${JSON.stringify(e.exactTypes ?? [])}`);
-  else if (kind === 'dragover-heard') fire(71, `${e.exactLine ?? line(el, e)}\n${e.exactAnswer}\n${JSON.stringify(e.exactTypes ?? [])}`);
+  if (kind === 'dragenter') return fire(55, `${e.exactLine ?? line(el, e)}\n${JSON.stringify(e.exactTypes ?? [])}`);
+  else if (kind === 'dragover-heard') return fire(71, `${e.exactLine ?? line(el, e)}\n${e.exactAnswer}\n${JSON.stringify(e.exactTypes ?? [])}`);
   else if (kind !== 'drop') return false;
   else if (e.exactDropAt ? e.exactDropAt.el === el : takes(el, e)) {
     e.preventDefault(); e.stopPropagation(); e.exactTaken = true;

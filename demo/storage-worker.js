@@ -347,12 +347,13 @@ async function readImage(sqlite, appId, path, id, sizeOnly, maxBytes, range = nu
     };
     const closed = readClosed().catch(async error => {
       // A worker from before filesystem snapshots holds only the path lock.
-      // Let its connection close, then try the same pool under its lock.
+      // Let its connection close, or retry once if it released before locks.query().
       const { held } = await navigator.locks.query();
       if (!['NoModificationAllowedError', 'InvalidStateError'].includes(error.name)
-          || !held.some(lock => lock.name === pathLock(appId, path))
           || held.some(lock => lock.name === databaseLock(appId, path))) throw error;
-      await navigator.locks.request(pathLock(appId, path), { mode: 'shared', signal: abort.signal }, () => {});
+      if (held.some(lock => lock.name === pathLock(appId, path))) {
+        await navigator.locks.request(pathLock(appId, path), { mode: 'shared', signal: abort.signal }, () => {});
+      }
       return readClosed();
     });
     request();
@@ -396,9 +397,10 @@ function inspectFile({ capi: c, wasm: w }, db, source) {
 // Read only `[position, position + length)` from an OPFS SQLite file through
 // its VFS handle in 64 KiB chunks, checking both `size` and `modifiedMs`
 // preconditions before reading any payload bytes.
+// Its callers bound `length`: `readRange` to its reply's limit, a request's body (`requestBody`) to 64 MiB.
 function readFileRange({ capi: c, wasm: w }, db, range) {
   const { position, length, expect } = range ?? {};
-  if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(length) || length < 0 || length > 12_582_900) {
+  if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(length) || length < 0 || length > 67_108_864) {
     fail('invalid readRange bounds');
   }
   const scope = w.scopedAllocPush();

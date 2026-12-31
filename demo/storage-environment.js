@@ -106,13 +106,18 @@ export function agentSeed(href = launchHref()) {
 // browser that clones no CryptoKey (Playwright's WebKit; Safari clones
 // one), and `say` journals that once. A store's memory ends with its
 // realm: a key of a replaced iframe realm is no CryptoKey to the next.
+const MEM = 'exact.key:mem:';
 const snapshotPair = ({ privateKey, publicKey }) => ({ privateKey, publicKey });
 // By the platform's own check, which a key of an iframe realm passes and a proxy of a key does not.
 const keyType = Object.getOwnPropertyDescriptor(globalThis.CryptoKey?.prototype ?? {}, 'type')?.get;
 const isCryptoKey = key => { try { keyType.call(key); return true; } catch { return false; } };
 export function keyStore(name, indexedDB, say) {
   const memory = new Map();
-  const putMemory = (handle, pair) => { memory.set(handle, snapshotPair(pair)); };
+  const putMemory = (handle, pair) => {
+    const k = handle.replace(/^exact\.key:/, MEM);
+    memory.set(k, snapshotPair(pair));
+    return k;
+  };
   const getMemory = handle => {
     const pair = memory.get(handle);
     return pair ? snapshotPair(pair) : null;
@@ -138,14 +143,16 @@ export function keyStore(name, indexedDB, say) {
       const db = await open();
       try {
         await run(db, 'readwrite', store => store.put(keys, handle));
+        return handle;
       } catch (error) {
         // Any value that cannot be cloned throws this; only a pair of keys is the browser's refusal.
         if (error?.name !== 'DataCloneError' || !isCryptoKey(keys.privateKey) || !isCryptoKey(keys.publicKey)) throw error;
-        putMemory(handle, keys);
+        const kept = putMemory(handle, keys);
         if (!told) {
           told = true;
           say(`store.keepKey: not kept: this browser stores no CryptoKey (${error.name}), so the key is held in memory and does not outlast the page`);
         }
+        return kept;
       }
     },
     async get(handle) {
@@ -166,10 +173,11 @@ export function exclusiveSecret(store, prefix, name, work) {
     // A prior failed write belongs to an older snapshot, never this lease.
     discard();
     if (localStorage.getItem(marker) != null) {
-      localStorage.removeItem(key); localStorage.removeItem(marker);
+      localStorage.removeItem(key); localStorage.removeItem(marker); store.map.delete(name);
     }
     const fresh = localStorage.getItem(key);
-    if (fresh == null) store.map.delete(name); else store.map.set(name, fresh);
+    if (fresh != null) store.map.set(name, fresh);
+    else if (!store.map.get(name)?.startsWith(MEM)) store.map.delete(name);
     // Recovery is armed before the lease's first write (the store's `set`) or request with effects (`work`'s
     // argument), as on every host (LLP 1146 D5): an armed lease that fails or is cut off loses the secret.
     let armed = false;

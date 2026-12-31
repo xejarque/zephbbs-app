@@ -151,7 +151,8 @@ export async function search(width, height, { maxDimension, maxBytes, quality: c
     return size <= MAX_BYTES ? { value, width: w, height: h } : null;
   }
   const said = ceiling !== undefined, end = top(ceiling);
-  let dimension = maxDimension, lo = 0, hi = end, shrinks = 0, best = null, fresh = said;
+  let dimension = Math.min(maxDimension, Math.max(width, height));
+  let lo = 0, hi = end, shrinks = 0, best = null, fresh = said;
   // Until a quality fits and the bisection closes on it. Unsaid, `lo` is 0
   // only while `hi` is at least 14, so this is Bluesky's `hi - lo > 1`.
   while (lo === 0 || hi - lo > 1) {
@@ -179,7 +180,7 @@ export async function search(width, height, { maxDimension, maxBytes, quality: c
  * four of them; without `maxBytes`, the fitted size alone (A1.12). A PNG
  * has no quality. `encode(w, h)` resolves `{size, value}`. */
 export async function searchLossless(width, height, { maxDimension, maxBytes }, encode) {
-  let dimension = maxDimension;
+  let dimension = Math.min(maxDimension, Math.max(width, height));
   for (let shrinks = 0; shrinks <= MAX_SHRINKS; shrinks++) {
     const [w, h] = contain(width, height, dimension);
     const { size, value } = await encode(w, h);
@@ -277,25 +278,19 @@ async function decode(blob, call) {
   }
 }
 
-function surface(w, h, type, call = 'compressImage') {
-  const alpha = type !== 'image/jpeg';
-  if (typeof OffscreenCanvas === 'function') {
-    const canvas = new OffscreenCanvas(w, h);
-    return { context: canvas.getContext('2d', { alpha }), encode: quality => canvas.convertToBlob({ type, quality }) };
-  }
-  if (typeof document === 'object' && document?.createElement) {
-    const canvas = document.createElement('canvas');
-    canvas.width = w; canvas.height = h;
-    return { context: canvas.getContext('2d', { alpha }), encode: quality => new Promise((resolve, reject) =>
-      canvas.toBlob(blob => blob ? resolve(blob) : reject(failure('unsupported', 'the canvas encoded nothing', call)), type, quality)) };
-  }
-  throw failure('unsupported', 'no canvas in this realm', call);
+function encode(canvas, type, quality, call) {
+  if (canvas.convertToBlob) return canvas.convertToBlob({ type, quality });
+  return new Promise((resolve, reject) =>
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(failure('unsupported', 'the canvas encoded nothing', call)), type, quality));
 }
 
 /** `bitmap` drawn through `matrix` into a new `w × h` surface for `type`:
  * on white for a JPEG, which keeps no alpha (A1.3). */
 function draw(bitmap, w, h, type, matrix, smoothing, call) {
-  const { context, encode } = surface(w, h, type, call);
+  const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h)
+    : typeof document === 'object' && document?.createElement && Object.assign(document.createElement('canvas'), { width: w, height: h });
+  if (!canvas) throw failure('unsupported', 'no canvas in this realm', call);
+  const context = canvas.getContext('2d', { alpha: type !== 'image/jpeg' });
   if (!context) throw failure('unsupported', 'no 2D canvas context', call);
   if (type === 'image/jpeg') {
     context.fillStyle = '#fff';
@@ -306,7 +301,7 @@ function draw(bitmap, w, h, type, matrix, smoothing, call) {
   if (matrix) context.setTransform(...matrix);
   if (matrix) context.drawImage(bitmap, 0, 0);
   else context.drawImage(bitmap, 0, 0, w, h);
-  return encode;
+  return canvas;
 }
 
 /** The size from the header, and the decoded upright bitmap, bounded (A1.5). */
@@ -350,8 +345,9 @@ export async function transform(blob, options = {}, deadline = now() + DEADLINE_
     const asked = options.type, own = asked === undefined ? await sourceType(blob) : null;
     for (const type of asked !== undefined ? [asked] : own && own !== 'image/jpeg' ? [own, 'image/jpeg'] : ['image/jpeg']) {
       late();
-      const encode = draw(bitmap, w, h, type, g.toOutput(w, h), options.resizeQuality ?? 'high', call);
-      const out = await encode(type === 'image/png' ? undefined : options.quality ?? 0.9);
+      const canvas = draw(bitmap, w, h, type, g.toOutput(w, h), options.resizeQuality ?? 'high', call);
+      const out = await encode(canvas, type, type === 'image/png' ? undefined : options.quality ?? 0.9, call)
+        .finally(() => { canvas.width = 0; });
       // convertToBlob writes a PNG for a type it does not know: refuse it, never another silently.
       if (out.type !== type) { if (asked === undefined && type !== 'image/jpeg') continue; throw failure('unsupported', `this browser encodes ${out.type || 'nothing'}, not ${type}`, call); }
       if (out.size > MAX_BYTES) throw failure('too-large', `the ${type} is over ${MAX_BYTES} bytes`, call);
@@ -371,28 +367,27 @@ export async function transform(blob, options = {}, deadline = now() + DEADLINE_
 export async function compress(blob, budget, deadline = now() + DEADLINE_MS, type = 'image/jpeg', edit = null) {
   const late = () => { if (now() >= deadline) throw failure('timeout', `the search ran past ${DEADLINE_MS / 1000} s`); };
   const bitmap = await open(blob, late, 'compressImage');
+  let canvas;
   try {
     const g = edit && (edit.rotate !== undefined || edit.flip !== undefined || edit.crop !== undefined)
       ? geometry(bitmap.width, bitmap.height, edit, 'compressImage') : null;
     const [width, height] = g ? g.size : [bitmap.width, bitmap.height];
-    let drawn = null;
     const name = type === 'image/png' ? 'PNG' : 'JPEG';
     const trial = async (w, h, quality) => {
       late();
-      if (!drawn || drawn.w !== w || drawn.h !== h) {
-        drawn = null; // the last size's canvas goes before the next is made
-        drawn = { w, h, encode: draw(bitmap, w, h, type, g?.toOutput(w, h), 'high', 'compressImage') };
+      if (canvas?.width !== w || canvas.height !== h) {
+        if (canvas) canvas.width = 0;
+        canvas = draw(bitmap, w, h, type, g?.toOutput(w, h), 'high', 'compressImage');
       }
-      const out = await drawn.encode(quality);
+      const out = await encode(canvas, type, quality, 'compressImage');
       if (out.type !== type) throw failure('unsupported', `this browser encodes ${out.type || 'nothing'}, not ${type}`);
       return { size: out.size, value: out };
     };
-    const best = type === 'image/png'
-      ? await searchLossless(width, height, budget, (w, h) => trial(w, h))
-      : await search(width, height, budget, trial);
+    const best = await (type === 'image/png' ? searchLossless : search)(width, height, budget, trial);
     if (!best) throw failure('unfit', `no ${name} of this image fits ${budget.maxBytes ?? MAX_BYTES} bytes`);
     return { bytes: await best.value.arrayBuffer(), width: best.width, height: best.height };
   } finally {
+    if (canvas) canvas.width = 0;
     bitmap.close?.();
   }
 }

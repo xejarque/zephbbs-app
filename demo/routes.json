@@ -148,17 +148,19 @@
   "files": {
     "assets/icon-1024.png": "assets/icon-1024-WPGNwV8t.png",
     "assets/ZephTerm.ttf": "assets/ZephTerm-BNJS9LPB.ttf",
-    "picker-glue.js": "picker-glue-YfmooXPJ.js",
-    "storage-request.js": "storage-request-Kp-h93fi.js",
-    "style.css": "style-EkY0cT6X.css",
-    "app.js": "app-BYu0j2WA.js",
-    "canvas-capture-BLMka9IC.js": "canvas-capture-BLMka9IC.js",
-    "fragment-Bfm55I2u.js": "fragment-Bfm55I2u.js",
-    "input-glue-CcYWlwLS.js": "input-glue-CcYWlwLS.js",
+    "picker-glue.js": "picker-glue-clnnVJ4Y.js",
+    "storage-request.js": "storage-request-HFNZyZus.js",
+    "style.css": "style-0dy4tR9o.css",
+    "app.js": "app-Ch61Hofp.js",
+    "canvas-capture-DJRcWLdB.js": "canvas-capture-DJRcWLdB.js",
+    "ext-desktop-ble-rZbDLyZt.js": "ext-desktop-ble-rZbDLyZt.js",
+    "fragment-CxCmPcVq.js": "fragment-CxCmPcVq.js",
+    "input-glue-oKYuAQ4z.js": "input-glue-oKYuAQ4z.js",
     "media-glue-Bl2khv_-.js": "media-glue-Bl2khv_-.js",
-    "native-D3mP8vto.js": "native-D3mP8vto.js",
-    "storage-environment-ZabEiExM.js": "storage-environment-ZabEiExM.js",
+    "native-DDJDp2nH.js": "native-DDJDp2nH.js",
+    "runtime-CLyxAHfF.js": "runtime-CLyxAHfF.js",
+    "storage-environment-HUc1Labp.js": "storage-environment-HUc1Labp.js",
     "symbol-roles-t-avUqIW.js": "symbol-roles-t-avUqIW.js",
-    "ts-sqlite-Dz9VMPxX.js": "ts-sqlite-Dz9VMPxX.js"
+    "ts-sqlite-C58NY4lh.js": "ts-sqlite-C58NY4lh.js"
   }
 }

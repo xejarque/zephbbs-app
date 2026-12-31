@@ -28,11 +28,12 @@ export const IANA_FILE_FAMILIES = new Set([
   'video',
 ]);
 
-const textEncoder = new TextEncoder();
-const textDecoderFatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+let textEncoder, textDecoderFatal;
+const encodeUtf8 = (s) => (textEncoder ??= new TextEncoder()).encode(s);
+const decodeUtf8Fatal = (bytes) => (textDecoderFatal ??= new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })).decode(bytes);
 
 /** ASCII-only lowercasing (matching Rust `to_ascii_lowercase`). */
-const toAsciiLower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+export const toAsciiLower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /** ASCII-only whitespace trimming (matching Rust `str::trim_ascii`: HT, LF, FF, CR, SP). */
 const trimAscii = (s) => s.replace(/^[\t\n\x0c\r ]+|[\t\n\x0c\r ]+$/g, '');
@@ -289,7 +290,7 @@ export function encodeDropReject(values) {
   const HEX = '0123456789ABCDEF';
   let out = '';
   for (const v of values) {
-    for (const b of textEncoder.encode(String(v))) {
+    for (const b of encodeUtf8(String(v))) {
       const unreserved =
         (b >= 0x30 && b <= 0x39)
         || (b >= 0x41 && b <= 0x5a)
@@ -328,12 +329,12 @@ function percentDecodeUtf8(part) {
     } else {
       let j = i + 1;
       while (j < part.length && part.charCodeAt(j) !== 0x25 && part.charCodeAt(j) >= 0x80) j++;
-      for (const b of textEncoder.encode(part.slice(i, j))) bytes.push(b);
+      for (const b of encodeUtf8(part.slice(i, j))) bytes.push(b);
       i = j;
     }
   }
   try {
-    return textDecoderFatal.decode(new Uint8Array(bytes));
+    return decodeUtf8Fatal(new Uint8Array(bytes));
   } catch {
     return null;
   }
