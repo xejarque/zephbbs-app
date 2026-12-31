@@ -40,7 +40,7 @@ import { BbsCommunity, BbsCommunityError, type ProfileField } from './packages/b
 
 export const grants = 'device.bluetooth purpose.bluetooth\nfs.read app:/tmp/picked';
 
-const mockTransport = new MockTransport({ latencyMs: 0 });
+const mockTransport = new MockTransport({ latencyMs: 0, itemsPerReply: 2 });
 const demoClient = new BbsClient(mockTransport, { timeoutMs: 45000 });
 
 // The private demo is a separate node: its own transport, its own PASS session,
@@ -791,7 +791,7 @@ const sources: Sources = {
     const requested = detailPage ? Number(detailPage) : Number(requestedPage);
     const result = await guarded(client, async () => {
       const first = await client.readBoardPage(id, requested, sendLine);
-      return requested > first.totalPages && first.totalPages >= 1
+      return first.page > first.totalPages && first.totalPages >= 1
         ? client.readBoardPage(id, first.totalPages, sendLine)
         : first;
     }, empty);

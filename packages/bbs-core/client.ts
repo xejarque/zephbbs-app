@@ -20,11 +20,13 @@ import {
   assertTextFits,
   mailTextMax,
   postTextMax,
+  wholeArgs,
   parseKv,
   sanitizeMediaTitle,
   splitMediaChunks,
 } from './protocol.ts';
 import { B1Reassembler, parseB1Part } from './multipart.ts';
+import { ItemPages } from './pages.ts';
 import { checkMove, parseCheckersBoard, parseChessFen } from './game-rules.ts';
 import { BbsLinkClosedError, BbsReplyTimeout, type BbsTransport } from './transport.ts';
 
@@ -318,6 +320,7 @@ export class BbsClient {
   private readonly nextSequence: () => number;
   private pending = new Map<number, PendingRequest>();
   private readonly reassembler = new B1Reassembler();
+  private readonly itemPages = new ItemPages();
   private unsub: (() => void) | null = null;
   private readonly timeoutMs: number;
   /** The link session whose PASS was accepted; a reconnect or another BBS starts a new one. */
@@ -428,14 +431,14 @@ export class BbsClient {
       // A fresh sequence isolates partial or late fragments from the first request.
       if (!(error instanceof BbsReplyTimeout) || transport.retransmits || !session || session !== transport.requestSession ||
           transport !== this.transport || transport.status !== 'connected' || !this.unsub ||
-          !['HELLO', 'NODE', 'LIST', 'READ'].includes(cmd)) throw error;
+          !['HELLO', 'NODE', 'LIST', 'READ', 'ROOM_READ', 'FEEDS'].includes(cmd)) throw error;
       return this.attempt(cmd, args, sendLine);
     }
   }
 
   private attempt(cmd: string, args?: string, sendLine?: BbsTransport['sendLine']): Promise<B1Response> {
     const seq = this.nextSequence();
-    const line = formatB1Command(cmd, seq, args);
+    const line = formatB1Command(cmd, seq, this.transport.singleReplyOnly ? args : wholeArgs(cmd, args));
     assertLineFits(line);
 
     return new Promise<B1Response>((resolve, reject) => {
@@ -475,6 +478,11 @@ export class BbsClient {
         reject(err);
       });
     });
+  }
+
+  /** Set when the link brings whole lists, which are asked by item instead of by page. */
+  get pages(): ItemPages | undefined {
+    return this.transport.singleReplyOnly ? undefined : this.itemPages;
   }
 
   /** A command whose refusal throws "CMD failed: CODE". */
@@ -574,20 +582,27 @@ export class BbsClient {
     sendLine?: BbsTransport['sendLine'],
     { preview = false } = {},
   ): Promise<BbsBoardPage> {
-    const size = preview || this.transport.singleReplyOnly ? '' : ':full';
-    const res = await this.requireOk('READ', `board:${boardId}:${page}${size}`, sendLine);
-    const entries = res.payload ? res.payload.split('|').map((item) => {
-      const at = item.indexOf('@');
-      const head = at >= 0 ? item.slice(0, at) : '0';
-      const rest = at >= 0 ? item.slice(at + 1) : item;
-      const colon = rest.indexOf(':');
-      const author = colon >= 0 ? rest.slice(0, colon) : 'anon';
-      const text = colon >= 0 ? rest.slice(colon + 1) : rest;
-      const pinned = head.endsWith('*');
-      const seq = Number.parseInt(head, 10) || 0;
-      return { seq, pinned, author, text };
-    }) : [];
-    return { page: res.page, totalPages: res.totalPages, entries };
+    const read = async (args: string) => {
+      const res = await this.requireOk('READ', `board:${boardId}:${args}`, sendLine);
+      const entries = res.payload ? res.payload.split('|').map((item) => {
+        const at = item.indexOf('@');
+        const head = at >= 0 ? item.slice(0, at) : '0';
+        const rest = at >= 0 ? item.slice(at + 1) : item;
+        const colon = rest.indexOf(':');
+        const author = colon >= 0 ? rest.slice(0, colon) : 'anon';
+        const text = colon >= 0 ? rest.slice(colon + 1) : rest;
+        const pinned = head.endsWith('*');
+        const seq = Number.parseInt(head, 10) || 0;
+        return { seq, pinned, author, text };
+      }) : [];
+      return { page: res.page, totalPages: res.totalPages, entries };
+    };
+    const { pages } = this;
+    if (preview || !pages) return read(String(page));
+    return pages.read(`board:${boardId}`, page, async (first) => {
+      const res = await read(`${first}:full`);
+      return { total: res.totalPages, entries: res.entries };
+    });
   }
 
   async postBoard(boardId: number, message: string): Promise<number> {
@@ -629,22 +644,30 @@ export class BbsClient {
   }
 
   async listMailPage(page = 1, sendLine?: BbsTransport['sendLine']): Promise<{ page: number; totalPages: number; entries: BbsMailItem[] }> {
-    const res = await this.requireOk('LIST', `mail:${page}`, sendLine);
-    const entries = res.payload ? res.payload.split('|').map((item) => {
-      const m = item.match(/^(\d+)([*_])(.*)$/);
-      if (!m) return { id: 0, unread: false, from: 'unknown', preview: item };
-      const id = Number(m[1]);
-      const unread = m[2] === '*';
-      const rest = m[3] ?? '';
-      const colon = rest.indexOf(':');
-      return {
-        id,
-        unread,
-        from: colon >= 0 ? rest.slice(0, colon) : 'anon',
-        preview: colon >= 0 ? rest.slice(colon + 1) : rest,
+    const read = async (at: number) => {
+      const res = await this.requireOk('LIST', `mail:${at}`, sendLine);
+      const entries = res.payload ? res.payload.split('|').map((item) => {
+        const m = item.match(/^(\d+)([*_])(.*)$/);
+        if (!m) return { id: 0, unread: false, from: 'unknown', preview: item };
+        const id = Number(m[1]);
+        const unread = m[2] === '*';
+        const rest = m[3] ?? '';
+        const colon = rest.indexOf(':');
+        return {
+          id,
+          unread,
+          from: colon >= 0 ? rest.slice(0, colon) : 'anon',
+          preview: colon >= 0 ? rest.slice(colon + 1) : rest,
+        };
+      }) : [];
+      return { page: res.page, totalPages: res.totalPages, entries };
       };
-    }) : [];
-    return { page: res.page, totalPages: res.totalPages, entries };
+    const { pages } = this;
+    if (!pages) return read(page);
+    return pages.read('mail', page, async (first) => {
+      const res = await read(first);
+      return { total: res.totalPages, entries: res.entries };
+    });
   }
 
   async readMail(id: number): Promise<BbsMailDetail> {

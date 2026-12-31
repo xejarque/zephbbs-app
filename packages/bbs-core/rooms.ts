@@ -27,7 +27,7 @@ export interface RoomMessage {
 }
 
 export class BbsRooms {
-  constructor(private readonly client: Pick<BbsClient, 'request'>) {}
+  constructor(private readonly client: Pick<BbsClient, 'request'> & Partial<Pick<BbsClient, 'pages'>>) {}
 
   async list(): Promise<KnownRoom[]> {
     const rooms: KnownRoom[] = [];
@@ -64,12 +64,19 @@ export class BbsRooms {
   }
 
   async read(page = 1): Promise<{ page: number; totalPages: number; messages: RoomMessage[] }> {
-    const reply = await this.client.request('ROOM_READ', String(page));
-    const messages = (reply.payload ? reply.payload.split('|') : []).flatMap((item) => {
-      const match = /^(\d+)@([^:]*):([\s\S]*)$/.exec(item);
-      return match ? [{ timestamp: Number(match[1]), author: match[2]!, text: match[3]! }] : [];
-    });
-    return { page: reply.page, totalPages: Math.max(1, reply.totalPages), messages };
+    const read = async (at: number) => {
+      const reply = await this.client.request('ROOM_READ', String(at));
+      const entries = (reply.payload ? reply.payload.split('|') : []).flatMap((item) => {
+        const match = /^(\d+)@([^:]*):([\s\S]*)$/.exec(item);
+        return match ? [{ timestamp: Number(match[1]), author: match[2]!, text: match[3]! }] : [];
+      });
+      return { page: reply.page, total: reply.totalPages, entries };
+    };
+    const { pages } = this.client;
+    const res = pages
+      ? await pages.read('room', page, read)
+      : await read(page).then((r) => ({ page: r.page, totalPages: Math.max(1, r.total), entries: r.entries }));
+    return { page: res.page, totalPages: res.totalPages, messages: res.entries };
   }
 
   async post(text: string): Promise<void> {

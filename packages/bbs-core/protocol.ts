@@ -105,8 +105,8 @@ export function formatMediaChunkArgs(slot: number, chunk: number, data: Uint8Arr
 export const WIRE_LINE_MAX_BYTES = 160;
 /** The Companion's BBS modem rewrites every sequence as "M" and eight hex digits before sending. */
 const WIRE_SEQUENCE_BYTES = 9;
-/** `POST_TEXT_MAX` in the firmware: a longer post or mail would be stored cut. */
-const STORED_TEXT_MAX = 128;
+/** `POST_TEXT_MAX` in the firmware: a longer post, mail or wall message would be stored cut. */
+const STORED_TEXT_MAX = 154;
 
 const utf8Length = (text: string): number => utf8Encode(text).length;
 
@@ -120,12 +120,18 @@ export function wireLineBytes(line: string): number {
 const wireTextMax = (cmd: string, args = ''): number =>
   Math.max(0, WIRE_LINE_MAX_BYTES - wireLineBytes(`@B1:${cmd}:0:${args}`));
 
+/** `BIO_MAX` in the firmware, in UTF-8 bytes. */
+export const BIO_MAX = 64;
+
 /** Longest board post, in UTF-8 bytes. */
 export const postTextMax = (boardId: number): number => Math.min(STORED_TEXT_MAX, wireTextMax('POST', `${boardId}:`));
 
 /** Longest mail body, in UTF-8 bytes: the recipient's name shares the message with it. */
 export const mailTextMax = (recipient: string): number =>
   Math.min(STORED_TEXT_MAX, wireTextMax('MAIL_SEND', `${recipient}:`));
+
+/** Longest message for the wall, in UTF-8 bytes. */
+export const WALL_TEXT_MAX = Math.min(STORED_TEXT_MAX, wireTextMax('WALL_POST'));
 
 /** Longest message for the node's room, in UTF-8 bytes. */
 export const ROOM_TEXT_MAX = wireTextMax('ROOM_POST');
@@ -545,4 +551,16 @@ export function utf8Decode(bytes: Uint8Array): string {
     }
   }
   return out;
+}
+
+/**
+ * A repeater BBS shortens these answers to one reply unless asked for "full", and then sends long ones in
+ * PART messages. An older firmware ignores it. READ asks by itself, as it also has a preview form.
+ */
+export function wholeArgs(cmd: string, args?: string): string | undefined {
+  if (cmd === 'HELLO') return args ?? 'full';
+  if (cmd === 'LIST' && /^(wall|polls|bulletins|games|mail|boards|users|rooms):\d+$/.test(args ?? '')) return `${args}:full`;
+  if (cmd === 'ROOM_READ' && /^(s=)?\d+$/.test(args ?? '')) return `${args}:full`;
+  if (cmd === 'FEEDS' && /^news(:\d+)?$/.test(args ?? '')) return `${args === 'news' ? 'news:1' : args}:full`;
+  return args;
 }

@@ -2,6 +2,7 @@ export * from './protocol.ts';
 export * from './transport.ts';
 export * from './native-ble-transport.ts';
 export * from './client.ts';
+export * from './pages.ts';
 export * from './gatt-bbs-transport.ts';
 export * from './companion-channels.ts';
 export * from './companion-telemetry.ts';

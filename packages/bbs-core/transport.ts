@@ -268,6 +268,28 @@ function firstCheckersReply(pos: CheckersPosition): { move: string; position: Ch
   return move && position ? { move, position } : null;
 }
 
+/** `BbsEngine.cpp`: the longest reply line, a PART chunk, and the payload of a single-reply list. */
+const REPLY_MAX_BYTES = 160;
+/** `PAGE_PARTS`: the messages a list asked whole may take. */
+const PAGE_PARTS = 4;
+const LIST_MAX_BYTES = 136;
+const WHOLE_COMMANDS = ['HELLO', 'LIST', 'READ', 'ROOM_READ', 'FEEDS'];
+
+/** What a part carries after its header. */
+const partRoom = (seq: string): number => REPLY_MAX_BYTES - utf8Encode(`@B1:PART:${seq}:9/9:`).length;
+
+/** The start of `text` in at most `max` UTF-8 bytes, never splitting a character. */
+function cutBytes(text: string, max: number): string {
+  let out = '';
+  let used = 0;
+  for (const char of text) {
+    used += utf8Encode(char).length;
+    if (used > max) break;
+    out += char;
+  }
+  return out;
+}
+
 export class MockTransport implements BbsTransport {
   readonly mode = 'mock';
   status: BbsTransportStatus = 'disconnected';
@@ -351,6 +373,9 @@ export class MockTransport implements BbsTransport {
   private nextMailId = 3;
   private nextMediaId = 2;
   private motd = 'Bienvenidos a ZephCore BBS!';
+  private news = ['ZephCore BBS Phase 4 Media OTA Ready', '868 MHz Solar Node DX Open'];
+  /** The request being answered asked for whole texts. */
+  private whole = false;
   private nodeName = 'V43-Repeater';
 
   private room = [
@@ -386,9 +411,12 @@ export class MockTransport implements BbsTransport {
   private readonly mailPaging: boolean;
   /** Board posts per reply; the firmware sends 2. Unlimited by default. */
   private readonly postsPerPage: number;
+  /** Caps the wall and the room below what fits, so a demo with little in it still has pages. */
+  private readonly itemsPerReply: number | undefined;
 
-  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean; mailPaging?: boolean; postsPerPage?: number } = {}) {
+  constructor(options: { latencyMs?: number; access?: MockAccess; mediaFixtures?: boolean; mailPaging?: boolean; postsPerPage?: number; itemsPerReply?: number } = {}) {
     this.postsPerPage = options.postsPerPage ?? Number.MAX_SAFE_INTEGER;
+    this.itemsPerReply = options.itemsPerReply;
     this.mailPaging = options.mailPaging ?? false;
     if (this.mailPaging) {
       this.mail.unshift({ id: 8, unread: false, from: 'EA5RCA', text: 'Primera página, fixture' });
@@ -534,8 +562,45 @@ export class MockTransport implements BbsTransport {
     return 'BJ /bj hit|stand';
   }
 
+  /** A field of a single reply: cut as the firmware cuts it, unless whole texts were asked for. */
+  private field(text: string, max: number): string {
+    return this.whole ? text : cutBytes(text, max);
+  }
+
+  /** The items of a list: a single reply leaves out those that do not fit. */
+  private list(items: string[]): string {
+    if (this.whole) return items.join('|');
+    let payload = '';
+    for (const item of items) {
+      const next = payload ? `${payload}|${item}` : item;
+      if (utf8Encode(next).length < LIST_MAX_BYTES) payload = next;
+    }
+    return payload;
+  }
+
+  /** A list asked whole: from item `from` (1 is the first), what fills four messages, one item at least. */
+  private emitItems(seq: string, from: number, items: string[], most = Number.MAX_SAFE_INTEGER): void {
+    const budget = PAGE_PARTS * (partRoom(seq) - 3) - 16;
+    let payload = '';
+    let count = 0;
+    for (const item of items.slice(from - 1)) {
+      const next = payload ? `${payload}|${item}` : item;
+      if (count && (count >= most || utf8Encode(next).length > budget)) break;
+      payload = next;
+      count++;
+    }
+    this.emitReply(true, seq, `${from}/${items.length}`, payload);
+  }
+
   private emitReply(ok: boolean, seq: string, page: string, payload: string): void {
-    this.emitLine(`@B1:${ok ? 'OK' : 'ERR'}:${seq}:${page}:${payload}`);
+    const line = `@B1:${ok ? 'OK' : 'ERR'}:${seq}:${page}:${payload}`;
+    if (utf8Encode(line).length <= REPLY_MAX_BYTES) return this.emitLine(line);
+    if (!this.whole) return this.emitLine(cutBytes(line, REPLY_MAX_BYTES));
+    const chunks: string[] = [];
+    for (let rest = `${page}:${payload}`; rest; rest = rest.slice(chunks[chunks.length - 1]!.length)) {
+      chunks.push(cutBytes(rest, partRoom(seq)));
+    }
+    chunks.forEach((chunk, i) => this.emitLine(`@B1:PART:${seq}:${i + 1}/${chunks.length}:${chunk}`));
   }
 
   protected emitLine(line: string): void {
@@ -560,6 +625,7 @@ export class MockTransport implements BbsTransport {
     const parts = line.slice(4).split(':');
     const cmd = parts[0] ?? '';
     const seq = parts[1] ?? '1';
+    this.whole = WHOLE_COMMANDS.includes(cmd) && parts[parts.length - 1] === 'full';
 
     if (this.requiresAuth(cmd)) {
       this.emitReply(false, seq, '0/0', 'AUTH_REQ');
@@ -574,7 +640,7 @@ export class MockTransport implements BbsTransport {
           true,
           seq,
           '1/1',
-          `v=1;lang=en;acc=${this.access};mail=${unread};turn=${turns};b=${this.boards.length};rm=open;rmpk=5a5a5a5a0001;n=${this.profile.nick};m=${this.motd}`,
+          `v=1;lang=en;acc=${this.access};mail=${unread};turn=${turns};b=${this.boards.length};rm=open;rmpk=5a5a5a5a0001;n=${this.profile.nick};m=${this.field(this.motd, 43)}`,
         );
         break;
       }
@@ -611,8 +677,12 @@ export class MockTransport implements BbsTransport {
             true,
             seq,
             '1/1',
-            this.bulletins.map((b) => `${b.id}:${b.key}:${b.title}`).join('|'),
+            this.list(this.bulletins.map((b) => `${b.id}:${b.key}:${b.title}`)),
           );
+        } else if (what === 'mail' && this.whole) {
+          this.emitItems(seq, Math.max(1, Number(parts[3]) || 1),
+            this.mail.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${cutBytes(m.text, 31)}`),
+            this.mailPaging ? 2 : undefined);
         } else if (what === 'mail') {
           const page = this.mailPaging ? Math.max(1, Number(parts[3]) || 1) : 1;
           const total = this.mailPaging ? Math.max(1, Math.ceil(this.mail.length / 2)) : 1;
@@ -621,13 +691,13 @@ export class MockTransport implements BbsTransport {
             true,
             seq,
             `${page}/${total}`,
-            items.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${m.text}`).join('|'),
+            items.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${cutBytes(m.text, 31)}`).join('|'),
           );
         } else if (what === 'games') {
           const items = [...this.games.values()].map(
             (g) => `${g.kind}${g.id}${g.turn === g.mySide ? '*' : '_'}${g.opponent}:${g.status}`,
           );
-          this.emitReply(true, seq, '1/1', items.join('|'));
+          this.emitReply(true, seq, '1/1', this.list(items));
         } else if (what === 'hof') {
           const kind = parts[3];
           const payload = kind === 'chess'
@@ -645,19 +715,30 @@ export class MockTransport implements BbsTransport {
             this.emitReply(false, seq, '0/0', 'BAD_ARG');
             break;
           }
+          if (this.whole) {
+            this.emitItems(seq, page, this.wall.map(({ id, author, text }) => `${id}@${author}:${text}`), this.itemsPerReply);
+            break;
+          }
           const pageSize = 2;
           const totalPages = Math.ceil(this.wall.length / pageSize);
           // Firmware clamps the slice but echoes the requested page in the reply.
           const start = (Math.min(page, totalPages) - 1) * pageSize;
           const payload = this.wall.slice(start, start + pageSize)
-            .map(({ id, author, text }) => `${id}@${author}:${text}`).join('|');
+            .map(({ id, author, text }) => `${id}@${author}:${this.field(text, 35)}`).join('|');
           this.emitReply(true, seq, `${page}/${totalPages}`, payload);
         } else if (what === 'rooms') {
           this.emitReply(true, seq, '1/1', 'L5a5a5a5a0001:Sala del collado:0:0|R5a5a5a5a0002:Sala Montseny:540:2');
         } else if (what === 'polls') {
           const { id, question, options } = this.poll;
-          const results = options.map(({ label, votes }, i) => `${i + 1}=${label}(${votes})`).join(',');
-          this.emitReply(true, seq, '1/1', `${id}:${question}:${results}`);
+          let payload = `${id}:${this.field(question, 43)}:`;
+          options.forEach(({ label, votes }, i) => {
+            const head = `${i ? ',' : ''}${i + 1}=`;
+            const tail = `(${votes})`;
+            // The options share what the question leaves of a single reply.
+            const share = Math.floor((LIST_MAX_BYTES - utf8Encode(payload).length) / (options.length - i));
+            payload += `${head}${this.field(label, Math.max(0, share - head.length - tail.length))}${tail}`;
+          });
+          this.emitReply(true, seq, '1/1', payload);
         } else {
           this.emitReply(false, seq, '0/0', 'BAD_LIST');
         }
@@ -671,6 +752,9 @@ export class MockTransport implements BbsTransport {
           const b = this.boards.find((x) => x.id === id);
           if (!b) {
             this.emitReply(false, seq, '0/0', 'NOT_FOUND');
+          } else if (this.whole) {
+            this.emitItems(seq, Math.max(1, Number(parts[4]) || 1),
+              b.posts.map((p) => `${p.seq}${p.pinned ? '*' : ''}@${p.author}:${p.text}`), this.postsPerPage);
           } else {
             const total = Math.max(1, Math.ceil(b.posts.length / this.postsPerPage));
             const page = Math.min(total, Math.max(1, Number(parts[4]) || 1));
@@ -681,20 +765,20 @@ export class MockTransport implements BbsTransport {
               `${page}/${total}`,
               b.posts
                 .slice(start, start + this.postsPerPage)
-                .map((p) => `${p.seq}${p.pinned ? '*' : ''}@${p.author}:${p.text}`)
+                .map((p) => `${p.seq}${p.pinned ? '*' : ''}@${p.author}:${this.field(p.text, 39)}`)
                 .join('|'),
             );
           }
         } else if (what === 'bulletin') {
           const b = this.bulletins.find((x) => x.id === id);
           if (!b) this.emitReply(false, seq, '0/0', 'NOT_FOUND');
-          else this.emitReply(true, seq, '1/1', `${b.title}:${b.body}`);
+          else this.emitReply(true, seq, '1/1', `${b.title}:${this.field(b.body, 107)}`);
         } else if (what === 'mail') {
           const m = this.mail.find((x) => x.id === id);
           if (!m) this.emitReply(false, seq, '0/0', 'NOT_FOUND');
           else {
             m.unread = false;
-            this.emitReply(true, seq, '1/1', `${m.id}@${m.from}:${m.text}`);
+            this.emitReply(true, seq, '1/1', `${m.id}@${m.from}:${this.field(m.text, 107)}`);
           }
         } else {
           this.emitReply(false, seq, '0/0', 'BAD_ARG');
@@ -710,7 +794,7 @@ export class MockTransport implements BbsTransport {
           this.emitReply(false, seq, '0/0', 'POST_ERR');
         } else {
           const pseq = this.nextPostSeq++;
-          b.posts.push({ seq: pseq, pinned: false, author: 'DemoUser', text: msg });
+          b.posts.push({ seq: pseq, pinned: false, author: 'DemoUser', text: cutBytes(msg, 154) });
           this.emitReply(true, seq, '1/1', `seq=${pseq}`);
         }
         break;
@@ -722,7 +806,7 @@ export class MockTransport implements BbsTransport {
           this.emitReply(false, seq, '0/0', 'BAD_ARG');
         } else {
           const id = this.wall[0]!.id + 1;
-          this.wall.unshift({ id, author: this.profile.nick, text });
+          this.wall.unshift({ id, author: this.profile.nick, text: cutBytes(text, 154) });
           this.emitReply(true, seq, '1/1', `id=${id}`);
         }
         break;
@@ -740,8 +824,13 @@ export class MockTransport implements BbsTransport {
         // Newest first, two per page, as the node lists them.
         const total = Math.max(1, Math.ceil(this.room.length / 2));
         const page = Math.max(1, Number(parts[2]) || 1);
+        if (this.whole) {
+          this.emitItems(seq, page, [...this.room].reverse().map((m) => `${m.ts}@${m.author}:${m.text}`),
+            this.itemsPerReply);
+          break;
+        }
         const items = [...this.room].reverse().slice((page - 1) * 2, page * 2);
-        this.emitReply(true, seq, `${page}/${total}`, items.map((m) => `${m.ts}@${m.author}:${m.text}`).join('|'));
+        this.emitReply(true, seq, `${page}/${total}`, items.map((m) => `${m.ts}@${m.author}:${this.field(m.text, 43)}`).join('|'));
         break;
       }
 
@@ -807,7 +896,7 @@ export class MockTransport implements BbsTransport {
           this.emitReply(false, seq, '0/0', 'NOT_FOUND');
         } else {
           const id = this.nextMailId++;
-          this.mail.unshift({ id, unread: false, from: `To:${target}`, text: msg });
+          this.mail.unshift({ id, unread: false, from: `To:${target}`, text: cutBytes(msg, 154) });
           this.emitReply(true, seq, '1/1', `id=${id}`);
         }
         break;
@@ -962,7 +1051,7 @@ export class MockTransport implements BbsTransport {
             true,
             seq,
             '1/1',
-            'src=LoRaMesh;old=0;1:ZephCore BBS Phase 4 Media OTA Ready|2:868 MHz Solar Node DX Open',
+            `src=LoRaMesh;old=0;${this.news.map((title, i) => `${i + 1}:${this.field(title, 40)}`).join('|')}`,
           );
         } else {
           this.emitReply(true, seq, '1/1', 'wx=1;wx_old=0;sol=1;sol_old=0;rss=1;rss_n=2;rss_old=0');

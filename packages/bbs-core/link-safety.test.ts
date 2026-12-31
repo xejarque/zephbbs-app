@@ -137,15 +137,15 @@ test('clients sharing a link never reuse a sequence, so a late reply answers nob
 
 describe('what fits in a message', () => {
   test('limits leave room for the header and the modem sequence', () => {
-    expect([postTextMax(1), postTextMax(255)]).toEqual([128, 128]);
-    expect([mailTextMax('sysop'), mailTextMax('EA3ZEP-1'), mailTextMax('x'.repeat(16))]).toEqual([128, 127, 119]);
+    expect([postTextMax(1), postTextMax(255)]).toEqual([139, 137]);
+    expect([mailTextMax('sysop'), mailTextMax('EA3ZEP-1'), mailTextMax('x'.repeat(16))]).toEqual([130, 127, 119]);
     expect(mailTextMax('ñ'.repeat(5))).toBe(125);
     expect(ROOM_TEXT_MAX).toBe(136);
   });
 
   test('a longer text is refused before sending, counted in bytes', async () => {
     const { link, client } = await dialled();
-    await expect(client.postBoard(1, 'ñ'.repeat(65))).rejects.toThrow('130 bytes');
+    await expect(client.postBoard(1, 'ñ'.repeat(70))).rejects.toThrow('140 bytes');
     await expect(client.sendMail('x'.repeat(16), 'a'.repeat(120))).rejects.toThrow('119');
     await expect(new BbsRooms(client).post('a'.repeat(137))).rejects.toThrow('136');
     await expect(client.sendCommand('WALL_POST', 'a'.repeat(137))).rejects.toThrow('160');
